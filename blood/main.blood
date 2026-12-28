@@ -156,7 +156,7 @@ pub struct State {
     settings_section: u64 = 1
     import_kind: u64 = 0
     ask_import: bool = false
-    memo_base: Option<str> = .None
+    editing_entry: bool = false
     show_feed: bool = false
     diary_query: str = ""
     feed: Vec<u64> = []
@@ -269,18 +269,9 @@ priv fn refresh(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     if fresh is .Some(data) {
         s.catalog = move catalog
         s.stamp = stamp
-        if !s.dirty {
+        if !s.dirty && s.page is .Note {
             let text = daily(data,s.date)
-            if s.page is .Note && s.memo_base.is_some() {
-                if text != day_body(s) {
-                    s.memo_base = .Some(text.clone())
-                    s.note = ""
-                    s.draft = Draft {}
-                    s.offer = ""
-                    s.pending = []
-                    s.polish = PolishJob {}
-                }
-            } else if text != s.note { s.draft = Draft {}; s.read_page = 0; s.note = move text; s.offer = ""; s.pending = [] }
+            sync_day_text(mut s,move text)
         }
         s.cache = SearchCache {}
         s.data = move data
@@ -295,11 +286,21 @@ priv fn refresh(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     }
 }
 
+priv fn sync_library(mut s: State) needs { std.sys.Fs,std.sys.Env } {
+    if s.dirty || !(s.job.stage is .Idle) || s.page is .Add { return }
+    if s.page is .Note && !s.draft.composition.is_empty() { return }
+    if s.stamp != version_stamp() {
+        let position = s.start
+        refresh(mut s)
+        s.start = position
+    }
+}
+
 priv fn save_day(mut s: State,take: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     if !take {
         if s.locked { s.status = "Библиотека недоступна"; return }
         let current = daily(s.data,s.date)
-        if current == day_body(s) && !s.dirty { s.status = "Заметка сохранена"; return }
+        if current == s.note && !s.dirty { s.status = "Заметка сохранена"; return }
         if s.quick_day && s.page is .Note {
             let url = quick_url(s.quick_base,current,s.note)
             if !url.is_empty() {
@@ -313,19 +314,19 @@ priv fn save_day(mut s: State,take: bool) needs { std.sys.Fs, std.sys.Env, std.s
                 return
             }
         }
-        let change = DayEdit { date: s.date.clone(),original: move current,body: day_body(s) }
+        let change = DayEdit { date: s.date.clone(),original: move current,body: s.note.clone() }
         let saved = save_one(change)
         let rev = saved.revision
         if rev == 0 {
             if s.recovery == 0 { s.recovery = std.perf.now_ns() }
-            s.status = if write_recovery(s.date,s.recovery,day_body(s)) { "Конфликт записи. Черновик сохранён отдельно в LeafBlood." } else { "Ошибка записи. Скопируйте текст." }
+            s.status = if write_recovery(s.date,s.recovery,s.note) { "Конфликт записи. Черновик сохранён отдельно в LeafBlood." } else { "Ошибка записи. Скопируйте текст." }
             return
         }
         s.dirty = false
         if rev == s.data.revision+1 && !has_frame(s.data,s.date) {
             s.stamp = version_stamp()
             s.data.revision = rev
-            let updated = day_body(s)
+            let updated = s.note.clone()
             set_note(mut s.data,s.date,updated)
             s.cache.ready = false
         } else { refresh(mut s) }
@@ -333,7 +334,7 @@ priv fn save_day(mut s: State,take: bool) needs { std.sys.Fs, std.sys.Env, std.s
         s.status = if saved.markdown { "Заметка сохранена" } else { "Записано в библиотеку. Не удалось обновить Markdown." }
         return
     }
-    let change = DayEdit { date: s.date.clone(),original: daily(s.data,s.date),body: day_body(s) }
+    let change = DayEdit { date: s.date.clone(),original: daily(s.data,s.date),body: s.note.clone() }
     let saved = write_from_note(s.offer,s.offer_id,change)
     if saved.revision == 0 { s.status = "Не удалось связать заметку и ссылку. Проверьте изменения."; return }
     s.dirty = false
@@ -347,7 +348,7 @@ priv fn device_settings(s: State) -> bool { s.page is .Settings && s.settings_se
 priv fn navigate(mut s: State, page: Page) needs { std.sys.Clock } {
     if device_settings(s) && !(page is .Settings) { release_remote(mut s) }
     s.visible = true
-    s.memo_base = .None
+    s.editing_entry = false
     s.quick_day = false
     s.quick_base = ""
     s.fallback = ""
@@ -379,16 +380,13 @@ priv fn navigate(mut s: State, page: Page) needs { std.sys.Clock } {
     }
     if page is .Note && !s.dirty {
         s.show_feed = false
-        s.now = today()
         s.note_cursor = 0
         s.weeks_back = 0
         s.feed_limit = 24
-        s.date = today()
-        s.follow_day = true
         s.diary_query = ""
         s.flow = Flow {}; s.feed_epoch += 1
         s.time_revision = std.u64.MAX
-        compose_day(mut s)
+        open_today(mut s,today())
     }
     if !(page is .Import) { s.plan = Plan {} }
 }
@@ -515,13 +513,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
                 s.status = ""
             } else { s.status = if english { "Cannot save language" } else { "Не удалось сохранить язык" } }
         }
-        .Polish { step } => {
-            if step == 1 && s.page is .Note && s.note.is_empty() && !s.dirty && s.memo_base.is_some() {
-                let body = daily(s.data,s.date)
-                if !body.is_empty() { s.memo_base = .None; s.note = move body; s.draft = Draft {} }
-            }
-            polish_action(mut s,step,mut cmds)
-        }
+        .Polish { step } => polish_action(mut s,step,mut cmds)
         .FormatPage => { s.format_more = !s.format_more; cmds.focus(note_id()) }
         .Write { action,grid } => {
             if s.page is .Note && !s.saved_review.is_empty() { return }
@@ -557,13 +549,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
         .QuickNote => {
             if s.dirty { save_day(mut s,false); if s.dirty { return } }
             s.capture = false
+            sync_library(mut s)
             navigate(mut s,.Note)
-            s.memo_base = .None
-            s.note = daily(s.data,s.date)
             s.quick_day = true
             s.quick_base = s.note.clone()
-            s.draft.selection = Span { anchor: s.note.len(),caret: s.note.len() }
-            show_caret(mut s.draft,s.note)
             cmds.focus(note_id())
         }
         .Go { page } => {
@@ -584,6 +573,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
                 s.return_page = if list { .Library } else { from }
             }
 
+            if page is .Note { sync_library(mut s) }
             navigate(mut s,page)
             if page is .Library && (list || from is .Note || from is .Knowledge || from is .Calendar || from is .History || from is .Settings) {
                 s.query = s.list_query.clone()
@@ -732,11 +722,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
         .RecordSource { path } => records_origin(mut s,path)
         .DiaryTab { feed,search } => {
             if feed && !s.show_feed && s.dirty { save_day(mut s,false); if s.dirty { return } }
-            if feed && s.memo_base.is_none() && !s.show_feed {
-                s.date = today()
-                s.follow_day = true
-                compose_day(mut s)
-            }
+            sync_library(mut s)
+            if s.editing_entry && (feed || s.show_feed) && !s.dirty { open_today(mut s,today()) }
             s.show_feed = feed
             if !feed { cmds.focus(note_id()) }
             else if search { cmds.focus(diary_search_id()) }
@@ -797,11 +784,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
         .ConfirmImport => s.ask_import = !s.ask_import
         .Refresh => {
             refresh_sites(mut s)
-            if !s.dirty && s.job.stage is .Idle && !(s.page is .Add) && s.stamp != version_stamp() {
-                let position = s.start
-                refresh(mut s)
-                s.start = position
-            }
+            sync_library(mut s)
             if s.page is .Knowledge && !record_editor(s) { external_records(mut s) }
         }
         .Closing => {
@@ -839,15 +822,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
             if s.page is .Remote { remote_action(mut s,.Save,0); return }
             if !(s.page is .Note) { return }
             s.polish = PolishJob {}
-            let editing = s.memo_base.is_none()
+            let editing = s.editing_entry
             if s.dirty { save_day(mut s,false) }
             if s.dirty || s.locked { return }
-            s.now = today()
-            s.date = s.now.clone()
-            s.follow_day = true
-            s.quick_day = false
             if !editing { s.note_cursor = 0; s.weeks_back = 0; s.feed_limit = 24; s.flow = Flow {}; s.feed_epoch += 1; s.diary_query = ""; s.time_revision = std.u64.MAX }
-            compose_day(mut s)
+            open_today(mut s,today())
             s.show_feed = true
         }
         .Auto { seq } => {
@@ -871,19 +850,15 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
             s.now = today()
             if s.dirty { save_day(mut s,false) }
             if s.dirty { return }
+            sync_library(mut s)
             s.page = .Note
             s.show_feed = false
-            s.memo_base = .None
+            s.editing_entry = true
             s.quick_day = false
-            s.format_more = false
-            s.saved_review = ""
-            s.review_hint = ""
             s.date = move date
-            s.note = daily(s.data, s.date)
             s.follow_day = s.date == s.now
-            s.draft = Draft {}; s.read_page = 0
-            s.offer = ""
-            s.pending = []
+            let body = daily(s.data,s.date)
+            load_day_text(mut s,move body,false)
             cmds.focus(note_id())
         }
         .Edit { index } => begin_edit(mut s,index)
@@ -1023,7 +998,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
         .Backups => {
             if s.dirty {
                 if s.recovery == 0 { s.recovery = std.perf.now_ns() }
-                if !write_recovery(s.date,s.recovery,day_body(s)) { s.status = "Сначала скопируйте весь текст"; return }
+                if !write_recovery(s.date,s.recovery,s.note) { s.status = "Сначала скопируйте весь текст"; return }
                 s.dirty = false
                 s.recovery = 0
                 refresh(mut s)
@@ -1305,7 +1280,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         else if s.page is .Note && s.polish.phase != 0 { .Polish { step: 0 } }
         else if s.page is .Note && !s.saved_review.is_empty() { .SavedReview }
         else if s.page is .Note && s.show_feed && !s.diary_query.is_empty() { .Text { slot: 22,value: "" } }
-        else if s.page is .Note && s.memo_base.is_none() { .SaveNote }
+        else if s.page is .Note && s.editing_entry { .SaveNote }
         else if s.page is .Remote { if s.remote.op is .Idle { remote_msg(.Back) } else { remote_msg(.Stop) } }
         else if s.page is .GoSettings { .Go { page: .Settings } }
         else if record_editor(s) { .CancelSource }
@@ -1685,7 +1660,7 @@ pub fn main() -> u8 {
         stop_book(mut state.books)
         if !(state.job.stage is .Writing) { discard_scan(state.job.stem) }
         if state.dirty { save_day(mut state,false) }
-        if state.dirty { let _draft = write_recovery(state.date,std.perf.now_ns(),day_body(state)); return 25 }
+        if state.dirty { let _draft = write_recovery(state.date,std.perf.now_ns(),state.note); return 25 }
         0
     }
 }
@@ -1719,7 +1694,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Surface,Msg>) {
         if !(s.remote.op is .Idle) { sh.every("remote",std.time.millis(110),remote_msg(.Tick)) }
         if s.page is .Phone || device_settings(s) { sh.every("phone",std.time.millis(900),phone_msg(.Refresh)) }
         if !s.capture && (s.page is .Library || s.page is .Pins || s.page is .Note || s.page is .Knowledge) {
-            sh.every("syncView",std.time.millis(3000),.Refresh)
+            sh.every("syncView",std.time.millis(if s.page is .Note { 1000 } else { 3000 }),.Refresh)
         }
         if scanning(s) { sh.every("scan",std.time.millis(220),.ScanTick) }
         if s.page is .Note || s.page is .Calendar { sh.every("date",std.time.millis(30000),.DayCheck) }

@@ -140,7 +140,7 @@ priv fn action_hint<Message>(mut v: ui.View<Message>,english: bool) -> str {
         "Архив" | "Archive" => tx(english,"Проверить и вернуть скрытые ссылки","Review or restore archived links")
         "Корзина" | "Trash" => tx(english,"Вернуть удалённые закладки","Recover deleted bookmarks")
         "Все записи" | "All records" => tx(english,"Документы из всех подключённых папок","Browse all connected folders")
-        "Новая запись" | "New entry" => tx(english,"Вернуться к тексту сегодняшнего дня","Return to today’s draft")
+        "Сегодня" | "Today" => tx(english,"Вернуться к тексту сегодняшнего дня","Return to today’s note")
         "Таймлайн" | "Timeline" => tx(english,"Искать по дате и тексту    Ctrl+F","Search by date or text    Ctrl+F")
         "Открыть запись целиком" | "Open the full entry" => tx(english,"Читать и редактировать весь день","Read and edit the full day")
         "Раньше" | "Earlier" => tx(english,"Предыдущие недели календаря","Show earlier weeks")

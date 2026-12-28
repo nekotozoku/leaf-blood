@@ -130,7 +130,8 @@ priv fn apply_recovery(mut s: State,append: bool) needs { std.sys.Env,std.sys.Fs
         s.date = date.clone()
         s.follow_day = false
         s.page = .Note
-        s.memo_base = .None
+        s.editing_entry = true
+        s.show_feed = false
         s.note = existing.clone()
         s.draft = Draft {}
         s.pending = []

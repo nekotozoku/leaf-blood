@@ -36,7 +36,8 @@ priv fn style_note(edit: u64,tone: Tints,scale: u32,heading: bool) needs { Win, 
     fields.write(116)
     fields.write_at(1,if heading { 0xe0000001 } else { 0xe0000000 })
     if heading { fields.write_at(2,1) }
-    let size = if heading { 216u32 } else { 186u32 }
+    // At 100% scale these are 19 and 17 logical pixels respectively.
+    let size = if heading { 274u32 } else { 245u32 }
     fields.write_at(3,(size*scale+dpi/2)/dpi)
     fields.write_at(5,bgr(tone.ink))
     let face = wide("Leaf Sans")
@@ -119,9 +120,9 @@ priv fn quick_surface(shell: u64,tone: Tints,at: QuickPlacement,date: str,icon: 
     block(dc,0,0,358,309,bgr(blood_red()))
     round_box(dc,1,1,356,307,26,bgr(tone.side))
     native_mark(dc,16,14,date,icon)
-    let hint = Win.font(-15,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans"))
+    let hint = Win.font(-19,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans"))
     quick_text(dc,hint,tx(tone.english,"Название","Title"),Bounds { left: 45,top: 8,right: 239,bottom: 41 },tone.dim,0)
-    let stamp = Win.font(-12,0,0,0,450,0,0,0,1,0,0,5,0,wide("Leaf Sans"))
+    let stamp = Win.font(-14,0,0,0,450,0,0,0,1,0,0,5,0,wide("Leaf Sans"))
     quick_text(dc,stamp,friendly_day(tone.english,date),Bounds { left: 241,top: 8,right: 342,bottom: 41 },tone.dim,2)
     let _ = Desk.mode(dc,1)
     let saved = Win.select(dest,image)
@@ -302,7 +303,7 @@ priv fn begin_note(mut q: FastNote,hidden: bool) -> u8 needs { Win, Desk, Ole, s
     if mask != 0 && Win.mask_window(shell,mask,1) == 0 { let _ = Win.delete(mask) }
     let bar_w = pixels(326,scale)
     let bar_h = pixels(38,scale)
-    let heading = Win.create(0,wide("RICHEDIT50W"),wide(""),0x40010080,pixels(45,scale),pixels(14,scale),pixels(194,scale),pixels(24,scale),shell,3,0,0)
+    let heading = Win.create(0,wide("RICHEDIT50W"),wide(""),0x40010080,pixels(45,scale),pixels(12,scale),pixels(194,scale),pixels(29,scale),shell,3,0,0)
     let edit = Win.create(0,wide("RICHEDIT50W"),wide(""),0x50211044,pixels(16,scale),pixels(48,scale),bar_w,h-pixels(64,scale),shell,1,0,0)
     let bar = Win.create(0,wide("STATIC"),wide(""),0x4200030e,pixels(16,scale),pixels(255,scale),bar_w,bar_h,shell,2,0,0)
     if edit == 0 || heading == 0 || bar == 0 { return 24 }

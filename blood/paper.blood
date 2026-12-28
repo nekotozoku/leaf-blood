@@ -72,7 +72,7 @@ priv fn paint_paper(mut v: ui.View<Msg>,s: State,grid: Paper,rows: Vec<TextRow>,
 }
 
 priv fn diary_actions(mut v: ui.View<Msg>,s: State,colors: NotePalette,normal: ui.StyleId,tone: Tints,grid: Paper) {
-    let editing = s.memo_base.is_none()
+    let editing = s.editing_entry
     let preview = s.draft.preview
     if s.recovery != 0 { note_action(mut v,25,1,colors,.Backups) }
     if !s.note.is_empty() || editing {
@@ -85,7 +85,7 @@ priv fn diary_actions(mut v: ui.View<Msg>,s: State,colors: NotePalette,normal: u
     }
     if editing || !s.note.is_empty() {
         let primary = action_style(mut v,use_motion(s),tone)
-        v.button_styled("save",if editing { tx(s.english,"Готово","Done") } else { tx(s.english,"Записать","Post") },primary,.SaveNote)
+        v.button_styled("save",if editing { tx(s.english,"Готово","Done") } else { tx(s.english,"Сохранить","Save") },primary,.SaveNote)
         v.describe_click_label(tx(s.english,"Сохранить    Ctrl+Enter","Save    Ctrl+Enter"))
     }
 }

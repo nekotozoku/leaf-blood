@@ -90,29 +90,44 @@ priv fn friendly_day(english: bool,date: str) -> str {
     "$n $m"
 }
 
-// The composer edits just the new paragraph. The database, quick note,
-// Markdown mirror and recovery all continue to share one page per day.
-priv fn day_body(s: State) -> str {
-    if !(s.page is .Note) || s.memo_base is .None { return s.note.clone() }
-    let base = s.memo_base ?? ""
-    let text = s.note
-    if base.is_empty() { return text.clone() }
-    if text.is_empty() { return base.clone() }
-    let gap = if base.ends_with("\n\n") { "" } else if base.ends_with("\n") { "\n" } else { "\n\n" }
-    "$base$gap$text"
-}
-
-priv fn compose_day(mut s: State) {
-    s.memo_base = .Some(daily(s.data,s.date))
-    s.note = ""
-    s.draft = Draft {}
+// Both editors replace the same daily document. Never hide a saved prefix
+// outside the editable text, or it can also be added twice on the next save.
+priv fn load_day_text(mut s: State,move body: str,at_end: bool) {
+    let focus = s.draft.focus
+    let layout = s.draft.layout
+    s.note = move body
+    s.draft = Draft { focus,layout }
+    if at_end && !s.note.is_empty() {
+        s.draft.selection = here(s.note.len())
+        show_caret(mut s.draft,s.note)
+    }
     s.format_more = false
     s.read_page = 0
     s.offer = ""
     s.pending = []
     s.polish = PolishJob {}
     s.saved_review = ""
+    s.review_hint = ""
     s.seq += 1
+}
+
+priv fn open_today(mut s: State,now: str) {
+    s.editing_entry = false
+    s.quick_day = false
+    s.quick_base = ""
+    s.date = now.clone()
+    s.now = now.clone()
+    s.follow_day = true
+    let body = daily(s.data,now)
+    load_day_text(mut s,move body,true)
+}
+
+priv fn sync_day_text(mut s: State,move text: str) {
+    if s.dirty || !s.draft.composition.is_empty() || text == s.note { return }
+    let preview = s.draft.preview
+    load_day_text(mut s,move text,s.follow_day)
+    s.draft.preview = preview
+    if s.quick_day { s.quick_base = s.note.clone() }
 }
 
 // Measure whole runs to keep kerning intact. Binary search only when a
@@ -231,7 +246,7 @@ priv fn chronology(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.Style
 }
 
 priv fn diary_index(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId) {
-    if !(s.page is .Note) || s.memo_base.is_none() {
+    if !(s.page is .Note) || s.editing_entry {
         side_link(mut v,s,81,tx(s.english,"К ленте","Back to diary"),20,false,if s.page is .Note { .SaveNote } else { .Go { page: .Note } })
         return
     }
@@ -307,7 +322,7 @@ priv fn daily_workspace(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.Sty
     let en = s.english
     v.col("diary",ui.Box { h: .Fill,gap: 12.0 }) { mut v =>
         v.row("tabs",ui.Box { align: .Center,gap: 6.0 }) { mut v =>
-            v.button_box("write",if s.memo_base.is_none() { tx(en,"Правка записи","Edit entry") } else { tx(en,"Новая запись","New entry") },.Fixed(142.0),.Fixed(38.0),if feed { normal } else { active },.DiaryTab { feed: false,search: false })
+            v.button_box("write",if s.editing_entry { tx(en,"Правка записи","Edit entry") } else { tx(en,"Сегодня","Today") },.Fixed(142.0),.Fixed(38.0),if feed { normal } else { active },.DiaryTab { feed: false,search: false })
             v.button_box("feed",tx(en,"Таймлайн","Timeline"),.Fixed(124.0),.Fixed(38.0),if feed { active } else { normal },.DiaryTab { feed: true,search: false })
         }
         v.col("editor",ui.Box { w: .Fill,h: .Fill,gap: 8.0 }) { mut v =>
@@ -324,4 +339,28 @@ priv fn daily_workspace(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.Sty
             v.key(.Char { ch: 'h' },by,.DiaryTab { feed: true,search: true })
         }
     }
+}
+
+test "today editor reads quick notes once and protects unsaved text on refresh" {
+    let s = State { page: .Note }
+    let date = "2026-07-14"
+    let text = "# День\nЗаметка из панели"
+    set_note(mut s.data,date,text)
+    open_today(mut s,date)
+    assert s.note == text && s.draft.selection.caret == text.len()
+    let latest = "$text\nПродолжение"
+    sync_day_text(mut s,latest.clone())
+    assert s.note == latest && s.draft.selection.caret == latest.len()
+    s.draft.selection = here(0)
+    sync_day_text(mut s,latest.clone())
+    assert s.draft.selection.caret == 0
+    s.dirty = true
+    sync_day_text(mut s,"Другой текст")
+    assert s.note == latest
+    s.dirty = false
+    set_note(mut s.data,date,latest)
+    open_today(mut s,date)
+    assert s.note == latest
+    open_today(mut s,"2026-07-15")
+    assert s.note.is_empty() && s.draft.selection.caret == 0
 }

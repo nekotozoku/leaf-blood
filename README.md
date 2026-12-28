@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.5 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
+  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.6 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
 </p>
 
 <p align="center">
@@ -18,9 +18,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.5/Leaf-Blood-0.9.5-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.5/Leaf-Blood-0.9.5-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.5/Leaf-Blood-0.9.5-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.6/Leaf-Blood-0.9.6-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.6/Leaf-Blood-0.9.6-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.6/Leaf-Blood-0.9.6-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
   <a href="https://github.com/nekotozoku/leaf-blood/releases/latest">All releases</a>
   <br><sub>macOS version in development</sub>
 </p>
@@ -39,7 +39,7 @@ https://github.com/user-attachments/assets/7317b3e4-82f8-47f0-88de-5670d42adfbd
 
 ## First minute
 
-1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.5-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages are unsigned and use the same local profile. If Windows SmartScreen appears, choose **More info → Run anyway**. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.5.en.md#upgrade)
+1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.6-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages are unsigned and use the same local profile. If Windows SmartScreen appears, choose **More info → Run anyway**. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.6.en.md#upgrade)
 2. **Pin a site.** Drop a URL on the bar. Click the red leaf, find the saved site and click the bookmark icon on its row. Drag pins to reorder them. Unpinning keeps the bookmark.
 3. **Make the bar yours.** Press `F7`, open **Bar** and turn on **Start with Windows** if you want it at sign-in. Choose the visible tools, the number of tray icons and whether to hide the Windows taskbar. Five tray icons stay visible by default. Leaf restores the previous taskbar state when you quit. Select **Apply**.
 
@@ -95,7 +95,7 @@ Leaf recognizes common tracking parameters, GitHub repository aliases and YouTub
 
 Press `Ctrl+Alt+L` or click the pencil. **A URL by itself becomes a bookmark.** Add words and you get a diary entry, with the option to save the link separately. Click the pencil again to save and close. Leaf tidies lists and checkboxes locally.
 
-The quick note and the full editor share one Markdown file per day. Click **Title** beside the icon to name the day; the title is stored in the first Markdown line. Use `Ctrl+Enter` to save, then `Ctrl+F` in Timeline to search. The more you write, the richer the red on that day’s square. Click a date to jump to it, then open a card to edit the full entry.
+Open **Today** to continue the note you started in Leaf Bar. Both editors share one Markdown file per day. The open editor picks up saved changes from the bar when you have no unsaved edits. Click **Title** beside the icon to name the day; the title is stored in the first Markdown line. Use `Ctrl+Enter` to save, then `Ctrl+F` in Timeline to search. The more you write, the richer the red on that day’s square. Click a date to jump to it, then open a card to edit the full entry.
 
 ![Timeline with an activity calendar and short daily previews](docs/blood/assets/timeline-094.png)
 
@@ -173,7 +173,7 @@ Leaf renders visible rows, loads document details on demand and reuses the bar b
 
 **The macOS version is in development.** Windows 11 x64 is available now. Safari and Dock integration still need validation on Apple Silicon.
 
-[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.5](docs/blood/RELEASE-0.9.5.en.md)
+[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.6](docs/blood/RELEASE-0.9.6.en.md)
 
 ## License
 
