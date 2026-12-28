@@ -41,7 +41,7 @@ if (!$PackageOnly) {
         }
     } finally { $env:LOCALAPPDATA=$originalLocal }
 }
-Copy-Item -LiteralPath '../docs/blood/README.ru.md' -Destination $payload
+Copy-Item -LiteralPath '../README.ru.md' -Destination $payload
 Copy-Item -LiteralPath '../LICENSE' -Destination "$payload/LICENSE.txt"
 foreach ($image in 'leaf.png','leaf-blood-5120x1440.png') {
     Copy-Item -LiteralPath "../docs/blood/assets/$image" -Destination "$payload/assets"
