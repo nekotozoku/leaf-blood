@@ -2,7 +2,7 @@
 *.blood text
 *.fixture text
 *.lock text
-*.ps1 text
+*.ps1 text linguist-detectable=false
 *.sh text
 *.wxs text
 *.png binary

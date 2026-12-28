@@ -20,7 +20,8 @@
 <p align="center">
   <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.5/Leaf-Blood-0.9.5-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
   <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.5/Leaf-Blood-0.9.5-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.5/Leaf-Blood-0.9.5-win-x64.sha256">SHA-256</a>
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.5/Leaf-Blood-0.9.5-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/latest">All releases</a>
   <br><sub>macOS version in development</sub>
 </p>
 
@@ -38,9 +39,9 @@ https://github.com/user-attachments/assets/7317b3e4-82f8-47f0-88de-5670d42adfbd
 
 ## First minute
 
-1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.5-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages are unsigned and use the same local profile. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.5.en.md#upgrade)
+1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.5-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages are unsigned and use the same local profile. If Windows SmartScreen appears, choose **More info → Run anyway**. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.5.en.md#upgrade)
 2. **Pin a site.** Drop a URL on the bar. Click the red leaf, find the saved site and click the bookmark icon on its row. Drag pins to reorder them. Unpinning keeps the bookmark.
-3. **Make the bar yours.** Press `F7`, open **Bar** and turn on **Start with Windows** if you want it at sign-in. Choose the visible tools, the number of tray icons and whether to hide the Windows taskbar. Select **Apply**.
+3. **Make the bar yours.** Press `F7`, open **Bar** and turn on **Start with Windows** if you want it at sign-in. Choose the visible tools, the number of tray icons and whether to hide the Windows taskbar. Five tray icons stay visible by default. Leaf restores the previous taskbar state when you quit. Select **Apply**.
 
 <a id="bar"></a>
 
@@ -70,7 +71,7 @@ Type part of an app name and press `Enter`. Leaf recognizes the other keyboard l
 | Switch between pins and results | `Tab` |
 | Clear the query, then close the launcher | `Esc` |
 
-Enable **Switch input language with Caps Lock** independently to change layouts once per press and preserve letter case.
+Enable **Switch input language with Caps Lock** independently to change layouts once per press and preserve letter case. Hold does not repeat the switch. `Shift+Caps Lock` still changes letter case.
 
 <a id="library"></a>
 
@@ -78,7 +79,7 @@ Enable **Switch input language with Caps Lock** independently to change layouts 
 
 ### 01 &nbsp; / &nbsp; Bookmarks
 
-Once Leaf checks a site, its favicon appears in the library and on pinned shortcuts. If no suitable PNG or ICO is available, Leaf keeps the pixel icon. **Details** lets you open, copy or pin the link. Choose **More** to edit it, see its sources or run another check.
+Once Leaf checks a site, its favicon appears in the library and on pinned shortcuts. If no suitable PNG or ICO is available, Leaf keeps the pixel icon. **Details** lets you open, copy or pin the link. Choose **More** to edit it, see its sources, run another check or move it to trash.
 
 Press `F6` to import a Brave Bookmarks file, browser HTML, a Safari export or a Leaf backup. Review folders and duplicates before saving. The initial scan reads files locally. You can undo the latest import for items that haven’t changed.
 
@@ -94,13 +95,13 @@ Leaf recognizes common tracking parameters, GitHub repository aliases and YouTub
 
 Press `Ctrl+Alt+L` or click the pencil. **A URL by itself becomes a bookmark.** Add words and you get a diary entry, with the option to save the link separately. Click the pencil again to save and close. Leaf tidies lists and checkboxes locally.
 
-The quick note and the full editor share one Markdown file per day. Use `Ctrl+Enter` to save, then `Ctrl+F` in Timeline to search. The more you write, the richer the red on that day’s square. Click a date to jump to it, then open a card to edit the full entry.
+The quick note and the full editor share one Markdown file per day. Click **Title** beside the icon to name the day; the title is stored in the first Markdown line. Use `Ctrl+Enter` to save, then `Ctrl+F` in Timeline to search. The more you write, the richer the red on that day’s square. Click a date to jump to it, then open a card to edit the full entry.
 
 ![Timeline with an activity calendar and short daily previews](docs/blood/assets/timeline-094.png)
 
 ### 03 &nbsp; / &nbsp; Records
 
-Press `F9` and choose a folder, or drop an Obsidian vault into Records. Browse nested folders, search document text and follow wiki links. External sites appear in **Bookmarks → From Records**. Imported files stay separate from the diary.
+Press `F9` and choose a folder, or drop an Obsidian vault into Records. Browse nested folders, search document text and follow wiki links. Switch between folder, alphabetical and recent order; sorting does not move files. External sites appear in **Bookmarks → From Records**. Imported files stay separate from the diary.
 
 ![Records showing design and research folders with document counts](docs/blood/assets/records-094.png)
 
@@ -120,10 +121,10 @@ AI removes repeated messages, sender labels and chat timestamps while keeping de
 
 ![Diary editor with AI format, a heading and a task list](docs/blood/assets/diary-094.png)
 
-**Set up AI.** Copy your OpenCode Go key, press `F7` and choose **OpenCode Go → Paste key**. Leaf uses DeepSeek V4.1 Flash. Two background features have separate controls.
+**Set up AI.** Copy your OpenCode Go key, press `F7` and choose **OpenCode Go → Paste key**. Leaf uses DeepSeek V4.1 Flash 1214. Remove the key from the clipboard after connecting. Two background features have separate controls.
 
 - **Website description translation** translates descriptions of checked bookmarks into your interface language.
-- **Group records automatically** finds shared topics across selected folders, including Obsidian vaults. Select folders and choose **Allow grouping**. Your files stay where they are.
+- **Group records automatically** finds shared topics across selected folders, including Obsidian vaults. Select folders and choose **Allow grouping**. Your files stay where they are. Do not enable online grouping for confidential material.
 
 **What leaves your PC.** Formatting sends the full note to OpenCode Go before names and timestamps are removed. Translation sends the site description. Grouping sends titles and excerpts from approved folders. Requests use your OpenCode Go quota. Search, imports, editing and link checks work without an AI key.
 
@@ -133,7 +134,7 @@ Open **Appearance** to choose English or Russian, customize icon shapes and colo
 
 ![Theme, icon and animation controls](docs/blood/assets/appearance-094.png)
 
-Both packages include the **5120 × 1440** Blood ultrawide wallpaper. Press `F7` and choose **Wallpaper → Set wallpaper**.
+Both packages include the **5120 × 1440** Blood ultrawide wallpaper. Press `F7` and choose **Wallpaper → Set wallpaper**. Restoring the previous background needs the original image file.
 
 ![Blood wallpaper with a crimson pixel wave on black](docs/blood/assets/leaf-blood-5120x1440.png)
 
