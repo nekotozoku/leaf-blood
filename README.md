@@ -8,11 +8,13 @@
 
 <p align="center">
   <strong>English</strong> &nbsp; / &nbsp; <a href="README.ru.md">Русский</a> &nbsp; · &nbsp;
-  <a href="docs/blood/assets/leaf-in-motion.mp4">Film</a> &nbsp; · &nbsp;
-  <a href="#start">Install</a> &nbsp; · &nbsp;
+  <a href="#film">Film</a> &nbsp; · &nbsp;
+  <a href="#bar">Leaf Bar</a> &nbsp; · &nbsp;
+  <a href="#launcher">Launcher</a> &nbsp; · &nbsp;
   <a href="#library">Library</a> &nbsp; · &nbsp;
-  <a href="#privacy">Privacy</a> &nbsp; · &nbsp;
-  <a href="docs/blood/BUILD.md">Build</a>
+  <a href="#ai">AI</a> &nbsp; · &nbsp;
+  <a href="#start">Install</a> &nbsp; · &nbsp;
+  <a href="#privacy">Privacy</a>
 </p>
 
 <p align="center">
@@ -22,16 +24,15 @@
   <br><sub>macOS version in development</sub>
 </p>
 
-**Leaf puts your bookmarks on the Windows desktop.** Drag a site out of Brave and pin it to Leaf Bar. Close the browser. The site is still one click away.
+**Leaf Bar brings bookmarks, quick notes and an app launcher to your Windows desktop.** Drop a link from your browser, search for an app or open today’s note. No browser extension or Leaf account required.
 
-The same bar opens a daily Markdown note, searches installed apps and keeps your project folders within reach. No browser extension or account required.
+Search your Obsidian vault locally. Connect [OpenCode Go](#ai) to turn chats into Markdown notes, translate site descriptions and group documents by topic.
 
-<p align="center">
-  <a href="docs/blood/assets/leaf-in-motion.mp4"><img src="docs/blood/assets/link-drop.gif" width="100%" alt="Leaf Bar folds into a pool of red pixels as a link drops in"></a>
-  <br>
-  <a href="docs/blood/assets/leaf-in-motion.mp4"><strong>Leaf in Motion</strong></a> &nbsp; / &nbsp; 00:38 &nbsp; / &nbsp; 1080p &nbsp; / &nbsp; MP4
-  <br><sub>Leaf 0.9.5 with sample data. The bar and keyboard sequences are illustrated.</sub>
-</p>
+<a id="film"></a>
+
+https://github.com/user-attachments/assets/7317b3e4-82f8-47f0-88de-5670d42adfbd
+
+<p align="center"><sub>Leaf in Motion &nbsp; / &nbsp; 00:44 &nbsp; / &nbsp; 1080p &nbsp; · &nbsp; Leaf Bar, the app launcher and AI formatting with sample data. Interactions are illustrated.</sub></p>
 
 <a id="start"></a>
 
@@ -41,23 +42,41 @@ The same bar opens a daily Markdown note, searches installed apps and keeps your
 2. **Pin a site.** Drop a URL on the bar. Click the red leaf, find the saved site and click the bookmark icon on its row. Drag pins to reorder them. Unpinning keeps the bookmark.
 3. **Make the bar yours.** Press `F7`, open **Bar** and turn on **Start with Windows** if you want it at sign-in. Choose the visible tools, the number of tray icons and whether to hide the Windows taskbar. Select **Apply**.
 
-In **Appearance**, choose English or Russian, set icon colors and shapes, or turn off motion. Leaf Sans includes Latin and Cyrillic. [Download the 5120 × 1440 wallpaper](docs/blood/assets/leaf-blood-5120x1440.png).
+<a id="bar"></a>
 
-### Two shortcuts you can turn on independently
+## Leaf Bar
 
-![Win opens local app search. Caps Lock switches between English and Russian while preserving case.](docs/blood/assets/shortcuts.gif)
+**Drag a link from your browser.** The bar folds into a pool of red pixels. Release the link to watch the drop land. Changed your mind? Move off the bar or choose **Undo** within five seconds of saving.
 
-**Win** opens or closes the launcher. Type an app name, even in the wrong keyboard layout. Press `Enter` to run it or `Ctrl+P` to pin it. Drag tiles to reorder them. Windows key combinations still work. You can also right-click the leaf and choose **Find apps**.
+![Leaf Bar catching a link and confirming the save](docs/blood/assets/link-drop.gif)
 
-**Caps Lock** switches the keyboard layout once per press, even when held down. Your letter case stays the same.
+Pinned sites stay within reach after you close the browser. The same bar lets you switch windows, open tray menus, capture part of the screen and launch your preferred terminal.
+
+<a id="launcher"></a>
+
+## App launcher
+
+Right-click the leaf and choose **Find apps**. For keyboard access, press `F7`, open **Bar**, enable **Open app search with Win** and select **Apply**. Tap `Win` to open the launcher. Tap it again to close. Windows key combinations still work.
+
+![Win opens app search and Caps Lock switches the keyboard layout](docs/blood/assets/shortcuts.gif)
+
+Type part of an app name and press `Enter`. Leaf recognizes the other keyboard layout too. Typing `еукьштфд` with a Russian layout still finds Terminal.
+
+| Action | In the launcher |
+| --- | --- |
+| Pin or unpin an app | `Ctrl+P` or right-click its shortcut |
+| Open one of the first nine pins | `Alt` and a number from `1` to `9` |
+| Reorder shortcuts | Drag a tile |
+| Switch between pins and results | `Tab` |
+| Clear the query, then close the launcher | `Esc` |
+
+Enable **Switch input language with Caps Lock** independently to change layouts once per press and preserve letter case.
 
 <a id="library"></a>
 
 ## Three views of your work
 
 ### 01 &nbsp; / &nbsp; Bookmarks
-
-**Drag a link from your browser.** The bar folds into a pool of red pixels. Release the link to watch the drop land. Changed your mind? Move off the bar or choose **Undo** within five seconds of saving.
 
 Once Leaf checks a site, its favicon appears in the library and on pinned shortcuts. If no suitable PNG or ICO is available, Leaf keeps the pixel icon. **Details** lets you open, copy or pin the link. Choose **More** to edit it, see its sources or run another check.
 
@@ -79,8 +98,6 @@ The quick note and the full editor share one Markdown file per day. Use `Ctrl+En
 
 ![Timeline with an activity calendar and short daily previews](docs/blood/assets/timeline-094.png)
 
-[See the full editor](docs/blood/assets/diary-094.png)
-
 ### 03 &nbsp; / &nbsp; Records
 
 Press `F9` and choose a folder, or drop an Obsidian vault into Records. Browse nested folders, search document text and follow wiki links. External sites appear in **Bookmarks → From Records**. Imported files stay separate from the diary.
@@ -89,7 +106,36 @@ Press `F9` and choose a folder, or drop an Obsidian vault into Records. Browse n
 
 **Edit** opens a Markdown or plain text file. `Ctrl+S` writes to the original UTF-8 file and keeps a backup in `backups/records`. Leaf preserves leading Markdown properties and checks for changes on disk before saving. You can disconnect a folder without deleting its files or bookmarks.
 
-[Icon and theme settings](docs/blood/assets/appearance-094.png)
+<a id="ai"></a>
+
+## AI in Leaf · OpenCode Go
+
+Paste a conversation into the diary and click **AI format**. The result separates decisions, tasks and open questions. The three messages in the film become a decision and a task with a deadline.
+
+> **Cover design**<br>
+> Use the dark cover.<br>
+> Export the print PDF by Friday.
+
+AI removes repeated messages, sender labels and chat timestamps while keeping deadlines and useful links. For regular notes it applies Markdown formatting and preserves your voice. The result replaces the draft immediately. `Ctrl+Z` restores the original.
+
+![Diary editor with AI format, a heading and a task list](docs/blood/assets/diary-094.png)
+
+**Set up AI.** Copy your OpenCode Go key, press `F7` and choose **OpenCode Go → Paste key**. Leaf uses DeepSeek V4.1 Flash. Two background features have separate controls.
+
+- **Website description translation** translates descriptions of checked bookmarks into your interface language.
+- **Group records automatically** finds shared topics across selected folders, including Obsidian vaults. Select folders and choose **Allow grouping**. Your files stay where they are.
+
+**What leaves your PC.** Formatting sends the full note to OpenCode Go before names and timestamps are removed. Translation sends the site description. Grouping sends titles and excerpts from approved folders. Requests use your OpenCode Go quota. Search, imports, editing and link checks work without an AI key.
+
+## Appearance and wallpaper
+
+Open **Appearance** to choose English or Russian, customize icon shapes and colors or turn off motion. The bundled Leaf Sans typeface supports Latin and Cyrillic.
+
+![Theme, icon and animation controls](docs/blood/assets/appearance-094.png)
+
+Both packages include the **5120 × 1440** Blood ultrawide wallpaper. Press `F7` and choose **Wallpaper → Set wallpaper**.
+
+![Blood wallpaper with a crimson pixel wave on black](docs/blood/assets/leaf-blood-5120x1440.png)
 
 <details>
 <summary><strong>More controls on Leaf Bar</strong></summary>
@@ -117,7 +163,7 @@ The Windows profile lives in `%LOCALAPPDATA%\LeafBlood`. **Profile files are une
 | --- | --- |
 | Local search and folder indexing | Searches run locally. The bar can watch folders while the library is closed. Launcher queries are not stored. |
 | Link previews | Leaf contacts eligible public sites for status, metadata and favicons, and the GitHub API for repository descriptions. You can disable background checks in Data. |
-| Optional OpenCode Go | AI format sends the current note, including names and timestamps, and applies the digest in one click. Undo with `Ctrl+Z`. Translation sends public descriptions. Grouping sends titles and excerpts from enabled folders. Leaf stores the API key in the OS credential store. |
+| OpenCode Go | The key stays in the OS credential store. [What the AI service receives](#ai) |
 | Phone access | Starting a session opens a time-limited local web client. Tailscale Serve needs separate setup. |
 
 ## Under the hood
