@@ -34,4 +34,4 @@ Use Apple Silicon with macOS 15 or newer and the Apple SDK. From `blood`, run `s
 - Check the version in `blood/package.blood`, the mobile API response, the upgrade path, the README and release notes.
 - Inspect the selected Git history, commit author metadata and the contents of the source archive. Run a secret scan on the release history and extracted packages.
 - Use only demonstration data in screenshots. Exclude credentials, local profiles, folder indexes, notes, exports, crash dumps and build logs.
-- Verify the hashes of the files to distribute. Confirm the publisher's rights for bundled components and choose licensing terms before public distribution.
+- Verify the hashes of the files to distribute. Check that each package includes the project MIT license and the third-party notices for bundled components.

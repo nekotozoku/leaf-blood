@@ -173,3 +173,7 @@ Leaf renders visible rows, loads document details on demand and reuses the bar b
 **The macOS version is in development.** Windows 11 x64 is available now. Safari and Dock integration still need validation on Apple Silicon.
 
 [Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.5](docs/blood/RELEASE-0.9.5.en.md)
+
+## License
+
+Leaf Blood is distributed under the [MIT License](LICENSE). See the [Blood license notice](blood/THIRD-PARTY-Blood.txt) for the underlying toolkit.

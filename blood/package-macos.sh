@@ -33,6 +33,7 @@ fi
 blood build --release -o "$app/Contents/MacOS/Leaf"
 cp ../docs/blood/assets/leaf-blood-5120x1440.png "$app/Contents/Resources/"
 cp fonts/LeafSans-Regular.ttf fonts/LeafSans-SemiBold.ttf THIRD-PARTY-Blood.txt "$app/Contents/Resources/"
+cp ../LICENSE "$app/Contents/Resources/LICENSE.txt"
 cp ../docs/blood/assets/leaf.icns "$app/Contents/Resources/leaf.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

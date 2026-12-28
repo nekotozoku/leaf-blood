@@ -173,3 +173,7 @@ Leaf отрисовывает видимые строки и загружает 
 **Версия для macOS в разработке.** Сейчас доступна сборка для Windows 11 x64. Интеграции с Safari и Dock на Apple Silicon ещё требуют проверки на Mac.
 
 [Сборка](docs/blood/BUILD.md) · [Что нового в 0.9.5](docs/blood/RELEASE-0.9.5.en.md) · [Руководство](docs/blood/README.ru.md)
+
+## Лицензия
+
+Leaf Blood распространяется по [лицензии MIT](LICENSE). Для инструментов Blood сохранён [отдельный текст лицензии](blood/THIRD-PARTY-Blood.txt).
