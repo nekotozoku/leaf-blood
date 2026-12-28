@@ -103,7 +103,7 @@ priv fn merge_bookmark(mut keep: Link,item: Link) -> bool {
     let visible = front_visible(keep) || front_visible(item)
     keep.trashed = keep.trashed && item.trashed
     keep.candidate = !keep.pinned && !visible && !keep.trashed
-    for ref in item.members { if !member(keep,ref.folder) { keep.members.push(ref.clone()) } }
+    for ref in item.members { if !member(keep,ref.folder) { keep.members.push(ref) } }
     if keep.group.is_empty() { keep.group = item.group.clone() }
     for ref in item.origins {
         if keep.origins.len() >= 256 && !(keep.origins.any { old => old == ref }) { return false }

@@ -160,7 +160,8 @@ priv fn catalog_query(data: Library,catalog: Catalog,page: Page,filter: u64,q: s
             if filter == 3 && (flags & 4) == 0 { continue }
             if filter != 3 && filter != 4 && (flags & 4) != 0 { continue }
             if selected != 0 && !key.contains(marker) { continue }
-            if !q.is_empty() && !in_catalog(key,q,named) { continue }
+            if q.starts_with("site:") { if map_host(indexed_url(key)) != q[5..q.len()] { continue } }
+            else if !q.is_empty() && !in_catalog(key,q,named) { continue }
             let value = if filter == 2 { i } else { catalog.rows[i].id }
             if q.is_empty() {
                 if filter == 3 && (flags & 16) == 0 { rest.push(value) }

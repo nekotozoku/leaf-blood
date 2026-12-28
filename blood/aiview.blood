@@ -1,9 +1,11 @@
 namespace leaf
 
 @derive(Copy)
-pub enum AiAction { Setup, Paste, Remove, Preview, Select { index: u64 }, Grant, Disable, Rebuild }
+pub enum AiAction { Setup, Models, PickModel { index: u64 }, Paste, Remove, Preview, Select { index: u64 }, Grant, Disable, Rebuild }
 
 priv struct AiPanel {
+    choosing: bool = false
+    model: str = ""
     has_key: bool = false
     preview: bool = false
     blocked: bool = false
@@ -16,7 +18,7 @@ priv fn go_setup(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Process,st
     let view = reference_index(base)
     let roots = if view.edition >= 2 { view.settings.roots.clone() } else { [] }
     let retry = std.num.parse_i64(std.sys.Fs.read_text("$base/go-cooldown") ?? "") ?? 0
-    s.ai = AiPanel { roots,grants: go_load(base),has_key: go_pipe("status") == "ok",blocked: retry > std.sys.Clock.wall().ns }
+    s.ai = AiPanel { model: go_model(),roots,grants: go_load(base),has_key: go_pipe("status") == "ok",blocked: retry > std.sys.Clock.wall().ns }
 }
 
 priv fn ai_action(mut s: State,what: AiAction) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,ui.WindowHost } {
@@ -25,6 +27,19 @@ priv fn ai_action(mut s: State,what: AiAction) needs { std.sys.Fs,std.sys.Env,st
     s.status = ""
     match what {
         .Setup => go_setup(mut s)
+        .Models => { s.ai.choosing = !s.ai.choosing }
+        .PickModel { index } => {
+            let ids = go_models()
+            if index >= ids.len() { return }
+            if s.ai.model != ids[index] {
+                if (try replace_text("$base/go-model",ids[index])).is_err() { s.status = tx(s.english,"Не удалось сохранить модель","Could not save model"); return }
+                delete_derived("$base/go-cooldown")
+                delete_derived("$base/sites/retry-ai")
+                s.ai.model = ids[index].clone()
+                s.ai.blocked = false
+            }
+            s.ai.choosing = false
+        }
         .Paste => {
             let key = (ui.engine.host_clipboard_read(s.host) ?? "").trim()
             if !go_key_valid(key) { s.status = "Скопируйте ключ OpenCode Go"; return }
@@ -96,11 +111,28 @@ priv fn ai_settings(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
     pane(mut v,"grouping",ui.Box { h: .Fill,gap: 12.0 },|input| .Pane { input }) { mut v =>
         v.row("provider",ui.Box { style: card,pad: ui.Insets.all(14.0),gap: 8.0,align: .Center }) { mut v =>
             v.col("model",ui.Box { w: .Fill,gap: 4.0 }) { mut v =>
-                v.text("deepseek","DeepSeek V4.1 Flash 1214",ink)
+                v.text("chosen",a.model,ink)
                 v.text("state",label,dim)
             }
+            v.button_styled("models",if a.choosing { tx(en,"Свернуть","Collapse") } else { tx(en,"Модель","Model") },normal,ai_button(.Models))
             if a.has_key { v.button_styled("remove",tx(en,"Удалить ключ","Delete key"),normal,ai_button(.Remove)) }
             else { v.button_styled("paste",tx(en,"Вставить ключ","Paste key"),primary,ai_button(.Paste)) }
+        }
+        if a.choosing {
+            let ids = go_models()
+            let columns: u64 = if v.width() > 1070.0 { 3 } else if v.width() > 790.0 { 2 } else { 1 }
+            v.col("models-grid",ui.Box { gap: 5.0 }) { mut v =>
+                for row in 0..((ids.len()+columns-1)/columns) {
+                    v.row_ix(row,ui.Box { gap: 5.0 }) { mut v =>
+                        for col in 0..columns {
+                            let index = row*columns+col
+                            if index < ids.len() {
+                                v.button_box("model-$index",ids[index],.Fill,.Fixed(36.0),if ids[index] == a.model { active } else { normal },ai_button(.PickModel { index }))
+                            }
+                        }
+                    }
+                }
+            }
         }
         if a.has_key {
             v.row("translation",ui.Box { gap: 8.0,h: .Fixed(42.0),align: .Center }) { mut v =>

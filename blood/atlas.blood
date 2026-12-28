@@ -1,0 +1,255 @@
+namespace leaf
+
+@derive(Copy)
+pub enum MapAction { Open, Back, Over { i: u64 }, Show { i: u64 }, Ask { i: u64 }, Trash, Jump { start: u64 } }
+
+priv struct DomainCount { host: str, count: u64 = 0, pins: u64 = 0 }
+priv struct Atlas {
+    open: bool = false
+    rows: Vec<DomainCount> = []
+    total: u64 = 0
+    trail: Vec<u64> = []
+    start: u64 = 0
+    hover: u64 = std.u64.MAX
+    ask: u64 = std.u64.MAX
+}
+priv struct SiteTile { index: u64, box: ui.Rect }
+
+priv fn map_host(url: str) -> str {
+    let parts = url.split("/")
+    if parts.len() < 3 || !parts[1].is_empty() { return "" }
+    let raw = parts[2].split("?")[0].split("#")[0]
+    if raw.contains("@") || raw.is_empty() { return "" }
+    let host = if raw.starts_with("[") { raw.split("]")[0] } else { raw.split(":")[0] }
+    if host.starts_with("[") { return "$host]" }
+    std.text.lower(host)
+}
+
+priv fn indexed_url(key: str) -> str {
+    let first = key.find("\n") ?? key.len()
+    if first >= key.len() { return "" }
+    let rest = key[first+1..key.len()]
+    rest[0..(rest.find("\n") ?? rest.len())].clone()
+}
+
+priv fn build_atlas(mut s: State) needs { std.sys.Fs,std.sys.Env } {
+    let a = Atlas { open: true }
+    let dir = folder()
+    if s.catalog.active && !s.catalog.loaded && (try load_index("$dir/library.db",s.data.revision,mut s.catalog)).is_err() {
+        s.atlas = Atlas {}
+        s.status = tx(s.english,"Не удалось загрузить карту","Could not load map")
+        return
+    }
+    let ids = Map.new<str,u64>()
+    let n = if s.catalog.active { s.catalog.rows.len() } else { s.data.links.len() }
+    for i in 0..n {
+        let pin = false
+        let host = ""
+        if s.catalog.active {
+            let key = s.catalog.rows[i].key
+            if (key.byte(0) & 6) != 0 { continue }
+            pin = (key.byte(0) & 1) != 0
+            host = map_host(indexed_url(key))
+        } else {
+            if !front_visible(s.data.links[i]) { continue }
+            host = map_host(s.data.links[i].url)
+            pin = s.data.links[i].pinned
+        }
+        if host.is_empty() { continue }
+        let index = ids.get(host) ?? a.rows.len()
+        if index == a.rows.len() {
+            let _ = ids.insert(host.clone(),index)
+            a.rows.push(DomainCount { host })
+        }
+        a.rows[index].count += 1
+        if pin { a.rows[index].pins += 1 }
+        a.total += 1
+    }
+    a.rows.sort_by_key { row => std.u64.MAX-row.count }
+    if s.atlas.start < a.rows.len() {
+        a.start = s.atlas.start
+        a.trail = move s.atlas.trail
+    }
+    s.atlas = move a
+}
+
+priv fn map_action(mut s: State,what: MapAction) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    if !(s.page is .Library || s.page is .Pins) { return }
+    let n = s.atlas.rows.len()
+    match what {
+        .Open => { s.status = ""; build_atlas(mut s) }
+        .Back => {
+            if s.atlas.ask < n { s.atlas.ask = std.u64.MAX }
+            else { s.atlas = Atlas {} }
+        }
+        .Jump { start } => {
+            if start == std.u64.MAX { s.atlas.start = s.atlas.trail.pop() ?? 0 }
+            else if start < n { s.atlas.trail.push(s.atlas.start); s.atlas.start = start }
+            s.atlas.hover = std.u64.MAX
+        }
+        .Over { i } => { s.atlas.hover = i }
+        .Ask { i } => { s.atlas.ask = i }
+        .Show { i } => {
+            if i >= n { return }
+            let name = s.atlas.rows[i].host
+            s.page = .Library
+            s.query = "site:$name"
+            s.filter = 0
+            s.start = 0
+            s.scope = ""
+            s.flow = Flow {}
+            s.detail = std.u64.MAX
+            s.card_only = false
+            s.atlas = Atlas {}
+        }
+        .Trash => {
+            let i = s.atlas.ask
+            if i >= n || !materialize(mut s) { return }
+            let host = s.atlas.rows[i].host
+            let next = s.data.clone()
+            let count: u64 = 0
+            let pins: u64 = 0
+            for j in 0..next.links.len() {
+                if !front_visible(next.links[j]) || map_host(next.links[j].url) != host { continue }
+                if next.links[j].pinned { pins += 1 }
+                count += 1
+                next.links[j].trashed = true
+                next.links[j].pinned = false
+                next.links[j].batch = 0
+                next.links[j].pin_batch = 0
+                next.links[j].confirmed_batch = 0
+            }
+            if count != s.atlas.rows[i].count || pins != s.atlas.rows[i].pins {
+                s.status = tx(s.english,"Состав сайта изменился. Проверьте карту.","Site changed. Review the map.")
+            } else {
+                let _ = commit(mut s,move next,tx(s.english,"В корзине · $host · $count","Moved to trash · $host · $count"))
+                s.start = 0
+                s.detail = std.u64.MAX
+                s.card_only = false
+            }
+            build_atlas(mut s)
+        }
+    }
+}
+
+priv fn map_msg(action: MapAction) -> Msg { .MapSites { what: action } }
+
+// Split along the longer axis, preserving area at every level.
+priv fn partition_map(rows: Vec<DomainCount>,lo: u64,hi: u64,area: ui.Rect,mut tiles: Vec<SiteTile>) {
+    if hi <= lo { return }
+    if hi-lo == 1 { tiles.push(SiteTile { index: lo,box: area }); return }
+    let weight: u64 = 0
+    for i in lo..hi { weight += rows[i].count }
+    let left = rows[lo].count
+    let mid = lo+1
+    while mid+1 < hi && 2*left+rows[mid].count < weight { left += rows[mid].count; mid += 1 }
+    let ratio = left.to_f32()/weight.to_f32()
+    let a = area
+    let b = area
+    if area.w > area.h { a.w *= ratio; b.x += a.w; b.w -= a.w }
+    else { a.h *= ratio; b.y += a.h; b.h -= a.h }
+    partition_map(rows,lo,mid,a,mut tiles)
+    partition_map(rows,mid,hi,b,mut tiles)
+}
+
+priv fn map_hit(tiles: Vec<SiteTile>,x: f32,y: f32) -> u64 {
+    for tile in tiles {
+        let r = tile.box
+        if x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h { return tile.index }
+    }
+    std.u64.MAX
+}
+
+priv fn map_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,primary: ui.StyleId) {
+    let a = s.atlas
+    let en = s.english
+    let n = a.rows.len()
+    let total = a.total
+    let start = a.start
+    let end = std.num.min(start+16,n)
+    let w = workspace_width(v.width())
+    let width = w-(if w < 540.0 { 20.0 } else { 46.0 })
+    let height = std.num.max(80.0,v.height()-if v.height() < 500.0 { 146.0 } else { 180.0 })
+    let asking = a.ask < n
+    let selected = if asking { a.ask } else { a.hover }
+    v.row("map-tools",ui.Box { align: .Center,gap: 8.0,h: .Fixed(40.0) }) { mut v =>
+        if asking {
+            let count = a.rows[a.ask].count
+            let pins = a.rows[a.ask].pins
+            let target = a.rows[a.ask].host
+            v.text_box("deletion",tx(en,"$target   ·   Удалить $count   ·   на панели $pins","$target   ·   Remove $count   ·   pinned $pins"),.Fill,.Fixed(24.0),ink)
+            v.button_box("cancel",tx(en,"Отмена","Cancel"),.Fixed(92.0),.Fixed(38.0),normal,map_msg(.Back))
+            v.button_box("trash",tx(en,"В корзину","Move to trash"),.Fixed(145.0),.Fixed(38.0),primary,map_msg(.Trash))
+        } else {
+            v.text_box("total",tx(en,"Все сайты · $n      Закладки · $total","All sites · $n      Bookmarks · $total"),.Fill,.Fixed(24.0),ink)
+            v.button_box("list",tx(en,"Список","List"),.Fixed(100.0),.Fixed(38.0),normal,map_msg(.Back))
+        }
+    }
+    let tiles: Vec<SiteTile> = []
+    // A very large site can squeeze small neighbours into subpixel strips.
+    // Page before that happens, keeping proportions exact within each page.
+    while end > start {
+        tiles.clear()
+        partition_map(a.rows,start,end,ui.Rect.new(0.0,0.0,width,height),mut tiles)
+        let fits = true
+        for tile in tiles { if tile.box.w < 55.0 || tile.box.h < 38.0 { fits = false } }
+        if fits || end == start+1 { break }
+        end -= 1
+    }
+    v.col("atlas",ui.Box { w: .Fill,h: .Fixed(height) }) { mut v =>
+        if n == 0 { v.text("empty",tx(en,"Нет активных закладок","No active bookmarks"),dim) }
+        for tile in tiles {
+            let r = tile.box
+            let rank = tile.index-start
+            let count = a.rows[tile.index].count
+            let name = a.rows[tile.index].host
+            let hot = selected == tile.index
+            let shades = [0x9b2e40u32,0x762335,0x601c2c,0x511925,0x431721,0x39141d,0x30131a]
+            let shade = if hot { blood_red() } else { shades[if rank < 4 { rank } else { 4+rank%3 }] }
+            if r.w < 5.0 || r.h < 5.0 { continue }
+            fill_mark(mut v,ui.Rect.new(r.x+2.0,r.y+2.0,r.w-4.0,r.h-4.0),color_of(shade),8.0)
+            let large = r.w > 185.0 && r.h > 110.0
+            let face = ui.Font.sized(if large { 20.0 } else { 15.0 },17)
+            let amount = ui.Font.sized(if large { 34.0 } else { 18.0 },17)
+            let edge = if large { 17.0 } else { 9.0 }
+            let room = r.w-edge*2.0
+            if v.measure_text(name,face) > room { face = ui.Font.sized(14.0,17) }
+            if v.measure_text(name,face) > room { face = ui.Font.sized(12.0,17) }
+            if r.h > 58.0 && v.measure_text(name,face) <= room {
+                paint_word(mut v,name,ui.Rect.new(r.x+edge,r.y+edge,room,25.0),face,color_of(0xffe6eb))
+            }
+            let h = if large { 44.0 } else { 22.0 }
+            if r.h > h+6.0 && v.measure_text("$count",amount) <= room {
+                paint_word(mut v,"$count",ui.Rect.new(r.x+edge,r.y+r.h-h-edge,room,h),amount,color_of(0xffffff))
+            }
+        }
+    }
+    let last = a.hover
+    v.on_input { move e =>
+        let i = map_hit(tiles,e.x,e.y)
+        if asking { .Pass }
+        else if e.kind is .Down { button: .Right,.. } && i < n { .Send(map_msg(.Ask { i })) }
+        else if e.kind is .Down { button: .Left,.. } && i < n { .Send(map_msg(.Show { i })) }
+        else if e.kind is .Leave && last < n { .Send(map_msg(.Over { i: std.u64.MAX })) }
+        else if e.kind is .Move && last != i { .Send(map_msg(.Over { i })) }
+        else { .Pass }
+    }
+    v.row("map-footer",ui.Box { gap: 7.0,align: .Center,h: .Fixed(38.0) }) { mut v =>
+        let info = tx(en,"Клик открывает ссылки · ПКМ удаляет по сайту","Click to browse · Right-click to remove a site")
+        if selected < n {
+            let host = a.rows[selected].host
+            let count = a.rows[selected].count
+            let percent = count*1000/total
+            let whole = percent/10
+            let part = percent%10
+            info = "$host    $count    $whole.$part%"
+        }
+        v.text_box("info",info,.Fill,.Fixed(24.0),if selected < n { ink } else { dim })
+        if !asking && (start > 0 || end < n) {
+            let first = start+1
+            if start > 0 { v.button_styled("prev",tx(en,"Назад","Back"),normal,map_msg(.Jump { start: std.u64.MAX })) }
+            v.text("rank","$first – $end / $n",dim)
+            if end < n { v.button_styled("more",tx(en,"Вперёд","Forward"),normal,map_msg(.Jump { start: end })) }
+        }
+    }
+}

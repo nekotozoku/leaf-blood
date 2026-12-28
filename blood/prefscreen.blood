@@ -96,6 +96,7 @@ priv fn prefs_screen(mut v: ui.View<Msg>,s: State,heading: ui.StyleId,ink: ui.St
                     }
                 }
             }
+            if s.updates.installed { update_controls(mut v,s,ink,normal,active) }
         } else if group == 2 {
             v.col("art",ui.Box { style: card,pad: ui.Insets.all(14.0),gap: 12.0,align: .Center }) { mut v =>
                 let w = std.num.min(790.0,std.num.max(215.0,workspace_width(v.width())-128.0))

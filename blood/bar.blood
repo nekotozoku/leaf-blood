@@ -576,6 +576,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
     let width = bar_size(mut strip,hwnd,pins.len()+(if hover.extra > 0 { 1 } else { 0 }), area, opts)
     let _ = Win.timer(hwnd, 1, 1500, 0)
     if !probe { let _ = Win.timer(hwnd,18,350,0) }
+    let release_at = Desk.uptime_ms()+5000
     let queue_at = Desk.uptime_ms()+3000
     let relay = TrayRelay {}
     let pressed = std.u64.MAX
@@ -935,6 +936,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
         }
         if e.message == 0x113 || e.message == 0x8063 || e.message == 0x8065 || e.message == 0x8067 || (e.message == 0x312 && e.wp == 2) {
             if !probe && e.message == 0x113 && e.wp == 1 {
+                if Desk.uptime_ms() >= release_at { check_due(q.shell == 0); release_at = Desk.uptime_ms()+60000 }
                 if Desk.uptime_ms() >= queue_at { launch_checks(); queue_at = Desk.uptime_ms()+60000 }
                 let changed_apps = false
                 for h in launcher.watches {

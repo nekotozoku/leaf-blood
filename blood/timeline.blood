@@ -255,7 +255,7 @@ priv fn diary_index(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
     let width = side_width(v.width())-(if v.width() < 670.0 { 14.0 } else { 26.0 })
     let stride = (width+3.0)/7.0
     let cell = stride-3.0
-    let room = v.height()-389.0
+    let room = v.height()-427.0
     if room < 75.0 { return }
     let weeks = std.num.clamp((room/stride).to_u64(),3u64,53u64)
     let h = std.num.min(room/weeks.to_f32()-3.0,cell+4.0)

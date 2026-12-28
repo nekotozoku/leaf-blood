@@ -60,7 +60,7 @@ priv fn side_link(mut v: ui.View<Msg>,s: State,id: u64,title: str,icon: u64,on: 
 }
 
 priv fn pref_names(english: bool) -> Vec<str> {
-    [tx(english,"Оформление","Appearance"),tx(english,"Панель","Bar"),tx(english,"Обои","Wallpaper"),tx(english,"Данные","Data"),"OpenCode Go",tx(english,"Устройства","Devices")]
+    [tx(english,"Общие","General"),tx(english,"Панель","Bar"),tx(english,"Обои","Wallpaper"),tx(english,"Данные","Data"),"OpenCode Go",tx(english,"Устройства","Devices")]
 }
 
 // Five-bit rows for B L O D E I T N. The two I glyphs occupy three columns.
@@ -151,6 +151,7 @@ priv fn sidebar(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,nor
         }
         if s.page is .Note {
             diary_index(mut v,s,ink,dim,normal)
+            v.spacer("push-version",.Fill,.Fill)
         }
         else {
             pane(mut v,"local",ui.Box { h: .Fill,gap: 3.0 },|input| .Pane { input }) { mut v =>
@@ -189,6 +190,16 @@ priv fn sidebar(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,nor
                     side_link(mut v,s,34,tx(en,"Копии","Backups"),20,s.page is .Backups,.Backups)
                     side_link(mut v,s,35,tx(en,"Экспорт","Export"),20,false,.Export)
                 }
+            }
+        }
+        v.row("version",ui.Box { align: .Center,h: .Fixed(33.0),gap: 4.0,pad: ui.Insets.xy(6.0,0.0) }) { mut v =>
+            let current = leaf_version()
+            v.text_box("current","v$current",.Fill,.Fixed(21.0),dim)
+            if !s.updates.version.is_empty() {
+                let latest = s.updates.version
+                let button = v.style(ui.Style { bg: .Some(color_of(blood_red())),color: .Some(color_of(0xffffff)),font: ui.Font.sized(13.0,17),radius: 8.0 })
+                v.button_box("install",tx(en,"Обновить","Update"),.Fixed(if w < 160.0 { 69.0 } else { 92.0 }),.Fixed(32.0),button,.Updates { action: 4 })
+                v.describe_click_label(tx(en,"Установить $latest и перезапустить Leaf","Install $latest and restart Leaf"))
             }
         }
     }

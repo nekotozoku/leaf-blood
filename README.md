@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.6 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
+  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.7 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
 </p>
 
 <p align="center">
@@ -18,9 +18,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.6/Leaf-Blood-0.9.6-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.6/Leaf-Blood-0.9.6-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.6/Leaf-Blood-0.9.6-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.7/Leaf-Blood-0.9.7-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.7/Leaf-Blood-0.9.7-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.7/Leaf-Blood-0.9.7-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
   <a href="https://github.com/nekotozoku/leaf-blood/releases/latest">All releases</a>
   <br><sub>macOS version in development</sub>
 </p>
@@ -39,9 +39,11 @@ https://github.com/user-attachments/assets/7317b3e4-82f8-47f0-88de-5670d42adfbd
 
 ## First minute
 
-1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.6-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages are unsigned and use the same local profile. If Windows SmartScreen appears, choose **More info → Run anyway**. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.6.en.md#upgrade)
+1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.7-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages share your local profile. Check the SHA-256 file before installing. The Windows builds have no Authenticode signature. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.7.en.md#upgrade)
 2. **Pin a site.** Drop a URL on the bar. Click the red leaf, find the saved site and click the bookmark icon on its row. Drag pins to reorder them. Unpinning keeps the bookmark.
 3. **Make the bar yours.** Press `F7`, open **Bar** and turn on **Start with Windows** if you want it at sign-in. Choose the visible tools, the number of tray icons and whether to hide the Windows taskbar. Five tray icons stay visible by default. Leaf restores the previous taskbar state when you quit. Select **Apply**.
+
+**Updates.** Leaf Bar checks GitHub every 12 hours. After download, release signature and MSI checksum verification, **Update** appears beside your version at the bottom of the sidebar. Use **Settings → General** to check now, disable checks or allow installation with all Leaf windows closed. Portable ZIP updates are manual.
 
 <a id="bar"></a>
 
@@ -78,6 +80,10 @@ Enable **Switch input language with Caps Lock** independently to change layouts 
 ## Three views of your work
 
 ### 01 &nbsp; / &nbsp; Bookmarks
+
+Open **Map** to see which sites account for the most bookmarks. Hover over a tile for its count and share. Click to browse, or right-click to move every active bookmark from that host to trash across folders. Check the host and pin count before confirming. Subdomains are separate.
+
+![Bookmark map with sample data](docs/blood/assets/bookmark-map.png)
 
 Once Leaf checks a site, its favicon appears in the library and on pinned shortcuts. If no suitable PNG or ICO is available, Leaf keeps the pixel icon. **Details** lets you open, copy or pin the link. Choose **More** to edit it, see its sources, run another check or move it to trash.
 
@@ -121,7 +127,7 @@ AI removes repeated messages, sender labels and chat timestamps while keeping de
 
 ![Diary editor with AI format, a heading and a task list](docs/blood/assets/diary-094.png)
 
-**Set up AI.** Copy your OpenCode Go key, press `F7` and choose **OpenCode Go → Paste key**. Leaf uses DeepSeek V4.1 Flash 1214. Remove the key from the clipboard after connecting. Two background features have separate controls.
+**Set up AI.** Copy your OpenCode Go key, press `F7` and choose **OpenCode Go → Paste key**. Choose **Model** to switch between 32 chat models for formatting, translation and grouping. The default is DeepSeek V4.1 Flash. Remove the key from the clipboard after connecting. Two background features have separate controls.
 
 - **Website description translation** translates descriptions of checked bookmarks into your interface language.
 - **Group records automatically** finds shared topics across selected folders, including Obsidian vaults. Select folders and choose **Allow grouping**. Your files stay where they are. Do not enable online grouping for confidential material.
@@ -173,7 +179,7 @@ Leaf renders visible rows, loads document details on demand and reuses the bar b
 
 **The macOS version is in development.** Windows 11 x64 is available now. Safari and Dock integration still need validation on Apple Silicon.
 
-[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.6](docs/blood/RELEASE-0.9.6.en.md)
+[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.7](docs/blood/RELEASE-0.9.7.en.md)
 
 ## License
 

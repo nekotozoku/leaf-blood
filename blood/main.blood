@@ -1,6 +1,8 @@
 namespace leaf
 
 pub enum Msg {
+    Updates { action: u64 }
+    MapSites { what: MapAction }
     HintReady { seq: u64 }
     IconChoice { section: u64,option: u64 }
     ListOrder
@@ -125,6 +127,8 @@ pub enum Msg {
 pub enum Page { Pins, Library, Add, Note, Import, Settings, History, GoSettings, Knowledge, Calendar, Backups, Phone, Remote }
 
 pub struct State {
+    updates: UpdateInfo = UpdateInfo {}
+    atlas: Atlas = Atlas {}
     help: HintGate = HintGate {}
     english: bool = false
     bar_watching: bool = false
@@ -275,6 +279,17 @@ priv fn refresh(mut s: State) needs { std.sys.Fs, std.sys.Env } {
         }
         s.cache = SearchCache {}
         s.data = move data
+        if s.atlas.open {
+            let previous = s.atlas.ask
+            let asked = previous < s.atlas.rows.len()
+            let host = if asked { s.atlas.rows[previous].host.clone() } else { "" }
+            let count = if asked { s.atlas.rows[previous].count } else { 0 }
+            let pins = if asked { s.atlas.rows[previous].pins } else { 0 }
+            build_atlas(mut s)
+            if previous < s.atlas.rows.len() && host == s.atlas.rows[previous].host && count == s.atlas.rows[previous].count && pins == s.atlas.rows[previous].pins {
+                s.atlas.ask = previous
+            }
+        }
         s.start = 0
         s.editing = std.u64.MAX
         s.plan = Plan {}
@@ -346,6 +361,7 @@ priv fn save_day(mut s: State,take: bool) needs { std.sys.Fs, std.sys.Env, std.s
 priv fn device_settings(s: State) -> bool { s.page is .Settings && s.settings_section == 4 }
 
 priv fn navigate(mut s: State, page: Page) needs { std.sys.Clock } {
+    s.atlas = Atlas {}
     if device_settings(s) && !(page is .Settings) { release_remote(mut s) }
     s.visible = true
     s.editing_entry = false
@@ -402,6 +418,7 @@ priv fn begin_edit(mut s: State,index: u64) {
     s.group = s.data.links[index].group.clone()
     s.tags = s.data.links[index].tags.clone()
     s.description = s.data.links[index].description.clone()
+    s.atlas = Atlas {}
     s.page = .Add
 }
 
@@ -450,6 +467,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
         if !rail_switch(mut s) { return }
     }
     match move msg {
+        .Updates { action } => update_action(mut s,action)
+        .MapSites { what } => map_action(mut s,what)
         .KeepCard => {
             s.card_next = .None
             let key = if s.capture { ui.Id.root().child("capture").child("url") } else { ui.Id.root().child("viewport").child("leaf").child("workspace").child("url") }
@@ -947,6 +966,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
         }
         .DismissOpen => { s.fallback = ""; s.status = "" }
         .Filter { kind } => {
+            s.atlas = Atlas {}
             s.flow = Flow {}
             s.fallback = ""
             if s.page is .Import { forget_scan(mut s) }
@@ -1111,7 +1131,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("workspace",ui.Box { w: .Fill,h: .Fill,gap: if v.height() < 500.0 { 7.0 } else { 13.0 },pad: ui.Insets.xy(if workspace_width(v.width()) < 540.0 { 10.0 } else { 23.0 },if v.height() < 500.0 { 9.0 } else { 18.0 }) }) { mut v =>
         let list = s.page is .History || s.page is .Library || s.page is .Pins
         let records = s.page is .Knowledge && s.books.ready && !s.books.manage && s.books.opened >= s.books.rows.len()
-        if !s.picker.opened && (records || !(s.page is .Add || s.page is .Note || s.page is .Knowledge || s.page is .Settings || s.page is .Import || remote_editor(s))) {
+        if !s.atlas.open && !s.picker.opened && (records || !(s.page is .Add || s.page is .Note || s.page is .Knowledge || s.page is .Settings || s.page is .Import || remote_editor(s))) {
             v.row("tools",ui.Box { gap: 10.0,align: .Center }) { mut v =>
                 if list || records {
                     v.col("search",ui.Box { w: .Fill }) { mut v =>
@@ -1134,12 +1154,17 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 if records {
                     v.button_box("add",tx(s.english,"Добавить","Add"),.Fixed(108.0),.Fixed(40.0),primary,.Browse { target: .Books })
                     v.describe_click_label(tx(s.english,"Добавить папку","Add folder"))
-                } else if list && !(s.page is .History) { v.button_box("add",tx(s.english,"Добавить","Add"),.Fixed(108.0),.Fixed(40.0),primary,.Go { page: .Add }) }
+                } else if list && !(s.page is .History) {
+                    v.button_box("map",tx(s.english,"Карта","Map"),.Fixed(88.0),.Fixed(40.0),normal,map_msg(.Open))
+                    v.describe_click_label(tx(s.english,"Сравнить сайты по числу закладок","Compare sites by bookmark count"))
+                    v.button_box("add",tx(s.english,"Добавить","Add"),.Fixed(108.0),.Fixed(40.0),primary,.Go { page: .Add }) }
                 else if s.page is .GoSettings || s.page is .Backups || s.page is .Phone { v.button_styled("back",tx(s.english,"Настройки","Settings"),normal,.Go { page: .Settings }) }
             }
         }
         if s.picker.opened {
             picker_view(mut v,s,ink,dim,normal,primary,card)
+        } else if s.atlas.open && list {
+            map_view(mut v,s,ink,dim,normal,primary)
         } else if s.page is .Calendar {
             calendar(s,mut v,heading,normal,primary,active)
         } else if s.page is .Knowledge {
@@ -1275,6 +1300,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.F { n: 12 },ui.Mods {},.Backups)
     v.key(.F { n: 10 },ui.Mods {},.Go { page: .Note })
     v.key(.Escape,ui.Mods {},if s.picker.opened { pick_command(.Cancel) }
+        else if s.atlas.open { map_msg(.Back) }
         else if s.card_only && s.detail != std.u64.MAX && (s.page is .Pins || s.page is .Library) { .ReturnToList }
         else if !s.query.is_empty() && (s.page is .History || s.page is .Pins || s.page is .Library) { .ClearSearch }
         else if s.page is .Note && s.polish.phase != 0 { .Polish { step: 0 } }
@@ -1299,7 +1325,8 @@ priv fn query(lib: Library, page: Page, filter: u64, q: str, scope: str,keys: Ve
         let folder = collection_id(lib,scope)
         for i in 0..lib.links.len() {
             if !scope.is_empty() && lib.links[i].group != scope && !member(lib.links[i],folder) { continue }
-            if !q.is_empty() && (i >= keys.len() || !keys[i].contains(q)) && !matches_folders(lib.links[i],named) { continue }
+            if q.starts_with("site:") { if map_host(lib.links[i].url) != q[5..q.len()] { continue } }
+            else if !q.is_empty() && (i >= keys.len() || !keys[i].contains(q)) && !matches_folders(lib.links[i],named) { continue }
             if !matches(lib.links[i],filter,"","") { continue }
             if q.is_empty() || std.text.lower(lib.links[i].title) == q || std.text.lower(lib.links[i].url) == q { rows.push(i) }
             else if lib.links[i].pinned { pinned.push(i) }
@@ -1354,6 +1381,10 @@ pub fn main() -> u8 {
         if std.os.target() is .Windows && mode == "--index-programs" {
             provide { std.Unsafe } { provide { Win,Desk,Ole } { return index_programs() } }
         }
+        if std.os.target() is .Windows && (mode == "--check-release" || mode == "--verify-release" || mode == "--apply-release" || mode == "--auto-release") {
+            provide { std.Unsafe } { provide { Desk,Win } { return release_worker(mode) } }
+        }
+        if mode == "--stage-release" || mode == "--stage-auto" { return stage_release(mode == "--stage-auto") }
         if mode == "--check-library" { provide { std.Unsafe } { provide { Desk,SiteNet } { return site_queue() } } }
         if mode.starts_with("--inspect-site=") {
             provide { std.Unsafe } { provide { Desk,SiteNet } { return site_probe(std.num.parse_u64(mode[15..mode.len()]) ?? 0) } }
@@ -1391,6 +1422,12 @@ pub fn main() -> u8 {
                 if mode != "--panel" && focus_workspace(mode) { return 0 }
                 let _ = Win.env(wide("BLOOD_UI_CLEARTYPE"), wide("0"))
                 state.bar_watching = leaf_window("Leaf Blood Bar",false) != 0
+                state.updates.installed = installed_copy()
+                if state.updates.installed {
+                    let dir = release_folder()
+                    state.updates.mode = std.sys.Fs.read_text("$dir/mode") ?? "notify"
+                    poll_release(mut state)
+                }
                 state.reduced = !windows_motion()
                 state.graphics_gpu = prefer_gpu()
                 if std.sys.Env.var("BLOOD_UI_FORCE_WARP") is .Some(value) {
@@ -1692,6 +1729,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Surface,Msg>) {
         }
         if s.polish.phase == 2 { sh.every("polish",std.time.millis(120),.Polish { step: 2 }) }
         if !(s.remote.op is .Idle) { sh.every("remote",std.time.millis(110),remote_msg(.Tick)) }
+        if s.updates.installed { sh.every("updates",std.time.millis(if s.page is .Settings { 1500 } else { 10000 }),.Updates { action: 0 }) }
         if s.page is .Phone || device_settings(s) { sh.every("phone",std.time.millis(900),phone_msg(.Refresh)) }
         if !s.capture && (s.page is .Library || s.page is .Pins || s.page is .Note || s.page is .Knowledge) {
             sh.every("syncView",std.time.millis(if s.page is .Note { 1000 } else { 3000 }),.Refresh)

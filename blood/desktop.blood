@@ -62,6 +62,12 @@ priv struct Hover {
 }
 
 pub extern service Desk {
+    fn open_crypto(mut alg: Tick,@ptr name: [u16],impl_name: u64,flags: u32) -> i32 = "BCryptOpenAlgorithmProvider"
+    fn close_crypto(alg: u64,flags: u32) -> i32 = "BCryptCloseAlgorithmProvider"
+    fn import_public(alg: u64,other: u64,@ptr format: [u16],mut handle: Tick,@ptr buf: [u8],size: u32,flags: u32) -> i32 = "BCryptImportKeyPair"
+    fn drop_public(handle: u64) -> i32 = "BCryptDestroyKey"
+    fn verify_release(handle: u64,pad: u64,@ptr hash: [u8],size: u32,@ptr sig: [u8],len: u32,flags: u32) -> i32 = "BCryptVerifySignature"
+    fn read_guard(@ptr name: [u16],access: u32,share: u32,security: u64,create: u32,flags: u32,template: u64) -> u64 = "CreateFileW"
     fn join_input(from: u32,to: u32,attach: i32) -> i32 = "AttachThreadInput"
     fn raise_window(hwnd: u64) -> i32 = "BringWindowToTop"
     fn known_item(id: Guid,flags: u32,token: u64,iid: Guid,mut item: Tick) -> i32 = "SHGetKnownFolderItem"

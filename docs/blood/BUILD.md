@@ -19,6 +19,18 @@ blood pkg fetch
 
 The packaging script verifies the locked dependencies, runs the compiler, linter and tests, builds the executable and checks the MSI and portable archive against the staged files. Use `-PackageOnly` to skip checks when packaging an already validated revision. The installer, ZIP and SHA-256 file are written to `blood/dist`. Keep installer logs and intermediate directories local.
 
+### Publish Windows updates
+
+After packaging the final version, the release maintainer runs the following command in PowerShell 7.
+
+~~~powershell
+.\sign-update.ps1
+~~~
+
+The script uses the existing per-user CNG signing identity and checks its public key against the one pinned in release.blood. It writes Leaf-Blood-win-x64.update.json to dist. Attach that file under its exact name together with the versioned MSI, ZIP and SHA-256 list to a stable GitHub Release tagged vX.Y.Z. Publish all four assets together. Do not replace an already published MSI. Use a higher version for corrections. A new signing identity requires a trust migration for existing installations.
+
+For independent distributions, change the public key and release repository in release.blood before shipping your first build. Keep the signing key outside the source tree. Release manifest signing and Windows Authenticode are independent.
+
 To check the Windows integration fixtures without opening any test windows, use a fresh, short output path outside the repository.
 
 ```powershell

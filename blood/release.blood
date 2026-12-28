@@ -1,0 +1,319 @@
+namespace leaf
+
+priv fn leaf_version() -> str { "0.9.7" }
+priv fn release_key() -> str { "4543533120000000ebe958734c9dc18227a95e4516bdc31a25b13547249b1b84a92175e35f2b8fc97b7db1ab68bba5f36ed40338d788b425769c9afa1a8ba9cac2872ce6692b1624" }
+priv fn release_root() -> str { "https://github.com/nekotozoku/leaf-blood/releases" }
+
+priv fn release_number(text: str) -> u64 {
+    let parts = text.split(".")
+    if parts.len() != 3 { return 0 }
+    let number: u64 = 0
+    for p in parts {
+        if p.is_empty() || p.len() > 5 { return 0 }
+        let value = std.num.parse_u64(p) ?? 100000
+        if "$value" != p || value > 65535 { return 0 }
+        number = number*65536+value
+    }
+    number
+}
+
+priv fn release_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if text.len()%2 != 0 || !std.enc.is_lower_hex(text) { return out }
+    for i in 0..(text.len()/2) {
+        let hi = text.byte(2*i)
+        let lo = text.byte(2*i+1)
+        out.push((if hi <= 57 { hi-48 } else { hi-87 })*16+(if lo <= 57 { lo-48 } else { lo-87 }))
+    }
+    out
+}
+
+priv fn trusted_release(raw: str) -> str needs { Desk } {
+    if raw.is_empty() || raw.len() > 4096 { return "" }
+    let doc = std.json.Cursor.new(raw)
+    let version = doc.str_or("version","") ?? ""
+    let sum = doc.str_or("sha256","") ?? ""
+    let signature = doc.str_or("signature","") ?? ""
+    if release_number(version) == 0 || sum.len() != 64 || !std.enc.is_lower_hex(sum) || signature.len() != 128 { return "" }
+    let sig = release_bytes(signature)
+    let key = release_bytes(release_key())
+    if sig.len() != 64 || key.len() != 72 { return "" }
+    let body = "Leaf Blood Windows x64\n$version\n$sum\n".into_bytes()
+    let digest = std.crypto.sha256(body.view_of())
+    let alg = Tick {}
+    if Desk.open_crypto(mut alg,wide("ECDSA_P256"),0,0) != 0 { return "" }
+    defer { let _ = Desk.close_crypto(alg.value,0) }
+    let handle = Tick {}
+    if Desk.import_public(alg.value,0,wide("ECCPUBLICBLOB"),mut handle,key.view_of(),72,0) != 0 { return "" }
+    defer { let _ = Desk.drop_public(handle.value) }
+    if Desk.verify_release(handle.value,0,digest,32,sig.view_of(),64,0) != 0 { return "" }
+    version
+}
+
+priv fn correct_msi(path: str,raw: str) -> bool needs { std.sys.Fs } {
+    let buf = std.sys.Fs.read(path) ?? []
+    let sum = std.json.Cursor.new(raw).str_or("sha256","") ?? ""
+    !buf.is_empty() && std.enc.hex_32(std.crypto.sha256(buf.view_of())) == sum
+}
+
+priv fn fetch_release(url: str,path: str,limit: str) -> bool needs { std.sys.Env,std.sys.Process } {
+    let curl = system_curl()
+    if curl.is_empty() { return false }
+    let cmd = std.sys.command(curl)
+    cmd.args = ["-q","--silent","--fail","--location","--max-redirs","5","--proto","=https","--proto-redir","=https","--max-filesize",limit.clone(),"--connect-timeout","10","--max-time","120","--output",path.clone(),url.clone()]
+    cmd.timeout_ns = 125000000000
+    let response: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(result) = move response else { return false }
+    !result.timed_out && result.status is .Code { code: 0 }
+}
+
+priv fn release_folder() -> str needs { std.sys.Env } {
+    let base = folder()
+    if base.is_empty() || !(std.os.target() is .Windows) { return "" }
+    "$base/updates".replace("\\","/")
+}
+
+priv fn installed_leaf() -> str needs { std.sys.Env } {
+    let root = std.sys.Env.var("LOCALAPPDATA") ?? ""
+    "$root/Programs/Leaf Blood/Leaf.exe".replace("\\","/")
+}
+
+priv fn installed_copy() -> bool needs { std.sys.Env,std.sys.Process } {
+    std.os.target() is .Windows && std.text.lower((std.sys.Process.self_path() ?? "").replace("\\","/")) == std.text.lower(installed_leaf())
+}
+
+priv fn update_state(dir: str,text: str) needs { std.sys.Fs } {
+    if (try replace_text("$dir/state",text)).is_err() { return }
+}
+
+priv fn download_release(dir: str) -> str needs { Desk,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let root = release_root()
+    if !fetch_release("$root/latest/download/Leaf-Blood-win-x64.update.json","$dir/latest.json","4096") { return "offline" }
+    let raw = std.sys.Fs.read_text("$dir/latest.json") ?? ""
+    let version = trusted_release(raw)
+    if version.is_empty() { return "invalid" }
+    if release_number(version) <= release_number(leaf_version()) { return "current" }
+    let msi = "$dir/Leaf-$version.msi"
+    if !correct_msi(msi,raw) {
+        update_state(dir,"download")
+        if !fetch_release("$root/download/v$version/Leaf-Blood-$version-win-x64.msi",msi,"67108864") { return "offline" }
+        if !correct_msi(msi,raw) { delete_derived(msi); return "invalid" }
+    }
+    if (try replace_text("$dir/ready.json",raw)).is_err() { return "failed" }
+    "ready"
+}
+
+priv fn update_window(title: str) -> u64 needs { Desk,Win,std.sys.Env } {
+    let name = wide(title)
+    let path = std.text.lower(installed_leaf())
+    let hwnd: u64 = 0
+    for _i in 0..64 {
+        hwnd = Desk.find_next(0,hwnd,0,name)
+        if hwnd == 0 { return 0 }
+        let pid = Tick {}
+        if Desk.window_pid(hwnd,mut pid) != 0 && std.text.lower(process_path(pid.value.to_u32()).replace("\\","/")) == path { return hwnd }
+    }
+    0
+}
+
+priv fn close_for_release(window: u64) -> bool needs { Desk,Win } {
+    if window == 0 { return true }
+    let pid = Tick {}
+    if Desk.window_pid(window,mut pid) == 0 { return false }
+    let handle = Desk.query_process(0x100000,0,pid.value.to_u32())
+    if handle == 0 { return false }
+    defer { let _ = Win.release(handle) }
+    Win.post(window,16,0,0) != 0 && Desk.wait_event(handle,8000) == 0
+}
+
+priv fn apply_release(dir: str,automatic: bool) -> str needs { Desk,Win,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
+    let raw = std.sys.Fs.read_text("$dir/ready.json") ?? ""
+    let version = trusted_release(raw)
+    if release_number(version) <= release_number(leaf_version()) { return "invalid" }
+    let path = "$dir/Leaf-$version.msi"
+    let guard = Desk.read_guard(wide(path),0x80000000,1,0,3,128,0)
+    if guard == std.u64.MAX { return "failed" }
+    defer { let _ = Win.release(guard) }
+    if !correct_msi(path,raw) { return "invalid" }
+    let screen = update_window("Leaf Bar · Blood")
+    let panel = update_window("Leaf Blood Bar")
+    if update_window("Bookmark · Leaf") != 0 || (automatic && (screen != 0 || (std.sys.Fs.read_text("$dir/mode") ?? "") != "auto")) { return "ready" }
+    if !close_for_release(screen) { return "busy" }
+    if !close_for_release(panel) {
+        if screen != 0 {
+            let reopen = std.sys.command(installed_leaf())
+            reopen.args = ["--library"]
+            let _ = detached(reopen)
+        }
+        return "busy"
+    }
+    let exe = installed_leaf()
+    defer {
+        if panel != 0 { let _ = detached(std.sys.command(exe)) }
+        if screen != 0 {
+            let open = std.sys.command(exe)
+            open.args = ["--library"]
+            let _ = detached(open)
+        }
+    }
+    std.sys.Clock.sleep(std.time.millis(900))
+    let root = std.sys.Env.var("SystemRoot") ?? ""
+    if root.is_empty() { return "failed" }
+    let cmd = std.sys.command("$root/System32/msiexec.exe")
+    cmd.args = ["/i",path.replace("/","\\"),"/qn","/norestart","MSIRESTARTMANAGERCONTROL=Disable"]
+    let response: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(result) = move response else { return "failed" }
+    if result.status is .Code { code: 0 } {
+        delete_derived("$dir/ready.json")
+        return "current"
+    }
+    "failed"
+}
+
+priv fn release_worker(mode: str) -> u8 needs { Desk,Win,std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } {
+    let dir = release_folder()
+    if dir.is_empty() || (try std.sys.Fs.make_dir_all(dir)).is_err() { return 1 }
+    let fd = std.sys.Fs.open("$dir/update.lock",.ReadWriteCreate) catch { std.sys.IoError { .. } => return 1 }
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    if (try std.sys.Fs.lock(fd,.ExclusiveNonBlocking)).is_err() { return 2 }
+    if mode == "--verify-release" {
+        let raw = std.sys.Fs.read_text("$dir/latest.json") ?? ""
+        let v = trusted_release(raw)
+        if v.is_empty() { return 3 }
+        return if correct_msi("$dir/Leaf-$v.msi",raw) { 0 } else { 4 }
+    }
+    if mode == "--apply-release" || mode == "--auto-release" {
+        if (std.sys.Process.self_path() ?? "").replace("\\","/") != "$dir/Installer.exe" { return 5 }
+        update_state(dir,"install")
+        let state = apply_release(dir,mode == "--auto-release")
+        update_state(dir,state)
+        return if state == "current" { 0 } else { 6 }
+    }
+    let now = std.sys.Clock.wall().ns/1000000
+    let _stamp = try replace_text("$dir/last","$now")
+    update_state(dir,"check")
+    let state = download_release(dir)
+    update_state(dir,state)
+    if state == "current" { delete_derived("$dir/ready.json") }
+    let current = leaf_version()
+    delete_derived("$dir/Leaf-$current.msi")
+    delete_derived("$dir/Installer.exe")
+    if state == "ready" || state == "current" { 0 } else { 7 }
+}
+
+priv struct UpdateInfo {
+    installed: bool = false
+    mode: str = "notify"
+    state: str = ""
+    version: str = ""
+}
+
+priv fn release_task(mode: str) -> bool needs { std.sys.Process } {
+    let path = std.sys.Process.self_path() ?? ""
+    if path.is_empty() { return false }
+    let run = std.sys.command(path)
+    run.args = [mode.clone()]
+    detached(run)
+}
+
+priv fn stage_release(automatic: bool) -> u8 needs { std.sys.Process,std.sys.Env,std.sys.Fs } {
+    let dir = release_folder()
+    if dir.is_empty() || !installed_copy() { return 1 }
+    let path = "$dir/Installer.exe"
+    let bytes = std.sys.Fs.read(installed_leaf()) ?? []
+    if !bytes.is_empty() && (try std.sys.Fs.write_atomic(path,bytes)).is_ok() {
+        let run = std.sys.command(path)
+        run.args = [if automatic { "--auto-release" } else { "--apply-release" }]
+        if detached(run) { return 0 }
+    }
+    update_state(dir,"failed")
+    1
+}
+
+priv fn check_due(idle: bool) needs { Desk,Win, std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    if !installed_copy() { return }
+    let dir = release_folder()
+    let mode = std.sys.Fs.read_text("$dir/mode") ?? "notify"
+    if mode == "off" { return }
+    let state = std.sys.Fs.read_text("$dir/state") ?? ""
+    if mode == "auto" && state == "ready" {
+        if idle && update_window("Leaf Bar · Blood") == 0 && update_window("Bookmark · Leaf") == 0 {
+            let _ = release_task("--stage-auto")
+        }
+        return
+    }
+    let now = std.sys.Clock.wall().ns/1000000
+    let last = std.num.parse_i64(std.sys.Fs.read_text("$dir/last") ?? "") ?? 0
+    if last > now || last <= 0 || now-last >= 43200000 {
+        let _ = release_task("--check-release")
+    }
+}
+
+priv fn poll_release(mut s: State) needs { std.sys.Env,std.sys.Fs,Desk } {
+    if !s.updates.installed { return }
+    let dir = release_folder()
+    let state = std.sys.Fs.read_text("$dir/state") ?? ""
+    if s.updates.state == state { return }
+    s.updates.state = state.clone()
+    s.updates.version = ""
+    if state == "ready" || state == "failed" || state == "busy" || state == "offline" {
+        let version = trusted_release(std.sys.Fs.read_text("$dir/ready.json") ?? "")
+        if release_number(version) > release_number(leaf_version()) && (std.sys.Fs.exists("$dir/Leaf-$version.msi") ?? false) { s.updates.version = version }
+    }
+}
+
+priv fn update_action(mut s: State,action: u64) needs { std.sys.Env,std.sys.Fs,std.sys.Process,Desk } {
+    if !s.updates.installed { return }
+    let dir = release_folder()
+    if action == 0 { poll_release(mut s); return }
+    if action == 1 || action == 2 {
+        let mode = if action == 1 { if s.updates.mode == "off" { "notify" } else { "off" } }
+            else if s.updates.mode == "auto" { "notify" } else { "auto" }
+        if (try std.sys.Fs.make_dir_all(dir)).is_ok() && (try replace_text("$dir/mode",mode)).is_ok() { s.updates.mode = mode }
+        else { s.status = tx(s.english,"Не удалось сохранить настройку","Could not save setting") }
+        return
+    }
+    let install = action == 4
+    if install && s.updates.version.is_empty() { return }
+    if install && (s.page is .Add || record_editor(s) || !(s.job.stage is .Idle) || !s.books.stem.is_empty() || s.polish.phase == 2) {
+        s.status = tx(s.english,"Завершите редактирование или импорт перед обновлением","Finish editing or importing before updating")
+        return
+    }
+    if release_task(if install { "--stage-release" } else { "--check-release" }) {
+        s.updates.state = if install { "install" } else { "check" }
+        s.updates.version = ""
+    } else { s.updates.state = "failed" }
+}
+
+priv fn update_controls(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,normal: ui.StyleId,active: ui.StyleId) {
+    let en = s.english
+    let u = s.updates
+    for index in 1..3 {
+        if index == 2 && u.mode == "off" { continue }
+        let on = if index == 1 { u.mode != "off" } else { u.mode == "auto" }
+        let text = if index == 1 { tx(en,"Проверять обновления каждые 12 часов","Check for updates every 12 hours") } else { tx(en,"Устанавливать при закрытых окнах","Install when windows are closed") }
+        v.row("updates-$index",ui.Box { align: .Center,gap: 7.0 }) { mut v =>
+            v.text_box("name",text,.Fill,.Fixed(24.0),ink)
+            for j in 0..2 {
+                let yes = j == 0
+                v.button_box("choice$j",if yes { tx(en,"Вкл","On") } else { tx(en,"Выкл","Off") },.Fixed(103.0),.Fixed(34.0),if yes == on { active } else { normal },.Updates { action: if yes == on { 0 } else { index } })
+            }
+        }
+    }
+    let caption = match u.state {
+        "check" => tx(en,"Проверка обновлений","Checking for updates")
+        "download" => tx(en,"Загрузка обновления","Downloading update")
+        "current" => tx(en,"Установлена последняя версия","Up to date")
+        "offline" => tx(en,"GitHub недоступен","Cannot reach GitHub")
+        "install" => tx(en,"Подготовка установки","Preparing installation")
+        "busy" => tx(en,"Сохраните изменения и повторите","Save changes and retry")
+        "invalid" => tx(en,"Проверка подписи или файла не пройдена","Signature or file check failed")
+        "failed" => tx(en,"Ошибка установки","Installation failed")
+        "ready" => tx(en,"Обновление готово","Update ready")
+        _ => tx(en,"Обновления Leaf","Leaf updates")
+    }
+    v.row("check-release",ui.Box { align: .Center,gap: 8.0 }) { mut v =>
+        v.text_box("state",caption,.Fill,.Fixed(24.0),ink)
+        v.button_box("check",tx(en,"Проверить сейчас","Check now"),.Fixed(213.0),.Fixed(34.0),normal,.Updates { action: 3 })
+    }
+}

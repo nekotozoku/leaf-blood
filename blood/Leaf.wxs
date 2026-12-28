@@ -2,7 +2,7 @@
   <Package Name="Leaf Blood" Manufacturer="Leaf" Version="$(var.Version)" Language="1033"
            Scope="perUser" UpgradeCode="F19FC524-2E40-49E7-AC3F-B3BDA8A8B437">
     <SummaryInformation Description="Leaf Blood for Windows x64" Manufacturer="Leaf" />
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Leaf Blood is installed." />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Leaf Blood is installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Icon Id="LeafIcon" SourceFile="leaf.ico" />
     <Property Id="ARPPRODUCTICON" Value="LeafIcon" />
