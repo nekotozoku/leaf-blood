@@ -1,0 +1,166 @@
+namespace leaf
+
+priv fn book_header(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.StyleId) {
+    if !s.books.stem.is_empty() && !s.books.quiet {
+        let n = s.books.progress.added+s.books.progress.reused
+        let total = s.books.progress.total
+        v.row("job",ui.Box { align: .Center,gap: 8.0 }) { mut v =>
+            v.text_box("stage",if total == 0 { tx(s.english,"Поиск файлов…","Finding files…") } else { tx(s.english,"Разбор   ·   $n / $total","Indexing   $n / $total") },.Fill,.Fixed(24.0),dim)
+            v.button_styled("stop",tx(s.english,"Отменить","Cancel"),normal,.Book { what: .Cancel,index: 0 })
+        }
+    } else if !s.books.warning.is_empty() {
+        v.text_box("bookInfo",notice(s.english,s.books.warning),.Fill,.Fixed(22.0),dim)
+    }
+}
+
+priv fn records_home(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,primary: ui.StyleId) {
+    let b = s.books
+    let t = tints(s.data.theme)
+    let headings = v.style(ui.Style { color: .Some(color_of(t.ink)),font: ui.Font.sized(18.0,17) })
+    let tile = v.style(ui.Style { bg: .Some(color_of(t.side)),hover_bg: .Some(color_of(t.hover)),border: .Some(color_of(t.line)),border_w: 1.0,radius: 14.0,transition: blood_curve(use_motion(s),0.17) })
+    let n = b.options.roots.len()
+    let old = n != 0 && b.view.edition < 2
+    let ready = b.stem.is_empty()
+    v.row("head",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+        v.text_box("records",tx(s.english,"Записи","Records"),.Fill,.Fixed(36.0),headings)
+        if ready && !old {
+            if n > 0 { v.button_styled("refresh",tx(s.english,"Обновить","Refresh"),normal,.Book { what: .Update,index: 0 }); v.describe_click_label(tx(s.english,"Обновить папки","Refresh folders")) }
+            v.button_styled("folder",tx(s.english,"Добавить папку","Add folder"),primary,.Browse { target: .Books })
+        }
+    }
+    pane(mut v,"sources",ui.Box { h: .Fill,gap: 12.0 },|input| .Pane { input }) { mut v =>
+        if old {
+            v.col("prior",ui.Box { w: .Fill,gap: 8.0,style: tile,pad: ui.Insets.all(15.0) }) { mut v =>
+                v.text("legacy",tx(s.english,"Папки из прошлой версии","Previous folders"),ink)
+                lines(mut v,tx(s.english,"Проверьте список ниже. Подключение добавит внешние ссылки в Закладки. Дневник и исходные файлы останутся без изменений.","External links go to Bookmarks. Your diary and source files stay unchanged."),if workspace_width(v.width()) < 600.0 { 31 } else { 62 },dim)
+                for i in 0..n { v.col_ix(i,ui.Box {}) { mut v => v.text_box("path",b.options.roots[i],.Fill,.Fixed(23.0),dim) } }
+                if ready {
+                    v.button_box("accept",tx(s.english,"Подключить папки","Connect folders"),.Fill,.Fixed(36.0),primary,.Book { what: .Rebuild,index: 0 })
+                    v.button_box("new",tx(s.english,"Выбрать другую папку","Choose another folder"),.Fill,.Fixed(36.0),normal,.Browse { target: .Books })
+                }
+            }
+        } else {
+            if ready {
+                v.col("drop",ui.Box { w: .Fill,align: .Center,pad: ui.Insets.all(18.0),gap: 8.0,style: tile }) { mut v =>
+                    v.text("invite",if std.os.target() is .Windows { tx(s.english,"Перетащите сюда папку","Drop a folder here") } else { tx(s.english,"Выберите папку","Choose a folder") },ink)
+                    v.text("formats",tx(s.english,"Obsidian, Markdown, HTML, текст и закладки","Obsidian, Markdown, HTML, text and bookmarks"),dim)
+                    if n == 0 { v.text("help",tx(s.english,"Внешние ссылки попадают в Закладки","External links go to Bookmarks"),dim) }
+                }
+                v.on_click(.Browse { target: .Books })
+                v.describe_click_label(tx(s.english,"Добавить папку","Add folder"))
+            }
+        }
+    }
+    if ready && !old {
+        v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+            v.button_box("settings",tx(s.english,"Разбор папок","Folder indexing"),.Fill,.Fixed(36.0),normal,.Go { page: .GoSettings })
+            v.button_box("bookmarks",tx(s.english,"В Закладки","Bookmarks"),.Fill,.Fixed(36.0),normal,.Filter { kind: 5 })
+        }
+    }
+}
+
+priv fn record_settings(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId) {
+    let b = s.books
+    pane(mut v,"manage",ui.Box { h: .Fill,gap: 12.0 },|input| .Pane { input }) { mut v =>
+        v.text_box("path",b.options.roots[b.tree],.Fill,.Fixed(28.0),ink)
+        v.button_box("auto",if b.options.automatic { tx(s.english,"Автообновление   ·   включено","Auto refresh on") } else { tx(s.english,"Автообновление   ·   выключено","Auto refresh off") },.Fill,.Fixed(36.0),normal,.Book { what: .Toggle,index: 0 })
+        v.button_box("run",tx(s.english,"Обновить папки","Refresh folders"),.Fill,.Fixed(36.0),normal,.Book { what: .Update,index: 0 })
+        v.button_box("model",tx(s.english,"Настроить OpenCode Go","Set up OpenCode Go"),.Fill,.Fixed(36.0),normal,.Go { page: .GoSettings })
+        v.button_box("rebuild",tx(s.english,"Разобрать заново","Reindex"),.Fill,.Fixed(36.0),normal,.Book { what: .Rebuild,index: 0 })
+        v.text_box("guide",tx(s.english,"После отключения файлы и закладки сохранятся","Your files and bookmarks will be kept."),.Fill,.Fixed(22.0),dim)
+        v.button_box("remove",if b.confirm { tx(s.english,"Подтвердить отключение","Confirm") } else { tx(s.english,"Отключить папку","Disconnect") },.Fill,.Fixed(36.0),active,.Book { what: .Remove,index: b.tree })
+    }
+}
+
+priv fn record_list(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId) {
+    let b = s.books
+    let count = b.results.len()
+    let last = std.num.min(b.start+50,count)
+    let t = tints(s.data.theme)
+    let heading = v.style(ui.Style { color: .Some(color_of(t.ink)),font: ui.Font.sized(22.0,17) })
+    let plain = v.style(ui.Style { hover_bg: .Some(color_of(t.hover)),radius: 9.0,transition: fast_transition(use_motion(s)) })
+    let title = if b.branch.is_empty() { tx(s.english,"Все записи","All records") } else { b.branch[0..b.branch.len()-1].clone() }
+    shelf_title(mut v,s,title,count,b.start,heading,normal)
+    // Keep the full scroll extent but build controls only near the viewport.
+    // The spacer heights include the same 3 pt gap as a real row.
+    let width = std.num.max(80.0,workspace_width(v.width())-270.0)
+    let key = v.scope_id().child("resultsList").bits
+    let at = for p in s.panes { if p.key == key { break p.flow.at } } else { 0.0f32 }
+    let offsets: Vec<f32> = [0.0f32]
+    let title_font = ui.Font.sized(14.0,17)
+    let path_font = ui.Font.sized(12.0,17)
+    for j in b.start..last {
+        let row = b.rows[b.results[j]]
+        let h = fit_rows(mut v,row.card.title,width,title_font).len().to_f32()*20.0
+        if !s.data.compact {
+            if !row.card.summary.is_empty() && row.card.summary != row.card.title {
+                h += if row.card.summary.len() < 150 && v.measure_text(row.card.summary,title_font) <= std.num.min(520.0,width) { 22.0 } else { 42.0 }
+            }
+            h += 2.0+fit_rows(mut v,row.parent,width,path_font).len().to_f32()*18.0
+        }
+        let next = offsets[j-b.start]+std.num.max(36.0,h)+(if s.data.compact { 11.0 } else { 23.0 })
+        offsets.push(next)
+    }
+    let total = offsets[last-b.start]
+    let offset = std.num.clamp(at,0.0,std.num.max(0.0,total-v.height()))
+    let first = b.start
+    let end = last
+    while first < last && offsets[first-b.start+1] < offset-80.0 { first += 1 }
+    while end > first && offsets[end-b.start-1] > offset+v.height()+300.0 { end -= 1 }
+    pane(mut v,"resultsList",ui.Box { h: .Fill,gap: 3.0 },|input| .Pane { input }) { mut v =>
+        if count == 0 { v.text("empty",tx(s.english,"Здесь пока нет совпадений","No results"),dim) }
+        if first > b.start { v.spacer("above",.Fill,.Fixed(offsets[first-b.start]-3.0)) }
+        for j in first..end {
+            let i = b.results[j]
+            let row = b.rows[i]
+            let summary = if s.data.compact { "" } else { brief_text(mut v,row.card.summary,std.num.min(520.0,width),2) }
+            let height = offsets[j-b.start+1]-offsets[j-b.start]-3.0
+            v.row_ix(i,ui.Box { h: .Fixed(height),align: .Center,style: plain,pad: ui.Insets.xy(11.0,if s.data.compact { 4.0 } else { 10.0 }),gap: 8.0 }) { mut v =>
+                shelf_entry(mut v,s,row.label,row.card.title,summary,row.parent,width,ink,.Book { what: .Read,index: i })
+                v.button_box("read",tx(s.english,"Открыть","Open"),.Fixed(80.0),.Fixed(36.0),plain,.Book { what: .Read,index: i })
+            }
+        }
+        if end < last { v.spacer("below",.Fill,.Fixed(total-offsets[end-b.start]-3.0)) }
+    }
+    page_numbers(mut v,s,b.start,count,50,normal,active)
+}
+
+priv fn knowledge_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,primary: ui.StyleId,card: ui.StyleId) {
+    let b = s.books
+    if record_editor(s) {
+        v.row("sourceHeader",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+            v.text_box("folder",b.rows[b.opened].parent,.Fill,.Fixed(32.0),dim)
+            v.button_styled("cancel",tx(s.english,"Отменить","Cancel"),normal,.CancelSource)
+            v.button_styled("save",tx(s.english,"Сохранить","Save"),primary,.SaveNote)
+        }
+        let editor = State { page: .Knowledge,english: s.english,host: s.host,italic: s.italic,format_more: s.format_more,
+            data: Library { theme: s.data.theme.clone(),motion: use_motion(s) },draft: b.edit.draft.clone(),note: b.edit.text.clone() }
+        note_body(mut v,editor,ink,dim,normal,active,card)
+        if !s.status.is_empty() { v.text_box("sourceStatus",s.status,.Fill,.Fixed(32.0),dim) }
+        return
+    }
+    if !b.ready { records_home(mut v,s,ink,dim,normal,primary) }
+    else if b.manage || b.opened < b.rows.len() {
+        v.row("head",ui.Box { gap: 12.0,align: .Center }) { mut v =>
+            v.button_styled("back",tx(s.english,"Назад","Back"),normal,.Book { what: .Back,index: 0 })
+            if !b.manage && b.stem.is_empty() && record_editable(b.rows[b.opened].path) {
+                v.button_styled("editSource",tx(s.english,"Изменить","Edit"),normal,.EditSource)
+            }
+            let path = if b.manage { b.branch.clone() } else { b.rows[b.opened].parent.clone() }
+            v.col("title",ui.Box { w: .Fill }) { mut v => site_lines(mut v,path,workspace_width(v.width())-184.0,dim,13.0) }
+        }
+        if b.manage { record_settings(mut v,s,ink,dim,normal,active) }
+        else { reference_reader(mut v,s,ink,dim,normal,active,card) }
+    } else { record_list(mut v,s,ink,dim,normal,active) }
+    book_header(mut v,s,dim,normal)
+}
+
+priv fn reference_reader(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,card: ui.StyleId) {
+    let b = s.books
+    let count = b.lines.len()
+    pane(mut v,"article",ui.Box { h: .Fill,gap: 3.0,pad: ui.Insets.all(16.0),style: card },|input| .Pane { input }) { mut v =>
+        render_record(mut v,s)
+
+    }
+    page_numbers(mut v,s,b.batch,count,80,normal,active)
+}

@@ -1,0 +1,82 @@
+namespace leaf
+
+priv fn exercise_references(path: str,root: str,amount: u64) needs { std.sys.Fs,std.sys.Stdio } fails { bsqlite.Error } {
+    let source = ReferenceSettings { roots: [root.clone()] }
+    let one = ReferencePlan { settings: source.clone() }
+    let t0 = std.perf.now_ns()
+    build_references(path,mut one,true)?
+    let dt = (std.perf.now_ns()-t0)/1000000
+    let indexed = record_rows(path,root)?
+    let shelf = record_shelf(path)?
+    if shelf.len() != indexed.len() { fail bsqlite.Error.Corrupt }
+    {
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        for i in 0..shelf.len() {
+            if shelf[i].id != indexed[i].id || shelf[i].card.title != indexed[i].card.title ||
+               shelf[i].card.summary != indexed[i].card.summary { fail bsqlite.Error.Corrupt }
+            if !indexed[i].card.urls.is_empty() {
+                let doc = document_card(mut db,shelf[i].id)?
+                if doc.urls.len() != indexed[i].card.urls.len() || doc.wiki != indexed[i].card.wiki { fail bsqlite.Error.Corrupt }
+            }
+        }
+    }
+    let sample = Library { note: "Keep" }
+    if indexed.len() != amount+2 || !record_publish(mut sample,indexed) || !record_publish(mut sample,indexed) { fail bsqlite.Error.Corrupt }
+    if sample.note != "Keep" || !sample.notes.is_empty() || sample.links.len() != 1 || sample.links[0].pinned || sample.links[0].origins.len() != 2 { fail bsqlite.Error.Corrupt }
+    let unchanged = ReferencePlan { settings: source.clone() }
+    if probe_records(path,mut unchanged)? { fail bsqlite.Error.Corrupt }
+    if one.stats.added != amount+2 || one.stats.omitted != 1 { fail bsqlite.Error.Corrupt }
+    let mut_hits: Vec<ReferenceHit> = []
+    let t1 = std.perf.now_ns()
+    find_references(path,"вулканич",mut mut_hits)?
+    let ms = (std.perf.now_ns()-t1)/1000
+    if mut_hits.is_empty() || mut_hits[0].similar || !mut_hits[0].piece.contains("вулканических") { fail bsqlite.Error.NotFound }
+    let first = mut_hits[0].id
+    mut_hits.clear()
+    find_references(path,"ALPINE",mut mut_hits)?
+    if mut_hits.is_empty() || mut_hits[0].similar || !mut_hits[0].piece.contains("alpine") { fail bsqlite.Error.NotFound }
+    if (try replace_text("$root/Geology.md","Повторный поиск · Бальзам вулканических гор")).is_err() ||
+       (try std.sys.Fs.remove("$root/Flowers.md")).is_err() { fail bsqlite.Error.Io }
+    let two = ReferencePlan { settings: source.clone() }
+    build_references(path,mut two,false)?
+    if two.stats.added != 1 || two.stats.removed != 1 || two.stats.reused != amount { fail bsqlite.Error.Transaction }
+    mut_hits.clear()
+    find_references(path,"бальзам",mut mut_hits)?
+    if mut_hits.is_empty() || mut_hits[0].id != first || mut_hits[0].similar || !mut_hits[0].piece.contains("Бальзам") { fail bsqlite.Error.NotFound }
+    mut_hits.clear()
+    find_references(path,"alpine",mut mut_hits)?
+    for hit in mut_hits { if !hit.similar { fail bsqlite.Error.Constraint } }
+    let read = ReferencePlan { settings: move source }
+    build_references(path,mut read,false)?
+    if read.stats.reused != amount+1 || read.stats.removed != 0 || !read.todo.is_empty() { fail bsqlite.Error.Transaction }
+    let used = one.stats.added
+    if (try std.sys.Stdio.write_out("records=ok sources=ok fts5=ok vector=ok incremental=ok deleted=ok reuse=ok docs=$used build_ms=$dt lookup_us=$ms\n")).is_err() { fail bsqlite.Error.Io }
+}
+
+priv fn check_references(large: bool) -> u8 needs { std.sys.Env,std.sys.Fs,std.sys.Stdio } {
+    let dir = folder()
+    let id = std.perf.now_ns()
+    let root = "$dir/tests/reading-$id"
+    let path = "$dir/tests/reading-$id.db"
+    if dir.is_empty() || (std.sys.Fs.exists(root) ?? true) || (std.sys.Fs.exists(path) ?? true) { return 61 }
+    if (try std.sys.Fs.make_dir_all("$root/Private")).is_err() { return 62 }
+    if (try replace_text("$root/Geology.md","# Учебник\nВ мире вулканических пород\n#геология [[Flowers]]\n[Проект](https://docs.example/hello)")).is_err() ||
+       (try replace_text("$root/Flowers.md","Wild alpine flowers https://docs.example/hello")).is_err() ||
+       (try replace_text("$root/Private/Excluded.md","Excluded")).is_err() { return 63 }
+    let n: u64 = if large { 1200 } else { 5 }
+    for i in 0..n {
+        let body = "Проект номер $i · заметка о погоде, природе и рабочем столе.\n"
+        if large { for j in 0..36 { body.push("Архив • $i. Запись за день $j. Наблюдения за звёздным небом.\n") } }
+        if (try replace_text("$root/note-$i.md",body)).is_err() { return 64 }
+    }
+    if (try exercise_references(path,root,n)) is .Err { error } {
+        if (try std.sys.Stdio.write_out("test_error=$error\n")).is_err() { return 65 }
+        return 66
+    }
+    for i in 0..n { if (try std.sys.Fs.remove("$root/note-$i.md")).is_err() { return 67 } }
+    for file in ["$root/Private/Excluded.md","$root/Geology.md",path.clone()] {
+        if (try std.sys.Fs.remove(file)).is_err() { return 68 }
+    }
+    0
+}

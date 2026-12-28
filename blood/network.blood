@@ -1,0 +1,165 @@
+namespace leaf
+
+priv struct Adapter { name: str,ip: str,wifi: bool }
+priv struct Nearby { name: str,strength: u32,current: bool,secure: bool }
+priv struct Network {
+    adapters: Vec<Adapter> = []
+    nearby: Vec<Nearby> = []
+    scanned: bool = false
+    status: u32 = 0
+}
+
+priv fn dword(base: u64,offset: u64) -> u32 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u32>(base+offset).read()
+}
+
+priv fn is_inside(base: u64,len: u64,p: u64,bytes: u64) -> bool {
+    p >= base && bytes <= len && p-base <= len-bytes
+}
+
+// IP_ADAPTER_ADDRESSES_LH and IP_ADAPTER_UNICAST_ADDRESS_LH, x64 only.
+// Only local IPv4 adapters are read. No active connectivity probes.
+priv fn adapter_rows(base: u64,len: u64) -> Vec<Adapter> needs { std.Unsafe } {
+    let rows: Vec<Adapter> = []
+    let p = base
+    for _i in 0..256 {
+        if !is_inside(base,len,p,112) || dword(p,0) < 112 { break }
+        let adapter = p
+        p = word(adapter,1)
+        let kind = dword(adapter,100)
+        if (kind != 6 && kind != 71) || dword(adapter,104) != 1 { continue }
+        let uni = word(adapter,3)
+        if !is_inside(base,len,uni,32) || dword(uni,24) < 8 { continue }
+        let addr = word(uni,2)
+        if !is_inside(base,len,addr,8) || std.ffi.Ptr.from_raw<u16>(addr).read() != 2 { continue }
+        let raw = dword(addr,4)
+        let a = raw & 255
+        let b = (raw >> 8) & 255
+        let c = (raw >> 16) & 255
+        let d = raw >> 24
+        let label = word(adapter,9)
+        let name = if is_inside(base,len,label,2) { com_string(label) } else { "" }
+        rows.push(Adapter { name: move name,ip: "$a.$b.$c.$d",wifi: kind == 71 })
+    }
+    rows
+}
+
+priv fn connected_adapters() -> Vec<Adapter> needs { Desk,Ole,std.Unsafe } {
+    let len = Tick { value: 24576 }
+    for _i in 0..3 {
+        let n = len.value
+        if n == 0 || n > 1048576 { break }
+        let ptr = Ole.alloc(64,n)
+        if ptr == 0 { break }
+        let code = Desk.adapters(2,14,0,ptr,mut len)
+        if code == 0 {
+            let rows = adapter_rows(ptr,n)
+            let _ = Ole.free(ptr)
+            return rows
+        }
+        let _ = Ole.free(ptr)
+        if code != 111 { break }
+    }
+    []
+}
+
+// Only on an explicit click. Use Windows' existing list, no scan or profile access.
+priv fn read_available(handle: u64,guid: u64,mut network: Network) needs { Desk,std.Unsafe } {
+    let found = Tick {}
+    let code = Desk.wifi_available(handle,guid,0,0,mut found)
+    if code != 0 || found.value == 0 { network.status = code; return }
+    defer Desk.wifi_free(found.value)
+    // WLAN_AVAILABLE_NETWORK (628 bytes), with the 8-byte list prefix.
+    let count = std.num.min(512,dword(found.value,0).to_u64())
+    for i in 0..count {
+        let row = found.value+8+i*628
+        let n = dword(row,512).to_u64()
+        if n == 0 || n > 32 { continue }
+        let bytes: Vec<u8> = []
+        for j in 0..n { bytes.push(std.ffi.Ptr.from_raw<u8>(row+516).read_at(j)) }
+        let name = std.text.from_utf8_lossy(bytes)
+        if name.trim().is_empty() || !clean(name) { continue }
+        let item = Nearby { name: move name,strength: std.num.min(100,dword(row,604)),current: dword(row,620) & 1 != 0,secure: dword(row,608) != 0 }
+        let known = for j in 0..network.nearby.len() {
+            let existing = network.nearby[j]
+            if existing.name != item.name || existing.secure != item.secure { continue }
+            if item.current || (!existing.current && item.strength > existing.strength) { network.nearby[j] = item.clone() }
+            break true
+        } else { false }
+        if !known { network.nearby.push(move item) }
+    }
+}
+
+priv fn request_networks(mut network: Network) needs { Desk,std.Unsafe } {
+    network.scanned = true
+    network.nearby = []
+    let chosen = Tick {}
+    let handle = Tick {}
+    network.status = Desk.wifi_open(2,0,mut chosen,mut handle)
+    if network.status != 0 || handle.value == 0 { return }
+    defer { let _ = Desk.wifi_close(handle.value,0) }
+    let interfaces = Tick {}
+    network.status = Desk.wifi_interfaces(handle.value,0,mut interfaces)
+    if network.status != 0 || interfaces.value == 0 { return }
+    defer Desk.wifi_free(interfaces.value)
+    let count = std.num.min(32,dword(interfaces.value,0).to_u64())
+    if count == 0 { network.status = 1168 }
+    for i in 0..count {
+        read_available(handle.value,interfaces.value+8+532*i,mut network)
+    }
+}
+
+priv fn wifi_hint(n: Network) -> str {
+    if !n.scanned { return "Список запрашивается у Windows по кнопке." }
+    if !n.nearby.is_empty() { return "Выбор и подключение через панель Windows." }
+    match n.status {
+        5 => "Windows ограничила доступ. Проверьте разрешение на геолокацию."
+        1168 => "Адаптер Wi-Fi не найден."
+        1062 => "Служба беспроводной сети отключена."
+        0 => "Windows не нашла доступных сетей."
+        _ => "Список недоступен. Откройте настройки Windows."
+    }
+}
+
+priv fn network_view(mut v: ui.View<Control>,s: Controls,t: ControlTheme) {
+    v.text("heading",tx(s.english,"Подключения","Connections"),t.heading)
+    pane(mut v,"connections",ui.Box { h: .Fill,gap: 9.0 },|input| .Pane { input }) { mut v =>
+        if s.network.adapters.is_empty() { v.text("none",tx(s.english,"Нет активных подключений IPv4","No active IPv4 connections"),t.dim) }
+        for i in 0..s.network.adapters.len() {
+            let row = s.network.adapters[i]
+            v.col_at("card",i,ui.Box { gap: 5.0,pad: ui.Insets.all(13.0),style: t.panel }) { mut v =>
+                v.row("type",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+                    v.text("type",if row.wifi { "Wi-Fi" } else { "Ethernet" },t.red)
+                    v.text_box("name",row.name,.Fill,.Fixed(21.0),t.ink)
+                }
+                let ip = row.ip.clone()
+                v.text("address","IPv4    $ip",t.dim)
+            }
+        }
+        v.row("wifi",ui.Box { align: .Center,gap: 12.0 }) { mut v =>
+            v.text_box("wifi",tx(s.english,"Доступные сети","Available networks"),.Fill,.Fixed(26.0),t.ink)
+            v.button_styled("refresh",if s.network.scanned { tx(s.english,"Обновить","Refresh") } else { tx(s.english,"Показать Wi-Fi","Show Wi-Fi") },t.normal,.Networks)
+        }
+        v.text_box("hint",wifi_hint(s.network),.Fill,.Fixed(24.0),t.dim)
+        for i in 0..s.network.nearby.len() {
+            let net = s.network.nearby[i]
+            let q = net.strength
+            v.row_at("ap",i,ui.Box { gap: 10.0,align: .Center,pad: ui.Insets.xy(12.0,9.0),style: t.panel }) { mut v =>
+                v.text_box("name",net.name,.Fill,.Fixed(23.0),if net.current { t.red } else { t.ink })
+                v.text("status",if net.current { tx(s.english,"Подключено","Connected") } else if net.secure { tx(s.english,"Защищена","Secured") } else { tx(s.english,"Открытая","Open") },t.dim)
+                v.text("quality","$q%",t.ink)
+            }
+        }
+    }
+    v.row("buttons",ui.Box { gap: 8.0 }) { mut v =>
+        v.button_styled("connect",tx(s.english,"Выбрать сеть","Choose network"),t.selected,.System { action: 34 })
+        v.button_styled("settings",tx(s.english,"Параметры сети","Network settings"),t.normal,.System { action: 37 })
+    }
+}
+
+test "adapter fields must fit completely within the returned buffer" {
+    assert is_inside(100,16,108,8)
+    assert !is_inside(100,16,99,1)
+    assert !is_inside(100,16,109,8)
+    assert !is_inside(100,16,std.u64.MAX,1)
+}

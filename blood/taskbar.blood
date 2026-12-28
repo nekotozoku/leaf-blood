@@ -1,0 +1,261 @@
+namespace leaf
+
+// Leaf owns no Explorer window. We only change the visibility of the Windows
+// bars while our own dock is active. Explorer keeps control of the work area,
+// including reservations made by other desktop apps.
+@derive(std.Json,Copy)
+priv struct TaskbarPreference { enabled: bool = true }
+
+priv struct TaskbarSession {
+    stop: u64 = 0
+    guard: u64 = 0
+    dock: u64 = 0
+    original: u64 = 0
+    primary: u64 = 0
+    already_hidden: Vec<u64> = []
+    retry_at: u64 = 0
+    requested: bool = false
+}
+
+priv fn system_state() -> u64 needs { Desk } {
+    let data = AppBarData {}
+    Desk.appbar(4,mut data)
+}
+
+priv fn restore_needed(original: u64,current: u64) -> bool {
+    original <= 3 && original & 1 == 0 && current == (original | 1)
+}
+
+priv fn restore_bar(original: u64) needs { Desk } {
+    if !restore_needed(original,system_state()) { return }
+    let data = AppBarData { param: original }
+    let _ = Desk.appbar(10,mut data)
+}
+
+priv fn system_bars(primary: u64) -> Vec<u64> needs { Desk } {
+    let items: Vec<u64> = []
+    if primary != 0 { items.push(primary) }
+    let cls = wide("Shell_SecondaryTrayWnd")
+    let prior: u64 = 0
+    for _i in 0..64 {
+        let w = Desk.next_class(0,prior,cls,0)
+        if w == 0 || items.contains(w) { break }
+        items.push(w)
+        prior = w
+    }
+    move items
+}
+
+priv fn hidden_system_bars() -> Vec<u64> needs { Desk } {
+    let hidden: Vec<u64> = []
+    for w in system_bars(Desk.by_class(wide("Shell_TrayWnd"),0)) {
+        if Desk.visible(w) == 0 { hidden.push(w) }
+    }
+    move hidden
+}
+
+// SWP_ASYNCWINDOWPOS avoids blocking the dock on a busy shell. We never
+// change Explorer's position, size, stacking order or keyboard focus.
+priv fn system_bar_visibility(w: u64,visible: bool) needs { Win } {
+    let flags: u32 = if visible { 0x4057 } else { 0x4097 }
+    let _ = Win.move_bar(w,0,0,0,0,0,flags)
+}
+
+priv fn restore_system_bars(original: u64,already_hidden: Vec<u64>) needs { Desk,Win } {
+    // Look up live class handles again. A monitor or Explorer may have
+    // disappeared, and a saved HWND may now belong to something unrelated.
+    for w in system_bars(Desk.by_class(wide("Shell_TrayWnd"),0)) { system_bar_visibility(w,!already_hidden.contains(w)) }
+    restore_bar(original)
+}
+
+// The tray action is performed by the same thread as the dock. Pass the
+// deadline via our own private window so the action needs no mutable globals.
+priv fn session_event(pid: u32,token: u64,kind: str) -> str {
+    "Local\\LeafBarSession-$pid-$token-$kind"
+}
+
+// One small process waits on the real parent process handle, not a PID
+// timer. Capture the old state *before* acknowledging startup. A normal
+// shutdown restores it in the parent and then releases this guard.
+priv fn guard_taskbar(dry: bool) -> u8 needs { Win,Desk,std.sys.Env } {
+    let pid = std.num.parse_u64(std.sys.Env.arg(1) ?? "") ?? 0
+    let token = std.num.parse_u64(std.sys.Env.arg(2) ?? "") ?? 0
+    if pid == 0 || pid > 4294967295 || token == 0 { return 64 }
+    let id = pid.to_u32()
+    let owner = Desk.query_process(0x100000,0,id)
+    if owner == 0 { return 65 }
+    defer { let _ = Win.release(owner) }
+    let exe = process_path(id)
+    if exe.is_empty() || exe != process_path(Desk.current_pid()) { return 66 }
+    let dock = if dry { 0u64 } else { Win.find(0,wide("Leaf Blood Bar")) }
+    if !dry {
+        let check = Tick {}
+        if dock == 0 || Desk.window_pid(dock,mut check) == 0 || check.value != pid { return 67 }
+    }
+    let stop = Desk.open_event(0x100000,0,wide(session_event(id,token,"stop")))
+    if stop == 0 { return 68 }
+    defer { let _ = Win.release(stop) }
+    let ready = Desk.open_event(2,0,wide(session_event(id,token,"ready")))
+    if ready == 0 { return 69 }
+    defer { let _ = Win.release(ready) }
+    let initial = if dry { 2u64 } else { system_state() }
+    let hidden: Vec<u64> = []
+    if !dry {
+        hidden = hidden_system_bars()
+        if Win.set_request(dock,wide("Leaf.Taskbar.GuardPid"),Desk.current_pid().to_u64()) == 0 { return 70 }
+    }
+    if initial > 3 || Desk.signal_event(ready) == 0 { return 70 }
+    let outcome = Desk.wait_any(2,[stop,owner],0,0xffffffff)
+    if outcome != 0 && !dry { restore_system_bars(initial,hidden) }
+    if outcome <= 1 { 0 } else { 71 }
+}
+
+priv fn taskbar_guard(dry: bool) -> u64 needs { Win,Desk,std.sys.Process } {
+    let pid = Desk.current_pid()
+    let token = Desk.uptime_ms()
+    let exe = std.sys.Process.self_path() ?? ""
+    if exe.is_empty() { return 0 }
+    let ready = Desk.make_event(0,1,0,wide(session_event(pid,token,"ready")))
+    if ready == 0 { return 0 }
+    defer { let _ = Win.release(ready) }
+    if Win.error() == 183 { return 0 }
+    let stop = Desk.make_event(0,1,0,wide(session_event(pid,token,"stop")))
+    if stop == 0 { return 0 }
+    let unique = Win.error() != 183
+    let cmd = std.sys.command(exe)
+    cmd.args = [if dry { "--guard-dry" } else { "--taskbar-guard" },"$pid","$token"]
+    if !unique || !detached(cmd) || Desk.wait_event(ready,3000) != 0 {
+        if unique { let _ = Desk.signal_event(stop) }
+        let _ = Win.release(stop)
+        return 0
+    }
+    stop
+}
+
+priv fn end_taskbar(mut t: TaskbarSession) needs { Desk,Win } {
+    if t.stop != 0 {
+        restore_system_bars(t.original,t.already_hidden)
+        let _ = Desk.signal_event(t.stop)
+        let _ = Win.release(t.stop)
+    }
+    if t.guard != 0 {
+        let _ = Desk.wait_event(t.guard,250)
+        let _ = Win.release(t.guard)
+    }
+    t = TaskbarSession {}
+}
+
+priv fn arm_taskbar(mut t: TaskbarSession) needs { Desk,Win,std.sys.Process } {
+    if t.stop != 0 { return }
+    t.retry_at = Desk.uptime_ms()+500
+    if Desk.by_class(wide("Shell_TrayWnd"),0) == 0 { return }
+    t.retry_at = Desk.uptime_ms()+10000
+    let dock = leaf_window("Leaf Blood Bar",true)
+    if dock == 0 { return }
+    let initial = system_state()
+    if initial > 3 { return }
+    let hidden = hidden_system_bars()
+    let stop = taskbar_guard(false)
+    if stop == 0 { return }
+    let observer = Win.take_request(dock,wide("Leaf.Taskbar.GuardPid"))
+    let guard = if observer > 0 && observer <= 4294967295 { Desk.query_process(0x100000,0,observer.to_u32()) } else { 0u64 }
+    if guard == 0 || Desk.wait_event(guard,0) != 258 || system_state() != initial {
+        if guard != 0 { let _ = Win.release(guard) }
+        let _ = Desk.signal_event(stop)
+        let _ = Win.release(stop)
+        return
+    }
+    t.stop = stop
+    t.dock = dock
+    t.guard = guard
+    t.original = initial
+    t.already_hidden = move hidden
+}
+
+priv fn sync_taskbar(mut t: TaskbarSession) needs { Desk,Win,std.sys.Process } {
+    if !t.requested { return }
+    let now = Desk.uptime_ms()
+    if t.stop == 0 {
+        if now < t.retry_at { return }
+        arm_taskbar(mut t)
+        if t.stop == 0 { return }
+    }
+    if Desk.wait_event(t.guard,0) != 258 {
+        // Never leave an invisible Windows bar without a recovery process.
+        end_taskbar(mut t)
+        t.requested = true
+        t.retry_at = now+5000
+        return
+    }
+    let primary = Desk.by_class(wide("Shell_TrayWnd"),0)
+    if primary != t.primary {
+        t.primary = primary
+        // At startup and after Explorer restarts, have Explorer free its own
+        // reserved area. Never overwrite another bar's work area directly.
+        if primary != 0 && t.original & 1 == 0 && system_state() == t.original {
+            let data = AppBarData { param: t.original | 1 }
+            let _ = Desk.appbar(10,mut data)
+        }
+    }
+    // Auto-hide permits reveal on edge contact, so explicitly hide every
+    // tray window even when auto-hide was already enabled before launch.
+    for w in system_bars(primary) {
+        if Desk.visible(w) != 0 { system_bar_visibility(w,false) }
+    }
+}
+
+priv fn taskbar_preference() -> bool needs { std.sys.Env,std.sys.Fs } {
+    let dir = folder()
+    if dir.is_empty() { return false }
+    let pref = std.json.decode<TaskbarPreference>(std.sys.Fs.read_text("$dir/taskbar.json") ?? "") ?? TaskbarPreference {}
+    pref.enabled
+}
+
+priv fn start_taskbar(mut t: TaskbarSession) needs { Desk,Win,std.sys.Process,std.sys.Env,std.sys.Fs } {
+    if t.stop != 0 { return }
+    let base = folder()
+    if base.is_empty() { return }
+    let text = std.sys.Fs.read_text("$base/taskbar.json") ?? ""
+    let pref = std.json.decode<TaskbarPreference>(text) ?? TaskbarPreference {}
+    t.requested = pref.enabled
+    sync_taskbar(mut t)
+}
+
+priv fn remember_taskbar(enabled: bool) -> bool needs { std.sys.Env,std.sys.Fs } {
+    let base = folder()
+    if base.is_empty() || (try std.sys.Fs.make_dir_all(base)).is_err() { return false }
+    let pref = TaskbarPreference { enabled }
+    (try replace_text("$base/taskbar.json",std.json.encode(pref))).is_ok()
+}
+
+priv fn toggle_taskbar(hwnd: u64,mut t: TaskbarSession) -> str needs { Desk,Win,std.sys.Process,std.sys.Env,std.sys.Fs } {
+    if hwnd == 0 || Win.exists(hwnd) == 0 { return "" }
+    if t.stop != 0 {
+        end_taskbar(mut t)
+        if !remember_taskbar(false) { return "Панель возвращена до перезапуска" }
+        return "Панель Windows восстановлена"
+    }
+    t.requested = true
+    t.retry_at = 0
+    sync_taskbar(mut t)
+    if t.stop == 0 {
+        t.requested = false
+        return "Не удалось включить защиту панели"
+    }
+    if !remember_taskbar(true) { return "Панель скрыта до перезапуска" }
+    "Панель Windows скрыта"
+}
+
+priv fn test_taskbar_guard() -> u8 needs { Win,Desk,std.sys.Process } {
+    let stop = taskbar_guard(true)
+    if stop == 0 { return 72 }
+    let ok = Desk.signal_event(stop) != 0
+    let _ = Win.release(stop)
+    if ok { 0 } else { 73 }
+}
+
+test "only undo the taskbar change this session made" {
+    assert restore_needed(2,3) && restore_needed(0,1)
+    assert !restore_needed(1,1) && !restore_needed(3,3)
+    assert !restore_needed(2,2) && !restore_needed(0,3) && !restore_needed(0,2)
+}

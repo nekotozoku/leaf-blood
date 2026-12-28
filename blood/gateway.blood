@@ -1,0 +1,169 @@
+namespace leaf
+
+// Remote sessions live in the workspace only. The destination is fixed when
+// the key is supplied. No prompt, token or document goes in argv or a job file.
+priv fn remote_base(value: str) -> str {
+    let v = value.trim()
+    if v.is_empty() || v.len() > 320 || !clean(v) || v.contains("?") || v.contains("#") { return "" }
+    let url = address(v)
+    let pieces = url.split("/")
+    if pieces.len() != 4 || !pieces[3].is_empty() { return "" }
+    let host = pieces[2]
+    let local = host == "localhost" || host.starts_with("localhost:") || host == "127.0.0.1" || host.starts_with("127.0.0.1:")
+    if !local && !url.starts_with("https://") { return "" }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 46 || c == 58) { return "" }
+    }
+    url[0..url.len()-1].clone()
+}
+
+priv fn remote_key_valid(key: str) -> bool {
+    if key.len() < 12 || key.len() > 4096 { return false }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == 45 || c == 95 || c == 46 || c == 61 || c == 47 || c == 43 || c == 126) { return false }
+    }
+    true
+}
+
+priv fn url_component(value: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out,value,.Component)
+    out
+}
+
+priv fn system_curl() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let root = std.sys.Env.var("SystemRoot") ?? ""
+        if root.is_empty() { return "" }
+        return "$root/System32/curl.exe"
+    }
+    "/usr/bin/curl"
+}
+
+priv fn pipe_config(cmd: std.sys.Command,config: str) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let child = std.sys.spawn_io(cmd,options) catch { std.sys.IoError { .. } => return .None }
+    let buf = std.bytes.Bytes.new()
+    buf.push_str(config)
+    let sent = try child.write_all(buf.view_of())
+    child.close_stdin()
+    if sent.is_err() { child.abort(); return .None }
+    .Some(move child)
+}
+
+priv fn remote_route(r: RemoteDesk) -> str {
+    let day = r.day
+    let start = r.start
+    match r.op {
+        .Idle => ""
+        .Ping => "/api/ping"
+        .Today => "/api/today"
+        .Day | .Check | .Put | .Difference => if valid_day(day) { "/api/notes/$day" } else { "" }
+        .Format => if valid_day(day) { "/api/notes/$day/format" } else { "" }
+        .Timeline => "/api/timeline?limit=12&offset=$start"
+        .Stats => "/api/stats"
+        .Sync => "/api/sync"
+
+        .Search => {
+            let query = url_component(r.query.trim())
+            if query.is_empty() || query.len() > 7200 { return "" }
+            "/api/search?q=$query&limit=18"
+        }
+        .Document => {
+            let path = url_component(r.document)
+            if path.is_empty() || path.len() > 7200 { return "" }
+            "/api/vault/doc?path=$path"
+        }
+    }
+}
+
+priv fn remote_config(r: RemoteDesk) -> str {
+    let root = remote_base(r.root)
+    let token = r.key
+    if root.is_empty() || root != r.bound || !remote_key_valid(token) { return "" }
+    let path = remote_route(r)
+    if path.is_empty() { return "" }
+    let config = "url = \"$root$path\"\nheader = \"Authorization: Bearer $token\"\nheader = \"Accept: application/json\"\n"
+    let raw = ""
+    if r.op is .Put {
+        if r.hash.len() != 64 || !std.enc.is_lower_hex(r.hash) || r.body.trim().is_empty() || r.body.len() > 1048576 { return "" }
+        let hash = r.hash
+        config.push("request = \"PUT\"\nheader = \"If-Match: \\\"$hash\\\"\"\n")
+        raw = std.json.encode(PhoneWrite { raw_content: .Some(r.body.clone()),raw_hash: .Some(hash.clone()) })
+    } else if r.op is .Format { raw = r#"{"force":true}"# }
+    else if r.op is .Sync { raw = "{}" }
+    if !raw.is_empty() {
+        if raw.len() > 1048576 { return "" }
+        let escaped = raw.replace("\\","\\\\").replace("\"","\\\"")
+        config.push("header = \"Content-Type: application/json\"\ndata-binary = \"$escaped\"\n")
+    }
+    config
+}
+
+priv fn start_remote(r: RemoteDesk) -> Option<std.sys.IoChild> needs { std.sys.Env,std.sys.Process } {
+    let config = remote_config(r)
+    let binary = system_curl()
+    if binary.is_empty() || config.is_empty() { return .None }
+    let cmd = std.sys.command(binary)
+    cmd.timeout_ns = 35000000000
+    cmd.args = ["-q","--silent","--globoff","--proto","=http,https","--max-filesize","12582912","--max-time","30",
+        "--connect-timeout","5","--noproxy","*","--write-out","\n%{http_code}","--config","-"]
+    pipe_config(cmd,config)
+}
+
+priv fn record_remote(mut r: RemoteDesk,text: str) {
+    if text.len() < 4 || text.len() > 12582916 { return }
+    let end = text.len()-4
+    if text.byte(end) != 10 { return }
+    let code = std.num.parse_u64(text[end+1..text.len()]) ?? 0
+    if code == 200 { r.output = text[0..end].clone() }
+    r.status_code = code
+}
+
+priv fn pump_remote(mut r: RemoteDesk,move active: Option<std.sys.IoChild>) -> Option<std.sys.IoChild> needs { std.sys.Process,std.sys.Env } {
+    if r.op is .Idle || r.completed { finish_transport(move active); return .None }
+    match move active {
+        .None => {
+            if r.submitted { r.completed = true; return .None }
+            r.submitted = true
+            start_remote(r)
+        }
+        .Some(process) => {
+            let child = move process
+            if std.perf.now_ns()-r.started > 35000000000 { child.abort(); r.completed = true; return .None }
+            let check = child.wait_within(1000000) catch { std.sys.IoError { .. } => { child.abort(); r.completed = true; return .None } }
+            if check is .None { return .Some(move child) }
+            r.completed = true
+            let result = child.close() catch { std.sys.IoError { .. } => return .None }
+            if result.status is .Code { code: 0 } && !result.timed_out { record_remote(mut r,result.stdout) }
+            .None
+        }
+    }
+}
+
+test "remote access uses a bound origin without redirects, paths or query credentials" {
+    assert remote_base("https://EXAMPLE.org:443/") == "https://example.org"
+    assert remote_base("http://127.0.0.1:3846") == "http://127.0.0.1:3846"
+    for bad in ["http://example.org","https://user@example.org","http://127.0.0.1.example.org","https://example.org/a","https://example.org?token=bogus"] {
+        assert remote_base(bad).is_empty()
+    }
+    let desk = RemoteDesk { root: "https://example.org",bound: "https://example.org",key: "synthetic-value",op: .Search,query: "Я+&/" }
+    assert remote_config(desk).contains("/api/search?q=%D0%AF%2B%26%2F")
+    desk.root = "https://example.net"
+    assert remote_config(desk).is_empty()
+    desk.bound = desk.root.clone()
+    desk.key = "test-header\nargument"
+    assert remote_config(desk).is_empty()
+    record_remote(mut desk,"sensitive message\n409")
+    assert desk.output.is_empty() && desk.status_code == 409
+}
+
+priv fn finish_transport(move active: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    match move active {
+        .Some(child) => child.abort()
+        .None => {}
+    }
+}

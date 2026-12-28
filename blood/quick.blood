@@ -1,0 +1,725 @@
+namespace leaf
+
+priv fn contents(edit: u64) -> str needs { Win } {
+    let count = Win.length(edit) + 1
+    let buf = Vec.filled<u16>(count.to_u64(),0)
+    let _ = Win.read_text(edit, mut buf.items.slice_mut(0,count.to_u64()), count)
+    (std.sys.utf16_slice_to_utf8(buf) ?? "").replace("\r\n","\n").replace("\r","\n")
+}
+
+priv fn write_day(date: str, body: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if (try std.time.parse_date(date)).is_err() { return false }
+    let base = folder()
+    if base.is_empty() { return false }
+    let made = try std.sys.Fs.make_dir_all("$base/notes")
+    let out = try replace_text("$base/notes/$date.md", body)
+    made.is_ok() && out.is_ok()
+}
+
+priv fn write_recovery(date: str,stamp: u64,body: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let base = folder()
+    if base.is_empty() || !valid_day(date) || stamp == 0 { return false }
+    if (try std.sys.Fs.make_dir_all(base)).is_err() { return false }
+    let result = try replace_text("$base/draft-$date-$stamp.md",body)
+    result.is_ok()
+}
+
+priv fn style_note(edit: u64,tone: Tints,scale: u32,heading: bool) needs { Win, Desk, Ole, std.Unsafe } {
+    let _ = Win.signal(edit,0x443,0,bgr(tone.side).to_u64())
+    // CHARFORMAT2W uses twips. Respect the dock's scale even when it differs
+    // from Windows text scaling. RichEdit still handles IME and the undo stack.
+    let format = Ole.alloc(64,116)
+    if format == 0 { return }
+    defer { let _ = Ole.free(format) }
+    let dpi = std.num.max(72u32,Desk.dpi_window(edit))
+    let fields = std.ffi.MutPtr.from_raw<u32>(format)
+    fields.write(116)
+    fields.write_at(1,if heading { 0xe0000001 } else { 0xe0000000 })
+    if heading { fields.write_at(2,1) }
+    let size = if heading { 216u32 } else { 186u32 }
+    fields.write_at(3,(size*scale+dpi/2)/dpi)
+    fields.write_at(5,bgr(tone.ink))
+    let face = wide("Leaf Sans")
+    let name = std.ffi.MutPtr.from_raw<u16>(format+26)
+    for i in 0..face.len() { name.write_at(i,face[i]) }
+    let _ = Win.signal(edit,0x444,4,format)
+    let _ = Win.signal(edit,0xd3,3,0)
+    let _ = Win.signal(edit,0x435,0,1000000)
+}
+
+@derive(Copy)
+priv struct QuickPlacement {
+    scale: u32 = 100
+    x: i32 = 0
+    y: i32 = 0
+    below: bool = false
+}
+
+priv fn quick_placement(opts: DeskOptions) -> QuickPlacement needs { Win,Desk } {
+    let point = display_point()
+    let screen = screen_at(point)
+    let work = screen.work
+    let dock = Bounds {}
+    let hwnd = leaf_window("Leaf Blood Bar",false)
+    let near = hwnd != 0 && Desk.visible(hwnd) != 0 && Desk.on_display(hwnd,2) == Desk.monitor(point,1) &&
+        Desk.rect(hwnd,mut dock) != 0 && dock.bottom > dock.top && dock.right > dock.left
+    let scale = options_at(opts,point,screen).scale
+    let center = work.left+(work.right-work.left)/2
+    let below = opts.top
+    if near {
+        let height = dock.bottom-dock.top
+        scale = ((100*height+28)/56).to_u32()
+        center = dock.left+(78*height+28)/56
+        below = dock.top < work.top+(work.bottom-work.top)/2
+    } else {
+        dock.top = work.bottom-pixels(64,scale)
+        dock.bottom = work.top+pixels(64,scale)
+    }
+    let room = std.num.min((work.right-work.left-16)*100/358,(work.bottom-work.top-16)*100/309)
+    scale = std.num.clamp(scale,1u32,std.num.max(50,room).to_u32())
+    let w = pixels(358,scale)
+    let h = pixels(309,scale)
+    let x = std.num.clamp(center-w/2,work.left+8,std.num.max(work.left+8,work.right-8-w))
+    let target = if below { dock.bottom+pixels(7,scale) } else { dock.top-h-pixels(7,scale) }
+    let y = std.num.clamp(target,work.top+4,std.num.max(work.top+4,work.bottom-4-h))
+    QuickPlacement { x,y,below,scale }
+}
+
+priv fn quick_text(dc: u64,font: u64,text: str,box: Bounds,color: u32,align: u32) needs { Win } {
+    let old = Win.select(dc,font)
+    let _ = Win.ink(dc,bgr(color))
+    let r = box
+    let _ = Win.text(dc,wide(text),-1,mut r,0x8824|align)
+    let _ = Win.select(dc,old)
+    let _ = Win.delete(font)
+}
+
+priv fn quick_surface(shell: u64,tone: Tints,at: QuickPlacement,date: str,icon: PixelStyle) -> bool needs { Win,Desk } {
+    let w = pixels(358,at.scale)
+    let h = pixels(309,at.scale)
+    let screen = Win.get_dc(0)
+    if screen == 0 { return false }
+    let dc = Win.buffer(screen)
+    let dest = Win.buffer(screen)
+    let stage = Win.bitmap(screen,w*3,h*3)
+    let image = Win.bitmap(screen,w,h)
+    let _ = Win.release_dc(0,screen)
+    if image == 0 || dc == 0 || dest == 0 || stage == 0 {
+        if stage != 0 { let _ = Win.delete(stage) }
+        if dest != 0 { let _ = Win.free_dc(dest) }
+        if dc != 0 { let _ = Win.free_dc(dc) }
+        if image != 0 { let _ = Win.delete(image) }
+        return false
+    }
+    let old = Win.select(dc,stage)
+    let _ = Desk.mode(dc,8)
+    let _ = Desk.world(dc,358,309,0)
+    let _ = Desk.viewport(dc,w*3,h*3,0)
+    let _ = Win.bg(dc,1)
+    block(dc,0,0,358,309,bgr(blood_red()))
+    round_box(dc,1,1,356,307,26,bgr(tone.side))
+    native_mark(dc,16,14,date,icon)
+    let hint = Win.font(-15,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans"))
+    quick_text(dc,hint,tx(tone.english,"Название","Title"),Bounds { left: 45,top: 8,right: 239,bottom: 41 },tone.dim,0)
+    let stamp = Win.font(-12,0,0,0,450,0,0,0,1,0,0,5,0,wide("Leaf Sans"))
+    quick_text(dc,stamp,friendly_day(tone.english,date),Bounds { left: 241,top: 8,right: 342,bottom: 41 },tone.dim,2)
+    let _ = Desk.mode(dc,1)
+    let saved = Win.select(dest,image)
+    let _ = Desk.stretch_mode(dest,4)
+    let _ = Desk.resize_bitmap(dest,0,0,w,h,dc,0,0,w*3,h*3,0xcc0020)
+    let _ = Win.select(dest,saved)
+    let _ = Win.free_dc(dest)
+    let _ = Win.select(dc,old)
+    let _ = Win.delete(stage)
+    let _ = Win.free_dc(dc)
+    let last = Win.signal(shell,0x172,0,image)
+    if last != 0 { let _ = Win.delete(last) }
+    true
+}
+
+priv fn toolbar(hwnd: u64,tone: Tints,caption: str,offer: bool) needs { Win,Desk } {
+    let area = Bounds {}
+    if Win.client(hwnd,mut area) == 0 || area.right <= 0 || area.bottom <= 0 { return }
+    let screen = Win.get_dc(0)
+    let dc = Win.buffer(screen)
+    let image = Win.bitmap(screen,area.right,area.bottom)
+    let _ = Win.release_dc(0,screen)
+    if image == 0 || dc == 0 {
+        if dc != 0 { let _ = Win.free_dc(dc) }
+        if image != 0 { let _ = Win.delete(image) }
+        return
+    }
+    let old = Win.select(dc,image)
+    let _ = Desk.mode(dc,8)
+    let _ = Desk.world(dc,326,38,0)
+    let _ = Desk.viewport(dc,area.right,area.bottom,0)
+    let _ = Win.bg(dc,1)
+    block(dc,0,0,326,38,bgr(tone.side))
+    let face = Win.font(-13,0,0,0,450,0,0,0,1,0,0,5,0,wide("Leaf Sans"))
+    let warning = caption.starts_with("Ошибка") || caption.starts_with("Не удалось") || caption.starts_with("Скопируйте") || caption.starts_with("Черновик")
+    let color = if offer || warning { tone.accent } else { tone.dim }
+    quick_text(dc,face,notice(tone.english,caption),Bounds { left: 1,right: if offer { 213 } else { 248 },bottom: 38 },color,0)
+    let _ = Win.select(dc,old)
+    let _ = Win.free_dc(dc)
+    let last = Win.signal(hwnd,0x172,0,image)
+    if last != 0 { let _ = Win.delete(last) }
+}
+
+// The panel owns its quick editor. Only the standalone --quick command
+// starts an independent message loop. Both paths use the same event handler.
+priv struct FastNote {
+    day_icon: PixelStyle = PixelStyle {}
+    at: QuickPlacement = QuickPlacement {}
+    opened: u64 = 0
+    strip: bool = false
+    dismiss: bool = false
+    tone: Tints = Tints {}
+    shell: u64 = 0
+    edit: u64 = 0
+    heading: u64 = 0
+    bar: u64 = 0
+    module: u64 = 0
+    icons: QuickIcons = QuickIcons {}
+    opening: str = ""
+    link: str = ""
+    original: str = ""
+    draft: str = ""
+    date: str = ""
+    pending: Vec<str> = []
+    offer: str = ""
+    offer_id: u64 = 0
+    observed: i64 = 0
+    recovery: u64 = 0
+    failed: bool = false
+    backed_up: bool = false
+    markdown_ok: bool = true
+}
+
+// Only a leading level-one heading belongs to the title field. Keep the
+// existing newline and all following Markdown intact on a round trip.
+priv fn load_leaflet(q: FastNote,doc: str) -> bool needs { Win } {
+    let end = doc.find("\n") ?? doc.len()
+    let named = doc.starts_with("# ") && end > 2 && !doc[2..end].trim().is_empty()
+    let name = if named { doc[2..end].clone() } else { "" }
+    let text = if named { doc[std.num.min(end+1,doc.len())..doc.len()].clone() } else { doc.clone() }
+    if Win.set_title(q.edit,wide(text)) == 0 || Win.set_title(q.heading,wide(name)) == 0 { return false }
+    let _ = Win.signal(q.heading,0xb9,0,0)
+    let _ = Win.show(q.heading,if named { 4 } else { 0 })
+    true
+}
+
+priv fn leaflet_text(q: FastNote) -> str needs { Win } {
+    let name = contents(q.heading)
+    let text = contents(q.edit)
+    if name.trim().is_empty() { return text }
+    if text.is_empty() && !q.original.starts_with("# $name\n") { return "# $name" }
+    "# $name\n$text"
+}
+
+// WM_CLOSE may be sent synchronously by the native title bar. Defer
+// destruction so the normal save/conflict path also runs for Alt+F4.
+@target(os: "windows")
+@c_fn("leaf_QuickShell")
+pub fn quick_message(hwnd: u64,msg: u32,wp: u64,lp: u64,_id: u64,_data: u64) -> u64 {
+    provide { std.Unsafe } { provide { Win,Desk } {
+        if msg == 16 { let _ = Win.post(hwnd,0x80e1,0,0); return 0 }
+        if msg == 6 && wp & 65535 == 0 { let _ = Win.post(hwnd,0x80e2,0,0) }
+        Desk.next_proc(hwnd,msg,wp,lp)
+    } }
+}
+
+priv fn dispose_quick(mut q: FastNote) needs { Win,Ole } {
+    clear_icons(q.icons)
+    if q.bar != 0 {
+        let old = Win.signal(q.bar,0x172,0,0)
+        if old != 0 { let _ = Win.delete(old) }
+    }
+    if q.shell != 0 {
+        let old = Win.signal(q.shell,0x172,0,0)
+        if old != 0 { let _ = Win.delete(old) }
+        let _ = Win.close(q.shell)
+    }
+    if q.module != 0 { let _ = Win.unload(q.module) }
+    q = FastNote {}
+}
+
+priv fn quick_enter(mut q: FastNote) needs { Win,Desk } {
+    let ms = if q.opened != 0 { Desk.uptime_ms()-q.opened } else { 150u64 }
+    let lift = pixels(6-eased_pixels(ms,150,6),q.at.scale)
+    let y = if q.at.below { q.at.y-lift } else { q.at.y+lift }
+    let _ = Win.move_bar(q.shell,0,q.at.x,y,0,0,0x15)
+    let alpha = 56+eased_pixels(ms,150,199)
+    let _ = Desk.alpha(q.shell,0,alpha.to_u8(),2)
+    if ms >= 150 && q.opened != 0 {
+        let _ = Desk.stop_timer(q.shell,15)
+        q.opened = 0
+    }
+}
+
+priv fn begin_note(mut q: FastNote,hidden: bool) -> u8 needs { Win, Desk, Ole, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let date = today()
+    let title = if hidden { "Leaf quick input test" } else { "$date" }
+    if q.shell != 0 && Win.exists(q.shell) != 0 {
+        if !hidden {
+            activate_leaf(q.shell,true)
+            let fresh = quick_placement(desk_options())
+            if fresh.scale == q.at.scale {
+                q.at = fresh
+                quick_enter(mut q)
+            }
+            let _ = Win.hot(q.edit)
+        }
+        return 0
+    }
+    dispose_quick(mut q)
+    let existing = leaf_window(title,false)
+    if !hidden && existing != 0 { activate_leaf(existing,true); return 0 }
+    q.observed = version_stamp()
+    let .Some(original) = open_note(date) else { return 21 }
+    let draft = original.clone()
+    let module = Win.rich(wide("Msftedit.dll"),0,0x800)
+    if module == 0 { return 22 }
+    q.module = module
+    let opts = desk_options()
+    q.day_icon = opts.marks.days
+    q.dismiss = opts.dismiss_on_blur
+    q.at = quick_placement(opts)
+    let scale = q.at.scale
+    let extra: u32 = 0x00080080
+    let w = pixels(358,scale)
+    let h = pixels(309,scale)
+    let owner = if hidden { 0u64 } else { leaf_window("Leaf Blood Bar",false) }
+    let shell = Win.create(extra,wide("STATIC"),wide(title),0x8200030e,q.at.x,q.at.y,w,h,owner,0,0,0)
+    if shell == 0 { return 23 }
+    brand(shell)
+    q.shell = shell
+    if Desk.subclass(shell,Desk.quick_proc().raw(),1,0) == 0 { return 23 }
+    q.tone = Tints {}
+    q.tone.english = english_ui()
+    if !quick_surface(shell,q.tone,q.at,date,q.day_icon) { return 23 }
+    let radius = pixels(28,scale)
+    let mask = Win.round(0,0,w+1,h+1,radius,radius)
+    if mask != 0 && Win.mask_window(shell,mask,1) == 0 { let _ = Win.delete(mask) }
+    let bar_w = pixels(326,scale)
+    let bar_h = pixels(38,scale)
+    let heading = Win.create(0,wide("RICHEDIT50W"),wide(""),0x40010080,pixels(45,scale),pixels(14,scale),pixels(194,scale),pixels(24,scale),shell,3,0,0)
+    let edit = Win.create(0,wide("RICHEDIT50W"),wide(""),0x50211044,pixels(16,scale),pixels(48,scale),bar_w,h-pixels(64,scale),shell,1,0,0)
+    let bar = Win.create(0,wide("STATIC"),wide(""),0x4200030e,pixels(16,scale),pixels(255,scale),bar_w,bar_h,shell,2,0,0)
+    if edit == 0 || heading == 0 || bar == 0 { return 24 }
+    q.heading = heading
+    style_note(edit,q.tone,scale,false)
+    style_note(heading,q.tone,scale,true)
+    if q.tone.light {
+        let light = Tick {}
+        let _ = Win.dark(shell,20,mut light,4)
+        let _ = Desk.set_theme(edit,wide("Explorer"),0)
+    } else { let _ = Desk.set_theme(edit,wide("DarkMode_Explorer"),0) }
+    q.bar = bar
+    q.edit = edit
+    if !load_leaflet(q,original) { return 24 }
+    let _ = Win.signal(edit,0xb1,std.u64.MAX,std.u64.MAX)
+    let _ = Win.signal(edit,0xb7,0,0)
+    let _ = Win.signal(edit,0xb9,0,0)
+    toolbar(bar,q.tone,"",false)
+    let icons = icon_set(bar,bar_w,bar_h,q.tone)
+    q.date = move date
+    q.opening = original.clone()
+    q.original = move original
+    q.draft = move draft
+    icons.motion = !hidden && animations()
+    q.icons = move icons
+    q.recovery = std.perf.now_ns()
+    if !hidden {
+        if q.icons.motion && Win.timer(shell,15,16,0) != 0 { q.opened = Desk.uptime_ms() }
+        quick_enter(mut q)
+        let _ = Win.show(shell,5)
+        let _ = Win.focus(shell)
+        let _ = Win.hot(edit)
+        let _ = Win.timer(shell,1,350,0)
+    }
+    0
+}
+
+// Secondary commands stay available from the editor without a permanent
+// ribbon. The same shortcuts work when no menu is open.
+priv fn quick_context(english: bool,shell: u64,edit: u64,x: i32,y: i32) -> u32 needs { Win } {
+    let menu = Win.menu()
+    if menu == 0 { return 0 }
+    defer { let _ = Win.free_menu(menu) }
+    let formatting = Win.menu()
+    if formatting != 0 {
+        let labels = [tx(english,"Полужирный    Ctrl+B","Bold    Ctrl+B"),tx(english,"Курсив    Ctrl+I","Italic    Ctrl+I"),tx(english,"Зачёркнутый","Strikethrough"),tx(english,"Код    Ctrl+E","Code    Ctrl+E"),tx(english,"Заголовок","Heading"),tx(english,"Список","List"),tx(english,"Задача    Ctrl+D","Task    Ctrl+D"),tx(english,"Цитата","Quote")]
+        for i in 0..labels.len() { let _ = Win.append(formatting,0,20+i,wide(labels[i])) }
+        if Win.append(menu,16,formatting,wide(tx(english,"Форматирование","Formatting"))) == 0 { let _ = Win.free_menu(formatting) }
+    }
+    let _ = Win.append(menu,0,1,wide(tx(english,"Отменить    Ctrl+Z","Undo    Ctrl+Z")))
+    let _ = Win.append(menu,0,2,wide(tx(english,"Повторить    Ctrl+Y","Redo    Ctrl+Y")))
+    let _ = Win.append(menu,0x800,0,wide(""))
+    let _ = Win.append(menu,0,3,wide(tx(english,"Вырезать    Ctrl+X","Cut    Ctrl+X")))
+    let _ = Win.append(menu,0,4,wide(tx(english,"Копировать    Ctrl+C","Copy    Ctrl+C")))
+    let _ = Win.append(menu,0,5,wide(tx(english,"Вставить    Ctrl+V","Paste    Ctrl+V")))
+    let _ = Win.append(menu,0,6,wide(tx(english,"Выделить всё    Ctrl+A","Select all    Ctrl+A")))
+    let _ = Win.append(menu,0x800,0,wide(""))
+    let _ = Win.append(menu,0,7,wide(tx(english,"Дневник    Ctrl+H","Diary    Ctrl+H")))
+    let _ = Win.append(menu,0,8,wide(tx(english,"Сохранить    Ctrl+S","Save    Ctrl+S")))
+    let command = Win.track(menu,0x102,x,y,0,shell,0)
+    let _ = Win.hot(edit)
+    match command {
+        1 => { let _ = Win.signal(edit,0x304,0,0) }
+        2 => { let _ = Win.signal(edit,0x454,0,0) }
+        3 => { let _ = Win.signal(edit,0x300,0,0) }
+        4 => { let _ = Win.signal(edit,0x301,0,0) }
+        5 => { let _ = Win.signal(edit,0x302,0,0) }
+        6 => { let _ = Win.signal(edit,0xb1,0,std.u64.MAX) }
+        20 => rich_mark(edit,.Bold)
+        21 => rich_mark(edit,.Italic)
+        22 => rich_mark(edit,.Strike)
+        23 => rich_mark(edit,.Code)
+        24 => rich_mark(edit,.Heading)
+        25 => rich_mark(edit,.List)
+        26 => rich_mark(edit,.Task)
+        27 => rich_mark(edit,.Quote)
+        _ => ()
+    }
+    command
+}
+
+priv fn note_message(mut q: FastNote,event: Event) -> bool needs { Win, Desk, Ole, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let keep = process_quick(mut q,event)
+    if keep && q.heading != 0 && Win.focused() != q.heading && Win.length(q.heading) == 0 && Desk.visible(q.heading) != 0 {
+        let _ = Win.show(q.heading,0)
+    }
+    if keep && q.edit != 0 && q.bar != 0 {
+        let needed = q.icons.selection || !q.offer.is_empty() || q.failed || !q.markdown_ok
+        if needed != q.strip {
+            let scale = q.at.scale
+            let h = pixels(309,scale)-pixels(64,scale)-(if needed { pixels(43,scale) } else { 0 })
+            if !needed { let _ = Win.show(q.bar,0) }
+            let _ = Win.move_bar(q.edit,0,pixels(16,scale),pixels(48,scale),pixels(326,scale),h,0x14)
+            if needed { let _ = Win.show(q.bar,4) }
+            q.strip = needed
+        }
+    }
+    keep
+}
+
+priv fn process_quick(mut q: FastNote,event: Event) -> bool needs { Win, Desk, Ole, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let shell = q.shell
+    let edit = q.edit
+    let bar = q.bar
+    if event.hwnd == bar && event.message == 0x113 && event.wp == 12 {
+        quick_frame(mut q.icons)
+        return true
+    }
+    if event.hwnd == shell && event.message == 0x113 && event.wp == 15 {
+        if q.opened != 0 { quick_enter(mut q) }
+        return true
+    }
+    let blur = event.message == 0x80e2 && event.hwnd == shell
+    if blur && (Desk.front() == shell || Desk.minimized(shell) != 0) { return true }
+    let keep_open = blur && !q.dismiss
+    if keep_open && q.link.is_empty() { return true }
+    if (blur && q.dismiss) || (event.message == 0x100 && (event.wp == 27 || (event.wp == 13 && Win.key(17) < 0))) || (event.hwnd == shell && (event.message == 16 || event.message == 0x80e1)) {
+        q.draft = leaflet_text(q)
+        let url = quick_url(q.opening,q.original,q.draft)
+        if !url.is_empty() {
+            if save_quick_url(url) { let _checking = inspect_saved(url,false); return false }
+            q.failed = true
+            toolbar(bar,q.tone,"Ошибка записи · Повторить Ctrl+S",false)
+            return true
+        }
+        if q.draft != q.opening {
+            let formatted = format_leaflet(q.opening,q.draft)
+            if formatted != q.draft { q.draft = move formatted; q.backed_up = false }
+        }
+        if q.draft != q.original && !q.backed_up {
+            let edit_day = DayEdit { date: q.date.clone(),original: q.original.clone(),body: q.draft.clone() }
+            if save_one(edit_day).revision != 0 { q.original = q.draft.clone() }
+            else if write_recovery(q.date,q.recovery,q.draft) { q.backed_up = true }
+            else { q.failed = true; toolbar(bar,q.tone,"Ошибка записи · Повторить Ctrl+S",false); return true }
+        }
+        return false
+    }
+    let ctrl = Win.key(17) < 0
+    let shift = Win.key(16) < 0
+    if event.hwnd == shell && event.message == 0x201 {
+        let x = (event.lp & 65535).to_i32()
+        let y = ((event.lp >> 16) & 65535).to_i32()
+        if x < pixels(241,q.at.scale) && y < pixels(43,q.at.scale) {
+            let _ = Win.show(q.heading,4)
+            let _ = Win.hot(q.heading)
+        } else { let _ = Win.hot(edit) }
+        return true
+    }
+    if event.message == 0x100 && !ctrl {
+        if event.hwnd == q.heading && (event.wp == 13 || event.wp == 9) {
+            let _ = Win.hot(edit)
+            return true
+        }
+        if event.hwnd == edit && shift && event.wp == 9 {
+            let _ = Win.show(q.heading,4)
+            let _ = Win.hot(q.heading)
+            return true
+        }
+    }
+    // The formatting strip belongs to the current RichEdit selection. A
+    // collapsed caret gives the writing area back to RichEdit.
+    defer {
+        let sel = NativeRange {}
+        let _ = Win.select_range(edit,0x434,0,mut sel)
+        let selection = Win.focused() != q.heading && sel.start >= 0 && sel.end > sel.start
+        if selection && !q.icons.selection { toolbar(bar,q.tone,"",false) }
+        if !selection && q.icons.selection {
+            let empty = q.offer.is_empty()
+            let detail = if !q.link.is_empty() { tx(q.tone.english,"Закладка","Bookmark") } else if !empty { offer_caption(q.offer,q.pending.len()) } else if q.failed { "Черновик  ·  Повторить Ctrl+S" } else if !q.markdown_ok { "Ошибка копии .md" } else if q.draft == q.original { "Сохранено в дневнике" } else { "Сохранение…" }
+            toolbar(bar,q.tone,detail,!empty)
+        }
+        switch_icons(mut q.icons,!q.offer.is_empty(),q.offer_id != 0,!q.pending.is_empty(),selection)
+    }
+    let button_event = event.hwnd == bar && event.message == 0x80e0
+    let target = if button_event { event.lp } else { event.hwnd }
+    let icon = icon_target(q.icons,target)
+    if button_event && event.wp == 6 {
+        quick_hover(mut q.icons,target,icon)
+        return true
+    }
+    if event.message == 0x200 { quick_hover(mut q.icons,event.hwnd,icon) }
+    if event.message == 0x2a3 && icon == q.icons.hot { quick_hover(mut q.icons,event.hwnd,std.u64.MAX) }
+    if event.message == 0x100 && event.wp == 9 && (icon != std.u64.MAX || ctrl) {
+        cycle_icon(q.icons,edit,event.hwnd,shift)
+        return true
+    }
+    let handled = false
+    let destination = ""
+    let context = event.hwnd == edit && event.message == 0x100 && (event.wp == 93 || (shift && event.wp == 121))
+    let command: u32 = 0
+    if context || (event.hwnd == edit && event.message == 0x205) {
+        let origin = Bounds {}
+        let positioned = context && Desk.rect(edit,mut origin) != 0
+        let x = if positioned { origin.left+24 } else { event.x }
+        let y = if positioned { origin.top+24 } else { event.y }
+        command = quick_context(q.tone.english,shell,edit,x,y)
+        if command == 7 { destination = "--history" }
+        handled = true
+    }
+    if !handled && event.message == 0x100 && event.hwnd == edit {
+        if quick_mark(event.wp,ctrl,shift) is .Some(mark) {
+            rich_mark(edit,mark)
+            handled = true
+        }
+        if event.wp == 123 { destination = "--backups" }
+        if ctrl && event.wp == 75 { destination = "--search" }
+        if ctrl && event.wp == 72 { destination = "--history" }
+        if ctrl && event.wp == 188 { destination = "--settings" }
+    }
+    let invoked = icon != std.u64.MAX && (button_event || (!q.icons.hooked && event.message == 0x201) || (event.message == 0x100 && (event.wp == 13 || event.wp == 32)))
+    if invoked {
+        handled = true
+        let _ = Win.hot(edit)
+        if q.icons.selection {
+            let style: Mark = match icon {
+                0 => .Bold
+                1 => .Italic
+                2 => .Code
+                3 => .Heading
+                4 => .Task
+                5 => .List
+                6 => .Quote
+                _ => .Strike
+            }
+            rich_mark(edit,style)
+        } else if !q.offer.is_empty() {
+            let message = "Скрыто"
+            if icon == 27 {
+                q.offer = rotate_offer(mut q.pending,q.offer,q.draft)
+                q.offer_id = saved_id(q.offer)
+                toolbar(bar,q.tone,offer_caption(q.offer,q.pending.len()),true)
+            } else if icon == 23 && q.offer_id != 0 {
+                let key = q.offer_id
+                destination = "--bookmark=$key"
+            } else {
+                if icon == 16 {
+                    let change = DayEdit { date: q.date.clone(),original: q.original.clone(),body: q.draft.clone() }
+                    let saved = write_from_note(q.offer,q.offer_id,change)
+                    if saved.revision == 0 { toolbar(bar,q.tone,"Не удалось записать",true); return true }
+                    q.original = q.draft.clone()
+                    q.failed = false
+                    q.markdown_ok = saved.markdown
+                    if q.backed_up { q.recovery = std.perf.now_ns(); q.backed_up = false }
+                    message = if !saved.markdown { "Ошибка копии .md" } else { "Сохранено в Закладках" }
+                }
+                q.offer = next_offer(mut q.pending,q.draft)
+                q.offer_id = saved_id(q.offer)
+                if q.offer.is_empty() { toolbar(bar,q.tone,message,false) }
+                else { toolbar(bar,q.tone,offer_caption(q.offer,q.pending.len()),true) }
+            }
+        }
+    }
+    let manual = command == 8 || (event.message == 0x100 && event.wp == 83 && ctrl)
+    let tick = event.message == 0x113 && event.hwnd == shell && event.wp == 1
+    let save = tick || manual || keep_open || !destination.is_empty()
+    if save {
+        // Wait for confirmation, blur or close. A pasted URL may still
+        // become part of a longer note before the user finishes typing.
+        if !q.link.is_empty() {
+            if tick { return true }
+            if !save_quick_url(q.link) || !load_leaflet(q,q.original) {
+                toolbar(bar,q.tone,"Ошибка записи · Повторить Ctrl+S",false)
+                return true
+            }
+            let _checking = inspect_saved(q.link,false)
+            q.draft = q.original.clone()
+            q.opening = q.original.clone()
+            q.link = ""
+            let _ = Win.signal(edit,0xb1,std.u64.MAX,std.u64.MAX)
+            let _ = Win.signal(edit,0xb7,0,0)
+            let _ = Win.signal(edit,0xb9,0,0)
+            toolbar(bar,q.tone,"Сохранено в Закладках",false)
+            if !destination.is_empty() && !show_page(destination) { toolbar(bar,q.tone,"Не удалось открыть окно",false) }
+            return true
+        }
+        if tick && q.draft != q.original {
+            let entry = quick_input(q.opening,q.original,q.draft)
+            if url_prefix(entry) || (entry.is_empty() && q.draft.starts_with(q.original)) { return true }
+        }
+        if q.draft != q.original && (!q.failed || manual) {
+            let edit_day = DayEdit { date: q.date.clone(),original: q.original.clone(),body: q.draft.clone() }
+            let saved = save_one(edit_day)
+            if saved.revision != 0 {
+                q.original = q.draft.clone()
+                q.failed = false
+                q.markdown_ok = saved.markdown
+                if q.backed_up { q.recovery = std.perf.now_ns(); q.backed_up = false }
+                if q.offer.is_empty() { toolbar(bar,q.tone,if q.markdown_ok { "Сохранено" } else { "Ошибка копии .md" },false) }
+            } else {
+                q.failed = true
+                q.backed_up = write_recovery(q.date,q.recovery,q.draft)
+                toolbar(bar,q.tone,if q.backed_up { "Черновик  ·  Повторить Ctrl+S" } else { "Ошибка записи · Повторить Ctrl+S" },false)
+            }
+        }
+        if manual && !q.failed && q.offer.is_empty() { toolbar(bar,q.tone,if q.markdown_ok { "Сохранено" } else { "Ошибка копии .md" },false) }
+        if !destination.is_empty() && (!q.failed || q.backed_up) {
+            if !show_page(destination) { toolbar(bar,q.tone,"Не удалось открыть окно",false) }
+        }
+        let next_day = today()
+        // Never replace a draft in progress. When the diary saves elsewhere,
+        // refresh just the active day and leave unrelated edits and undo intact.
+        let rollover = next_day != q.date
+        let stamp = version_stamp()
+        let refresh = stamp != 0 && stamp != q.observed && Desk.front() != shell
+        if !q.failed && (rollover || refresh) && q.draft == q.original && Win.signal(edit,0xb8,0,0) == 0 && Win.signal(q.heading,0xb8,0,0) == 0 {
+            if open_note(next_day) is .Some(fresh) {
+                q.observed = stamp
+                if !rollover && fresh == q.original { return true }
+                if !load_leaflet(q,fresh) { q.observed = 0; return true }
+                q.date = next_day.clone()
+                q.opening = fresh.clone()
+                q.original = fresh.clone()
+                q.draft = q.original.clone()
+                q.offer = ""
+                q.offer_id = 0
+                q.pending = []
+                let _ = Win.set_title(shell,wide("$next_day"))
+                let _refreshed = quick_surface(shell,q.tone,q.at,next_day,q.day_icon)
+                let _ = Win.signal(edit,0xb1,std.u64.MAX,std.u64.MAX)
+                let _ = Win.signal(edit,0xb7,0,0)
+                let _ = Win.signal(edit,0xb9,0,0)
+                toolbar(bar,q.tone,"",false)
+            }
+        }
+        return true
+    }
+    if !handled { let _ = Win.translate(event); let _ = Win.dispatch(event) }
+    if Win.exists(edit) != 0 && (Win.signal(edit,0xb8,0,0) != 0 || Win.signal(q.heading,0xb8,0,0) != 0) {
+        let value = leaflet_text(q)
+        let _ = Win.signal(q.heading,0xb9,0,0)
+        let _ = Win.signal(edit,0xb9,0,0)
+        let was_link = !q.link.is_empty()
+        q.link = quick_url(q.opening,q.original,value)
+        if !q.link.is_empty() {
+            q.offer = ""
+            q.offer_id = 0
+            q.pending = []
+            q.draft = move value
+            q.failed = false
+            q.backed_up = false
+            if !was_link {
+                let site = q.link.split("/")[2].clone()
+                let label = if !repo(q.link).is_empty() { tx(q.tone.english,"Репозиторий GitHub","GitHub repository") } else { tx(q.tone.english,"Закладка   ·   $site","Bookmark   ·   $site") }
+                toolbar(bar,q.tone,label,false)
+            }
+            return true
+        }
+        let old_count = q.pending.len()
+        if was_link {
+            toolbar(bar,q.tone,"",false)
+            for u in pasted(q.opening,value) { if q.pending.len() < 100 { q.pending.push(u.clone()) } }
+        }
+        if !was_link && (command == 5 || (!handled && (value.len() > q.draft.len()+6 || (ctrl && event.wp == 86) || event.message == 0x302))) {
+            for u in pasted(q.draft,value) { if q.pending.len() < 100 { q.pending.push(u.clone()) } }
+        }
+        let offer = prune_offers(mut q.pending,q.offer,value)
+        if q.offer != offer || old_count != q.pending.len() {
+            let had = !q.offer.is_empty()
+            q.offer = move offer
+            q.offer_id = saved_id(q.offer)
+            if !q.offer.is_empty() { toolbar(bar,q.tone,offer_caption(q.offer,q.pending.len()),true) }
+            else if had { toolbar(bar,q.tone,"Сохранение…",false) }
+        }
+        q.draft = move value
+        q.failed = false
+        q.backed_up = false
+    }
+    true
+}
+
+priv fn close_note(mut q: FastNote) -> bool needs { Win, Desk, Ole, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if q.shell != 0 && Win.exists(q.edit) != 0 {
+        let close = Event { hwnd: q.shell,message: 16 }
+        if note_message(mut q,close) { return false }
+    } else if q.draft != q.original && !q.backed_up && !write_recovery(q.date,q.recovery,q.draft) {
+        return false
+    }
+    dispose_quick(mut q)
+    true
+}
+
+priv fn quick() -> u8 needs { Win, Desk, Ole, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if Desk.dpi_mode(std.u64.MAX-3) == 0 { let _ = Win.dpi() }
+    let q = FastNote {}
+    let code = begin_note(mut q,false)
+    if code != 0 || q.shell == 0 { dispose_quick(mut q); return code }
+    let event = Event {}
+    while Win.exists(q.shell) != 0 && Win.get(mut event,0,0,0) > 0 {
+        if !note_message(mut q,event) { dispose_quick(mut q); return 0 }
+    }
+    if close_note(mut q) { 0 } else { 25 }
+}
+
+priv fn bench_note() -> u8 needs { Win, Desk, Ole, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if Desk.dpi_mode(std.u64.MAX-3) == 0 { let _ = Win.dpi() }
+    let q = FastNote {}
+    defer dispose_quick(mut q)
+    let times: Vec<u64> = []
+    for i in 0..101 {
+        let t = std.perf.now_ns()
+        let code = begin_note(mut q,true)
+        if code != 0 { return code }
+        if q.shell == 0 || q.icons.keys.len() != 12 || Win.exists(q.edit) == 0 || leaflet_text(q) != q.original { return 26 }
+        let elapsed = (std.perf.now_ns()-t)/1000
+        if i > 0 { times.push(elapsed) }
+        dispose_quick(mut q)
+        if i%20 == 0 {
+            let gdi = Desk.gui_objects(std.u64.MAX,0)
+            let user = Desk.gui_objects(std.u64.MAX,1)
+            let handles = Tick {}
+            if Desk.handle_count(std.u64.MAX,mut handles) == 0 { return 27 }
+            let total = handles.value
+            if (try std.sys.Stdio.write_out("round=$i ready_us=$elapsed gdi=$gdi user=$user handles=$total\n")).is_err() { return 28 }
+        }
+    }
+    times.sort()
+    let p95 = times[94]
+    if (try std.sys.Stdio.write_out("ready_p95_us=$p95\n")).is_err() { return 28 }
+    0
+}

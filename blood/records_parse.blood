@@ -1,0 +1,180 @@
+namespace leaf
+
+@derive(std.Json)
+priv struct RecordUrl {
+    url: str
+    caption: str
+    line: u64 = 0
+}
+
+@derive(std.Json)
+priv struct RecordCard {
+    title: str = ""
+    summary: str = ""
+    tags: Vec<str> = []
+    wiki: Vec<str> = []
+    urls: Vec<RecordUrl> = []
+}
+
+priv fn record_decode(bytes: [u8]) -> str {
+    let len = bytes.len()
+    if len >= 2 && ((bytes[0] == 255 && bytes[1] == 254) || (bytes[0] == 254 && bytes[1] == 255)) {
+        let words: Vec<u16> = []
+        let big = bytes[0] == 254
+        let i: u64 = 2
+        while i+1 < len {
+            let a = bytes[i].to_u16()
+            let b = bytes[i+1].to_u16()
+            words.push(if big { (a<<8)|b } else { (b<<8)|a })
+            i += 2
+        }
+        return std.sys.utf16_slice_to_utf8(words) ?? ""
+    }
+    for i in 0..std.num.min(len,4096) { if bytes[i] == 0 { return "" } }
+    let raw = std.text.from_utf8_lossy(bytes)
+    if raw.contains("�") {
+        let cp: Vec<u16> = []
+        for b in bytes {
+            let c = b.to_u16()
+            cp.push(if c >= 192 { c+848 } else if c == 168 { 1025 } else if c == 184 { 1105 } else if c < 128 { c } else { 32 })
+        }
+        return std.sys.utf16_slice_to_utf8(cp) ?? ""
+    }
+    if raw.starts_with("﻿") { return raw[3..raw.len()].clone() }
+    raw
+}
+
+priv fn record_excluded(name: str) -> bool {
+    let n = std.text.lower(name)
+    for skip in ["токены","ключи","пароль","приватн","конфиденциал","api_key","api-key","access_token","auth.json","credential","cookies","secrets","recycle.bin","__macosx","vendor"] {
+        if n.contains(skip) { return true }
+    }
+    false
+}
+
+priv fn record_private(body: str) -> bool {
+    for skip in ["-----BEGIN PRIVATE","-----BEGIN RSA PRIVATE","-----BEGIN OPENSSH","Authorization: Bearer ","github_pat_","ghp_","sk-proj-","\"access_token\":","\"refresh_token\":","xoxb-"] {
+        if body.contains(skip) { return true }
+    }
+    false
+}
+
+priv fn record_name(path: str) -> str {
+    let parts = path.split("/")
+    let last = parts[parts.len()-1].clone()
+    let end = last.len()
+    while end > 0 {
+        end -= 1
+        if last.byte(end) == 46 && end > 0 { return last[0..end].clone() }
+    }
+    last
+}
+
+priv fn record_token(mut values: Vec<str>,token: str,limit: u64) {
+    if values.len() >= limit { return }
+    let name = token.trim()
+    if name.is_empty() || name.len() > 200 || !clean(name) || name.contains("://") { return }
+    for old in values { if old == name { return } }
+    values.push(move name)
+}
+
+priv fn record_keywords(mut card: RecordCard,text: str) {
+    if text.starts_with("tags:") || text.starts_with("теги:") {
+        let begin = text.find(":") ?? text.len()
+        if begin < text.len() {
+            let names = text[begin+1..text.len()].clone().replace("[","").replace("]","").replace("\"","").replace("'","")
+            for tag in names.split(",") { record_token(mut card.tags,tag.replace("#",""),16) }
+        }
+    }
+    if text.contains("#") && card.tags.len() < 16 {
+        for part in text.replace("\t"," ").split(" ") {
+            if !part.starts_with("#") || part.len() < 2 || part.starts_with("##") { continue }
+            let end = part.len()
+            for (i,c) in part.char_indices() {
+                if i > 0 && !std.text.is_alphanumeric(c) && c != 45 && c != 95 && c != 47 { end = i; break }
+            }
+            if end > 1 { record_token(mut card.tags,part[1..end],16) }
+        }
+    }
+    let pos: u64 = 0
+    while pos < text.len() && card.wiki.len() < 1000 {
+        let begin = text.find_from("[[",pos) ?? text.len()
+        if begin+2 >= text.len() { break }
+        let end = text.find_from("]]",begin+2) ?? text.len()
+        if end >= text.len() { break }
+        let raw = text[begin+2..end].clone().split("|")[0].split("#")[0].trim()
+        if !raw.starts_with("^") && !raw.starts_with("/") && !raw.contains("..") { record_token(mut card.wiki,raw,1000) }
+        pos = end+2
+    }
+}
+
+priv fn record_caption(line: str,raw: str,url: str) -> str {
+    let i = line.find(raw) ?? line.len()
+    if i > 2 && line.byte(i-1) == 40 && line.byte(i-2) == 93 {
+        let start = i-2
+        while start > 0 && i-start < 512 {
+            start -= 1
+            if line.byte(start) == 91 {
+                let name = line[start+1..i-2].trim()
+                if !name.is_empty() && clean(name) && !name.contains("://") { return name }
+                break
+            }
+        }
+    }
+    let project = repo(url)
+    if !project.is_empty() && url.split("/").len() == 5 { return project }
+    url_title(url)
+}
+
+priv fn record_card(label: str,body: str) -> RecordCard {
+    let card = RecordCard {}
+    let seen = Set.new<str>()
+    let n = lower(label)
+    let html = n.ends_with(".html") || n.ends_with(".htm")
+    let md = n.ends_with(".md") || n.ends_with(".markdown")
+    if html {
+        let plan = Plan {}
+        parse_bookmarks_html(mut plan,body,label,true)
+        for link in plan.rows {
+            if card.urls.len() >= 20000 { break }
+            if seen.insert(link.url.clone()) { card.urls.push(RecordUrl { url: link.url.clone(),caption: link.title.clone() }) }
+        }
+    }
+    let pos: u64 = 0
+    let number: u64 = 0
+    while pos < body.len() {
+        let end = body.find_from("\n",pos) ?? body.len()
+        let text = body[pos..end].trim()
+        pos = end+1
+        number += 1
+        if text.is_empty() { continue }
+        if text.len() <= 8192 {
+            if md { record_keywords(mut card,text) }
+            if text.starts_with("# ") && card.title.is_empty() && clean(text) { card.title = short_label(text[2..text.len()].trim(),120) }
+            else if card.summary.is_empty() && !html && !text.starts_with("#") && !text.starts_with("---") && !text.starts_with("tags:") {
+                card.summary = safe_context(text)
+            }
+        }
+        if card.urls.len() >= 20000 { break }
+        let parsed = if n.ends_with(".json") || n.ends_with(".canvas") { text.replace("\\/","/") } else { text.clone() }
+        for raw in extract(parsed) {
+            let url = address(raw.replace("&amp;","&"))
+            if url.is_empty() || sensitive(url) || !seen.insert(url.clone()) { continue }
+            let caption = record_caption(parsed,raw,url)
+            card.urls.push(RecordUrl { url: move url,caption: move caption,line: number })
+            if card.urls.len() >= 20000 { break }
+        }
+    }
+    if card.title.is_empty() { card.title = short_label(record_name(label),120) }
+    if card.tags.is_empty() {
+        let parts = label.split("/")
+        record_token(mut card.tags,if parts.len() >= 3 { parts[1] } else { "Без темы" },16)
+    }
+    move card
+}
+
+test "Obsidian references keep source names and do not become daily entries" {
+    let card = record_card("Vault/2026-03-01.md","# Глава\n#дизайн [[Шрифт|дальше]]\n[Документ](https://Docs.Example/path) https://docs.example/path https://example.net/?token=hidden")
+    assert card.title == "Глава" && card.wiki == ["Шрифт"] && card.tags == ["дизайн"]
+    assert card.urls.len() == 1 && card.urls[0].caption == "Документ" && card.urls[0].line == 3
+}

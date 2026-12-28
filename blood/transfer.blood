@@ -1,0 +1,117 @@
+namespace leaf
+
+priv fn drag_target(mut hover: Hover,px: u64,pins: Vec<Link>) {
+    hover.outside = true
+    hover.ink.x = px.to_i32()
+    let pos = if px < 115 { 0u64 } else { px-115 }
+    let slot = pos/46
+    hover.into = px >= 115 && slot < pins.len() && pins[slot].url.is_empty() && pos%46 >= 6 && pos%46 <= 40
+    hover.slot = if hover.into { slot } else { std.u64.MAX }
+    hover.gap = if hover.into { std.u64.MAX } else { std.num.min(pins.len(),(pos+23)/46) }
+}
+
+priv fn clear_target(mut hover: Hover) {
+    hover.outside = false
+    hover.into = false
+    hover.gap = std.u64.MAX
+    hover.slot = std.u64.MAX
+}
+
+priv fn drop_label(raw: str,named: bool) -> str {
+    if !named { return "" }
+    let parts = raw.split("\n")
+    if parts.len() != 2 || address(parts[0]).is_empty() { return "" }
+    let title = parts[1].trim()
+    if !clean(title) || title.len() > 512 { return "" }
+    title
+}
+
+priv fn drop_urls(raw: str,named: bool) -> Vec<str> {
+    let candidate = if named { raw.split("\n")[0].trim() } else { raw.trim() }
+    let site = capture_site(candidate)
+    if !site.is_empty() { return [site] }
+    if named { return [] }
+    pasted("",raw)
+}
+
+priv fn approve_drop(hwnd: u64,x: i32,y: i32,mut urls: Vec<str>,folder: str) -> u32 needs { Win } {
+    let count = urls.len()
+    let keep = Vec.filled<bool>(count,true)
+    let offset: u64 = 0
+    loop {
+        let act = {
+            let m = Win.menu()
+            if m == 0 { return 0 }
+            defer { let _ = Win.free_menu(m) }
+            let accepted: u64 = 0
+            for value in keep { if value { accepted += 1 } }
+            let end = std.num.min(offset+8,count)
+            let first = offset+1
+            let _ = Win.append(m,1,0,wide("Выбрано $accepted из $count    ·    $first–$end"))
+            for i in offset..end {
+                let text = short_label(address(urls[i]),82).replace("&","&&")
+                let _ = Win.append(m,if keep[i] { 8 } else { 0 },100+i,wide(text))
+            }
+            if offset > 0 { let _ = Win.append(m,0,10,wide("Назад")) }
+            if end < count { let _ = Win.append(m,0,11,wide("Далее")) }
+            let _ = Win.append(m,0x800,0,wide(""))
+            let name = short_label(folder,46).replace("&","&&")
+            let _ = Win.append(m,if accepted == 0 { 1 } else { 0 },1,wide(if name.is_empty() { "Сохранить в Закладки" } else { "Добавить в «$name»" }))
+            let _ = Win.append(m,0,3,wide("Отмена"))
+            let _ = Win.focus(hwnd)
+            Win.track(m,0x102,x,y,0,hwnd,0)
+        }
+        if act >= 100 && act.to_u64()-100 < count {
+            let i = act.to_u64()-100
+            keep[i] = !keep[i]
+            continue
+        }
+        if act == 10 && offset >= 8 { offset -= 8; continue }
+        if act == 11 && offset+8 < count { offset += 8; continue }
+        if act != 1 { return 0 }
+        let selected: Vec<str> = []
+        for i in 0..count { if keep[i] { selected.push(urls[i].clone()) } }
+        urls = move selected
+        return act
+    }
+}
+
+priv fn position_from(hwnd: u64,screen: u64,scale: u32) -> u64 needs { Desk } {
+    let pt = Tick { value: screen }
+    if Desk.to_client(hwnd,mut pt) == 0 { return 0 }
+    let x = pt.value.to_u32().to_i32()
+    if x < 0 { return 0 }
+    x.to_u64()*100/scale.to_u64()
+}
+
+priv fn show_pin(item: Link,_slot: u64,_scale: u32) -> bool needs { Win,Desk,Ole,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    if launch(item.url) { return true }
+    let owner = Win.find(0,wide("Leaf Blood Bar"))
+    if !valid_external(item.url) { return false }
+    let response = Desk.confirm(owner,wide("Не удалось открыть Brave. Открыть адрес в браузере по умолчанию?\n\nНажмите «Нет», чтобы скопировать ссылку."),wide("Leaf"),0x123)
+    if response == 6 { return Win.shell(owner,0,wide(item.url),0,0,1) > 32 }
+    if response == 7 { return copy_url(owner,item.url) }
+    true
+}
+
+test "external drops separate insertion boundaries from folder centres" {
+    let slots: Vec<Link> = [Link { id: 1,url: "https://example.net/",title: "Link",pinned: true },folder_pin(Collection { id: 2,name: "Работа",pinned: true })]
+    let hover = Hover {}
+    drag_target(mut hover,114,slots)
+    assert hover.gap == 0 && !hover.into
+    drag_target(mut hover,161,slots)
+    assert hover.gap == 1 && !hover.into
+    drag_target(mut hover,184,slots)
+    assert hover.slot == 1 && hover.into
+    drag_target(mut hover,300,slots)
+    assert hover.gap == 2 && !hover.into
+    clear_target(mut hover)
+    assert !hover.outside && hover.slot == std.u64.MAX
+}
+
+test "a structured drop never treats the title as a second address" {
+    let raw = "https://example.net/?a=1&b=2\nСм. https://title.example.org/"
+    assert drop_urls(raw,true).len() == 1 && drop_label(raw,true) == "См. https://title.example.org/"
+    assert drop_urls(raw,false).len() == 2
+    assert drop_urls("просто текст",false).is_empty()
+}

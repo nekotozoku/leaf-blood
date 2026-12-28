@@ -1,0 +1,618 @@
+namespace leaf
+
+@derive(std.Json,Copy,Eq)
+pub struct ImportedPin { folder: bool,index: u64 }
+
+@derive(std.Json,Eq)
+pub struct ScanIssue { file: str,line: u64 = 0,reason: str,count: u64 = 1 }
+
+@derive(std.Json)
+pub struct ThinRow {
+    folders: Vec<Member> = []
+    flags: u8 = 0
+}
+
+pub struct Plan {
+    thin: Vec<ThinRow> = []
+    slice_start: u64 = 0
+    worker: str = ""
+    halted: bool = false
+    step: u64 = 0
+    last_tick: u64 = 0
+    groups: Vec<Collection> = []
+    named: Map<str,u64> = Map.new<str,u64>()
+    off: Map<u64,bool> = Map.new<u64,bool>()
+    ordered: Vec<ImportedPin> = []
+    issues: Vec<ScanIssue> = []
+    read: Vec<ReadSummary> = []
+    related: Vec<Related> = []
+    archive_next: u64 = 0
+    reused: u64 = 0
+    muted: Vec<u64> = []
+    index: Map<str,u64> = Map.new<str,u64>()
+    picks: Map<u64,bool> = Map.new<u64,bool>()
+    all: bool = true
+    chosen: u64 = 0
+    days: Vec<Entry> = []
+    omit_days: Vec<bool> = []
+    dates: Set<str> = Set.new<str>()
+    rows: Vec<Link> = []
+    seen: Set<str> = Set.new<str>()
+    duplicates: u64 = 0
+    skipped: u64 = 0
+    files: u64 = 0
+    unreadable: u64 = 0
+}
+
+pub fn begin_plan(lib: Library) -> Plan {
+    let p = Plan {}
+    for day in lib.notes { let _ = p.dates.insert(day.date.clone()) }
+    for link in lib.links { let _ = p.seen.insert(link.url.clone()) }
+    p
+}
+
+priv fn local_destination(host: str) -> bool {
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".ts.net") || host.ends_with(".local") { return true }
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    let numbers = [0u64,0,0,0]
+    for i in 0..4 {
+        numbers[i] = std.num.parse_u64(parts[i]) ?? 256
+        if numbers[i] > 255 { return false }
+    }
+    let a = numbers[0]
+    let b = numbers[1]
+    a == 0 || a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) ||
+        (a == 169 && b == 254) || (a == 100 && b >= 64 && b < 128)
+}
+
+priv fn sensitive(url: str) -> bool {
+    let parts = url.split("/")
+    if parts.len() >= 3 && local_destination(parts[2].split(":")[0]) { return true }
+    let value = lower(url)
+    // Decode for the privacy check only. Preserve the URL and the exact
+    // spelling of query and fragment in the import model.
+    for _i in 0..2 {
+        if !value.contains("%") { break }
+        let decoded = ""
+        if (try std.enc.push_percent_decode_form(mut decoded,value)).is_err() { break }
+        value = lower(decoded)
+    }
+    for part in ["token=", "token%3d", "secret=", "password=", "passwd=", "signature=", "key=", "auth=", "code=", "session=", "access_token", "bearer%", "bearer ", "sessionid=", "sid=", "x-amz-credential=", "x-goog-credential=", "sig=", "apikey=", "passcode=", "ticket=", "github_pat_", "ghp_", "/reset-password/", "/invite/", "oauth/","://localhost","://127.","://192.168.","://10.",".ts.net/"] {
+        if value.contains(part) { return true }
+    }
+    false
+}
+
+test "archive checks numbered collections without publishing private query arguments" {
+    for s in ["https://example.net/?t%6fken=x","https://example.net/?%2573ignature%253Dy","https://172.22.1.3/a","https://100.85.0.2/a","https://example.ts.net:8443/path","https://machine.local/a"] { assert sensitive(s) }
+    assert !sensitive("https://172.32.0.3/day") && !sensitive("https://example.org/plan?q=%D0%93")
+}
+
+priv struct Origin {
+    group: str
+    source: str
+    review: bool = false
+    line: u64 = 0
+    context: str = ""
+    kind: str = ""
+}
+
+priv fn scan_issue(mut p: Plan,file: str,line: u64,reason: str) {
+    let n = p.issues.len()
+    if n > 0 && p.issues[n-1].file == file && p.issues[n-1].line == line && p.issues[n-1].reason == reason {
+        p.issues[n-1].count += 1
+        return
+    }
+    if n < 100000 {
+        let safe = if clean(file) && !file.contains("://") { short_label(file,512) } else { "Файл" }
+        p.issues.push(ScanIssue { file: move safe,line,reason: reason.clone() })
+    }
+}
+
+priv fn skipped(mut p: Plan,file: str,line: u64,reason: str) {
+    p.skipped += 1
+    scan_issue(mut p,file,line,reason)
+}
+
+priv fn unreadable(mut p: Plan,file: str,reason: str) {
+    p.unreadable += 1
+    scan_issue(mut p,file,0,reason)
+}
+
+// Staged membership points into groups by index + 1. This namespace
+// never reaches storage, and a backup may have entirely different IDs.
+priv fn stage_group(mut p: Plan,group: str) -> u64 {
+    let title = group.trim()
+    if title.is_empty() || title.len() > 4096 || !clean(title) { return 0 }
+    let id = p.named.get(title) ?? 0
+    if id != 0 { return id }
+    if p.groups.len() >= 50000 { return 0 }
+    let n = p.groups.len()+1
+    let _ = p.named.insert(title.clone(),n)
+    p.groups.push(Collection { id: 0,name: move title })
+    n
+}
+
+priv fn stage_origin(mut p: Plan,i: u64,origin: Origin) {
+    let id = stage_group(mut p,origin.group)
+    if id > 0 {
+        let name = p.groups[id-1].name.clone()
+        let _joined = join_folder(mut p.rows[i],id,name,0)
+    }
+    let entry = SourceRef { path: origin.source.clone(),line: origin.line,kind: origin.kind.clone(),context: origin.context.clone() }
+    let _added = record_origin(mut p.rows[i],entry)
+}
+
+priv fn candidate(mut p: Plan, raw: str, label: str, origin: Origin) {
+    let original = raw.trim().replace("&amp;","&")
+    let url = bookmark_address(original)
+    if url.is_empty() || url.contains("�") { skipped(mut p,origin.source,origin.line,"Некорректный адрес"); return }
+    if sensitive(url) { skipped(mut p,origin.source,origin.line,"Закрытая или временная ссылка"); return }
+    let i = p.index.get(url) ?? std.u64.MAX
+    if i < p.rows.len() {
+        p.duplicates += 1
+        stage_origin(mut p,i,origin)
+        if p.rows[i].candidate && !origin.review {
+            p.rows[i].candidate = false
+            if !origin.group.is_empty() { p.rows[i].group = origin.group.trim() }
+            if !label.is_empty() && clean(label) && label.len() <= 512 { p.rows[i].title = label.clone() }
+        }
+        return
+    }
+    if p.rows.len() >= 100000 { skipped(mut p,origin.source,origin.line,"Лимит адресов"); return }
+    if p.seen.contains(url) { p.duplicates += 1; p.reused += 1 }
+    let at = p.rows.len()
+    let _ = p.index.insert(url.clone(),at)
+    p.chosen += 1
+    let title = label.trim()
+    if title.is_empty() || !clean(title) || title.len() > 512 {
+        title = repo(url)
+        if title.is_empty() { title = url_title(url) }
+    }
+    p.rows.push(Link { url: move url,original: move original,title: move title,pinned: false,candidate: origin.review })
+    stage_origin(mut p,at,origin)
+}
+
+priv fn bookmark_node(mut p: Plan,node: std.json.Cursor,path: str,depth: u64,review: bool) fails { std.json.Bad } {
+    if depth > 32 { skipped(mut p,"Brave",0,"Глубина папок"); return }
+    let name = node.field("name")?.as_str()?
+    if node.opt_field("url")? is .Some(item) {
+        let raw = item.as_str()?
+        candidate(mut p,raw,name,Origin { group: path.clone(),source: "Brave",kind: "brave",review })
+    } else if node.opt_field("children")? is .Some(items) {
+        let folded = std.text.lower(name)
+        let trash = folded.contains("корзин") || folded.contains("trash")
+        if excluded(name) && !trash { skipped(mut p,"Brave",0,"Исключённая папка"); return }
+        let group = if path.is_empty() { name.clone() } else { "$path / $name" }
+        let ref = stage_group(mut p,group)
+        if (review || trash) && ref != 0 {
+            p.muted.push(ref-1)
+            if !review { scan_issue(mut p,"Brave",0,"Корзина выключена. Включите её вручную в разделе папок.") }
+        }
+        let list = items
+        loop {
+            let .Some(child) = list.next_elem()? else { break }
+            bookmark_node(mut p,child,group,depth+1,review || trash)?
+        }
+    }
+}
+
+pub fn parse_brave(mut p: Plan, text: str) fails { std.json.Bad } {
+    let roots = std.json.Cursor.new(text).field("roots")?
+    loop {
+        let .Some(root) = roots.next_field()? else { break }
+        bookmark_node(mut p,root.value,"",0,false)?
+    }
+    apply_exclusions(mut p)
+}
+
+priv fn html_escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+priv fn html_label(s: str) -> str {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+}
+
+pub fn export_html(lib: Library) -> str {
+    let html = "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n<TITLE>Leaf</TITLE>\n<H1>Leaf</H1>\n<DL><p>\n"
+    let groups: Vec<str> = []
+    let index = Map.new<u64,u64>()
+    for f in lib.folders {
+        let _ = index.insert(f.id,groups.len())
+        groups.push("")
+    }
+    for row in lib.links {
+        if row.trashed || row.candidate { continue }
+        let line = netscape_link(row)
+        let taken = false
+        for ref in row.members {
+            let at = index.get(ref.folder) ?? std.u64.MAX
+            if at < groups.len() { groups[at].push(line); taken = true }
+        }
+        if !taken { html.push(line) }
+    }
+    for i in 0..groups.len() {
+        let title = html_escape(lib.folders[i].name)
+        html.push("<DT><H3>$title</H3>\n<DL><p>\n")
+        html.push(groups[i])
+        html.push("</DL><p>\n")
+    }
+    html.push("</DL><p>\n")
+    html
+}
+
+priv struct HtmlLevel { path: str = "",blocked: bool = false }
+
+priv fn href(tag: str) -> str {
+    let folded = lower(tag)
+    let i = folded.find("href") ?? tag.len()
+    if i+4 >= tag.len() { return "" }
+    if i > 0 && tag.byte(i-1) > 32 { return "" }
+    let rest = tag[i+4..tag.len()].trim()
+    if !rest.starts_with("=") { return "" }
+    let attr = rest[1..rest.len()].trim()
+    if !attr.starts_with("\"") && !attr.starts_with("'") { return "" }
+    let quote = attr[0..1]
+    let end = attr.find_from(quote,1) ?? attr.len()
+    if end >= attr.len() { return "" }
+    attr[1..end].clone()
+}
+
+priv fn parse_bookmarks_html(mut p: Plan,html: str,src: str,review: bool) {
+    let stack: Vec<HtmlLevel> = []
+    let group = HtmlLevel {}
+    let pending = ""
+    let order: u64 = 0
+    for frag in html.split("<") {
+        let place = frag.find(">") ?? frag.len()
+        if place >= frag.len() { continue }
+        let tag = lower(frag[0..place])
+        if tag == "h3" || tag.starts_with("h3 ") {
+            pending = html_label(frag[place+1..frag.len()].clone()).trim()
+            continue
+        }
+        if tag == "dl" || tag.starts_with("dl ") {
+            if stack.len() >= 64 { skipped(mut p,src,0,"Глубина папок HTML"); return }
+            stack.push(group.clone())
+            if !pending.is_empty() && !group.blocked {
+                if excluded(pending) {
+                    group.blocked = true
+                    skipped(mut p,src,0,"Исключённая папка HTML")
+                } else {
+                    let before = group.path.clone()
+                    group.path = if before.is_empty() { pending.clone() } else { "$before / $pending" }
+                    let _folder = stage_group(mut p,group.path)
+                }
+            }
+            pending = ""
+            continue
+        }
+        if tag.starts_with("/dl") { group = stack.pop() ?? HtmlLevel {}; pending = ""; continue }
+        if group.blocked || tag.len() < 3 || tag.byte(0) != 97 || tag.byte(1) > 32 { continue }
+        order += 1
+        let target = href(frag[0..place])
+        if target.is_empty() { skipped(mut p,src,0,"Отсутствует href"); continue }
+        let title = html_label(frag[place+1..frag.len()].clone()).trim()
+        candidate(mut p,target,title,Origin { group: group.path.clone(), source: src.clone(),kind: "html",line: order,review })
+    }
+}
+
+pub fn parse_html(mut p: Plan,html: str,src: str) {
+    parse_bookmarks_html(mut p,html,src,false)
+}
+
+pub fn extract(text: str) -> Vec<str> {
+    let hits: Vec<str> = []
+    let i: u64 = 0
+    let folded = lower(text)
+    while i < text.len() {
+        let http = folded.find_from("http", i) ?? text.len()
+        let www = folded.find_from("www.", i) ?? text.len()
+        let git = folded.find_from("github.com/", i) ?? text.len()
+        let pos = std.num.min(http,std.num.min(www,git))
+        if pos >= text.len() { break }
+        i = pos+4
+        let bare = pos != http
+        if bare && pos > 0 && (std.text.is_ascii_alnum(text.byte(pos-1)) || text.byte(pos-1) == 64 || text.byte(pos-1) == 46 || text.byte(pos-1) == 47) { continue }
+        if !bare && !folded[pos..text.len()].starts_with("https://") && !folded[pos..text.len()].starts_with("http://") { continue }
+        let depth: u64 = 0
+        while i < text.len() {
+            let ch = text.byte(i)
+            if ch <= 32 || ch == 60 || ch == 62 || ch == 34 || ch == 39 || ch == 96 || ch == 93 || ch == 124 || ch == 92 { break }
+            if ch == 40 { depth += 1 }
+            if ch == 41 { if depth == 0 { break }; depth -= 1 }
+            i += 1
+        }
+        let end = i
+        while end > pos {
+            let ch = text.byte(end-1)
+            if ch != 46 && ch != 44 && ch != 59 && ch != 33 && ch != 125 { break }
+            end -= 1
+        }
+        if end-pos <= 8192 {
+            let item = text[pos..end].clone()
+            if bare { hits.push("https://$item") } else { hits.push(item.clone()) }
+        }
+    }
+    hits
+}
+
+priv fn excluded(name: str) -> bool {
+    let n = std.text.lower(name)
+    if n.starts_with(".") || n.starts_with("~") { return true }
+    for part in ["trash", "history", "node_modules", "корзина", "secret", "парол", "доступы", "секрет", "password", "private", "credential", "входы и аккаунты"] {
+        if n.contains(part) { return true }
+    }
+    false
+}
+
+priv fn scan_file(mut p: Plan,path: str,name: str,src: str,single: bool) needs { std.sys.Fs } {
+    let n = std.text.lower(name)
+    let before = before_file(p,src,name)
+    defer { after_file(mut p,move before) }
+    let office = office_file(n)
+    let zip = n.ends_with(".zip")
+    let pdf = n.ends_with(".pdf")
+    if !office && !zip && !pdf && !supported_text(n) { skipped(mut p,src,0,"Формат не поддерживается"); return }
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => { unreadable(mut p,src,"Нет доступа к файлу"); return } }
+    let max_bytes: u64 = if single && (zip || n.ends_with(".json")) { 268435456 } else if zip || pdf { 33554432 } else { 16777216 }
+    if !(st.kind is .File) || st.len > max_bytes { skipped(mut p,src,0,"Тип или размер файла"); return }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { unreadable(mut p,src,"Ошибка чтения"); return } }
+    if bytes.len() != st.len { unreadable(mut p,src,"Файл изменился во время чтения"); return }
+    p.files += 1
+    if zip || office {
+        let budget = InflateBudget {}
+        if !read_package(mut p,bytes.view_of(),src,office,single,mut budget) { skipped(mut p,src,0,"Повреждённый или неподдерживаемый архив") }
+    } else if pdf {
+        if (try scan_pdf(mut p,bytes.view_of(),src)).is_err() { skipped(mut p,src,0,"PDF защищён или не поддерживается") }
+    } else {
+        let text = std.text.from_utf8_lossy(bytes)
+        scan_text(mut p,text,name,src,single)
+    }
+}
+
+priv fn scan_tick(mut p: Plan) -> bool needs { std.sys.Fs } {
+    if p.halted { return false }
+    if p.worker.is_empty() { return true }
+    p.step += 1
+    let now = std.perf.now_ns()
+    if p.last_tick != 0 && now >= p.last_tick && now-p.last_tick < 160000000 { return true }
+    let worker = p.worker
+    if !(std.sys.Fs.exists(worker) ?? false) { p.halted = true; return false }
+    let progress = ScanProgress { files: p.files,links: p.rows.len(),days: p.days.len(),skipped: p.skipped }
+    if (try replace_text("$worker.progress",std.json.encode(progress))).is_err() { return true } // Optional progress counter.
+    p.last_tick = now
+    true
+}
+
+priv fn walk_archive(mut p: Plan,path: str,relative: str,depth: u64) needs { std.sys.Fs } {
+    if depth >= 24 { skipped(mut p,relative,0,"Слишком глубокая вложенность"); return }
+    let children = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => { unreadable(mut p,relative,"Нет доступа к папке"); return } }
+    for entry in children {
+        if !scan_tick(mut p) { return }
+        if p.files >= 25000 || p.rows.len() >= 100000 {
+            skipped(mut p,relative,0,"Достигнут лимит прохода")
+            return
+        }
+        let name = entry.name.clone()
+        if excluded(name) { skipped(mut p,relative,0,"Исключённая папка или файл"); continue }
+        let child = "$path/$name"
+        let src = if relative.is_empty() { name.clone() } else { "$relative/$name" }
+        if entry.kind is .Dir { walk_archive(mut p,child,src,depth+1) }
+        else if entry.kind is .File { scan_file(mut p,child,name,src,false) }
+        else { skipped(mut p,src,0,"Ссылка или специальный файл") }
+    }
+}
+
+priv fn inspect_source(mut plan: Plan,input: str) needs { std.sys.Fs } {
+    let path = input.trim().replace("\\","/")
+    if path.is_empty() || path.starts_with("//") { unreadable(mut plan,"Источник","Укажите локальный путь"); return }
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => { unreadable(mut plan,"Источник","Путь не найден или нет доступа"); return } }
+    let parts = path.split("/")
+    let name = parts[parts.len()-1].clone()
+    if excluded(name) { skipped(mut plan,"Источник",0,"Исключённый источник"); return }
+    if st.kind is .Dir { walk_archive(mut plan,path,"",0) }
+    else { scan_file(mut plan,path,name,name,true) }
+}
+
+pub fn scan(lib: Library,input: str) -> Plan needs { std.sys.Fs } {
+    let plan = begin_plan(lib)
+    inspect_source(mut plan,input)
+    related_links(mut plan)
+    move plan
+}
+
+test "Brave folders, untrusted links and rollback" {
+    let lib = Library {}
+    let p = begin_plan(lib)
+    parse_brave(mut p, r#"{"roots":{"bar":{"name":"Tools","children":[{"name":"A","url":"https://example.org"},{"name":"B","url":"https://example.org/"},{"name":"C","url":"https://example.org/?token=test"}]}}}"#)?
+    assert p.rows.len() == 1 && p.rows[0].group == "Tools"
+    assert p.duplicates == 1 && p.skipped == 1
+    apply_plan(mut lib, p)
+    apply_plan(mut lib, p)
+    assert lib.links.len() == 1
+    undo_import(mut lib)
+    assert lib.links.len() == 0
+}
+test "URLs in multilingual Markdown, no credential directories" {
+    let links = extract("См. [тест](https://example.org/wiki/Test(a)) и https://example.com/!")
+    assert links.len() == 2 && links[0] == "https://example.org/wiki/Test(a)"
+    assert excluded("04 Доступы и секреты") && excluded("trash") && excluded(".leaf")
+    assert !excluded("04 Документация") && !excluded("04 Проекты")
+}
+test "HTML export escapes titles and omits trash" {
+    let lib = Library {}
+    assert add(mut lib, "https://example.org/?a=1&b=2", "A < B", false)
+    let p = begin_plan(Library {})
+    parse_html(mut p, export_html(lib), "Export")
+    assert p.rows.len() == 1 && p.rows[0].title == "A < B" && p.rows[0].url == lib.links[0].url
+}
+
+pub fn summary(p: Plan) -> str {
+    let count = plan_count(p)+p.days.len()-p.reused
+    let existing = p.reused
+    let files = p.files
+    let duplicates = p.duplicates
+    let skipped = p.skipped
+    let errors = p.unreadable
+    "Файлов $files   ·   новых $count   ·   есть $existing   ·   дублей $duplicates   ·   пропусков $skipped   ·   ошибок $errors"
+}
+
+pub fn audit_file(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let start = std.perf.now_ns()
+    let plan = scan(Library {}, path)
+    let projects: Set<str> = Set.new<str>()
+    let review: u64 = 0
+    for row in plan.rows {
+        let project = repo(row.url)
+        if !project.is_empty() { let _ = projects.insert(move project) }
+        if row.candidate { review += 1 }
+    }
+    let count = projects.len()
+    let report = summary(plan)
+    let elapsed = (std.perf.now_ns() - start) / 1000000
+    let written = try std.sys.Stdio.write_out("$report   /   GitHub $count   /   review $review   /   $elapsed ms\n")
+    if written.is_err() { return 3 }
+    if plan.unreadable > 0 { 2 } else { 0 }
+}
+
+priv fn parse_backup(mut p: Plan, text: str) {
+    if text.contains("\"links\"") && !text.contains("\"roots\"") {
+        if decode(text) is .Some(backup) {
+            stage_backup(mut p,backup)
+            return
+        }
+    }
+    let res = try parse_brave(mut p, text)
+    if res.is_err() { unreadable(mut p,"Закладки","Ошибочный формат JSON") }
+}
+
+test "merge active links from backup without replacing local notes" {
+    let lib = Library {}
+    assert add(mut lib,"https://example.org","A",true)
+    assert add(mut lib,"https://example.net","B",true)
+    lib.links[1].trashed = true
+    let p = Plan {}
+    parse_backup(mut p,std.json.encode(lib))
+    parse_backup(mut p,std.json.encode(lib))
+    assert p.rows.len() == 1 && p.rows[0].pinned && p.duplicates == 1
+}
+
+priv fn stage_record(mut p: Plan,move entry: Entry) {
+    if !p.dates.insert(entry.date.clone()) {
+        p.duplicates += 1
+        scan_issue(mut p,entry.date,0,"За этот день уже есть запись. Существующий текст сохранён.")
+        return
+    }
+    p.days.push(move entry)
+}
+
+priv fn include_day(p: Plan,i: u64) -> bool {
+    i < p.days.len() && (i >= p.omit_days.len() || !p.omit_days[i])
+}
+
+priv fn count_days(p: Plan) -> u64 {
+    let count = p.days.len()
+    for off in p.omit_days { if off { count -= 1 } }
+    count
+}
+
+priv fn pick_day(mut p: Plan,i: u64,on: bool) {
+    if i >= p.days.len() { return }
+    if p.omit_days.is_empty() { p.omit_days = Vec.filled<bool>(p.days.len(),false) }
+    p.omit_days[i] = !on
+}
+
+priv fn stage_day(mut p: Plan,date: str,text: str) {
+    stage_record(mut p,Entry { date: date.clone(),body: text.clone() })
+}
+
+priv fn original_text(doc: str) -> str {
+    read_diary_entry("",doc).body.clone()
+}
+
+// Import only explicitly selected daily files, never the old vault database or credentials.
+priv fn inspect_diary(mut plan: Plan,input: str) needs { std.sys.Fs } {
+    let path = input.trim().replace("\\","/")
+    if path.is_empty() || path.starts_with("//") { unreadable(mut plan,"Дневник","Не удалось открыть папку"); return }
+    let files = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => { unreadable(mut plan,"Дневник","Не удалось открыть папку"); return } }
+    let size: u64 = 0
+    for file in files {
+        if !scan_tick(mut plan) { return }
+        let name = file.name.clone()
+        if !(file.kind is .File) || name.len() != 13 || !name.ends_with(".md") { continue }
+        let date = name.split(".")[0].clone()
+        if date.len() != 10 || (try std.time.parse_date(date)).is_err() { skipped(mut plan,name,0,"Неверная дата"); continue }
+        let child = "$path/$name"
+        let st = std.sys.Fs.stat(child) catch { std.sys.IoError { .. } => { unreadable(mut plan,name,"Ошибка чтения записи"); continue } }
+        if st.len > 4000000 || size + st.len > 32000000 { skipped(mut plan,name,0,"Лимит размера дневника"); continue }
+        let text = std.sys.Fs.read_text(child) catch { std.sys.IoError { .. } => { unreadable(mut plan,name,"Ошибка чтения записи"); continue }, std.Malformed { .. } => { unreadable(mut plan,name,"Ошибка чтения записи"); continue } }
+        size += st.len
+        plan.files += 1
+        stage_record(mut plan,read_diary_entry(date,text))
+    }
+}
+
+test "read only the original section of an old Leaf entry and preserve whitespace" {
+    let md = "meta\n<!-- leaf:ai:start -->\nsummary\n<!-- leaf:ai:end -->\n<!-- leaf:raw:start -->\r\n  текст\r\n\r\n<!-- leaf:raw:end -->\n"
+    assert original_text(md) == "  текст\n"
+    assert original_text("черновик") == "черновик"
+}
+
+test "diary merge skips conflicts and undo preserves edits" {
+    let lib = Library {}
+    set_note(mut lib,"2026-01-01","mine")
+    let p = begin_plan(lib)
+    stage_day(mut p,"2026-01-01","old")
+    stage_day(mut p,"2026-01-02","two")
+    stage_day(mut p,"2026-01-03","three")
+    apply_plan(mut lib,p)
+    assert lib.notes.len() == 3 && p.duplicates == 1
+    set_note(mut lib,"2026-01-02","edited")
+    undo_import(mut lib)
+    assert lib.notes.len() == 2 && daily(lib,"2026-01-01") == "mine" && daily(lib,"2026-01-02") == "edited"
+}
+
+
+priv fn selected(p: Plan,index: u64) -> bool {
+    p.picks.get(index) ?? p.all
+}
+
+priv fn pick_row(mut p: Plan,index: u64,on: bool) {
+    if index >= plan_count(p) || selected(p,index) == on { return }
+    let _ = p.picks.insert(index,on)
+    if on { p.chosen += 1 } else { p.chosen -= 1 }
+}
+
+priv fn pick_bulk(mut p: Plan,kind: u64) {
+    p.picks = Map.new<u64,bool>()
+    p.all = kind == 1
+    p.chosen = if p.all { plan_count(p) } else { 0 }
+    if kind == 1 {
+        for i in 0..plan_count(p) { if !has_group(p,i) { pick_row(mut p,i,false) } }
+    }
+    if kind == 2 || kind == 3 {
+        for i in 0..plan_count(p) {
+            if !has_group(p,i) { continue }
+            if (kind == 2 && !stage_flag(p,i,1)) || (kind == 3 && stage_flag(p,i,2)) {
+                pick_row(mut p,i,true)
+            }
+        }
+    }
+}
+
+test "selection and source precedence survive mixed archive imports" {
+    let p = Plan {}
+    candidate(mut p,"https://example.org","",Origin { group: "Inbox",source: "a.md",review: true })
+    candidate(mut p,"https://example.org/","Manual",Origin { group: "Docs",source: "b.md" })
+    candidate(mut p,"https://example.org/other","",Origin { group: "Archive",source: "c.md",review: true })
+    pick_bulk(mut p,2)
+    assert p.chosen == 1 && selected(p,0) && !selected(p,1)
+    let lib = Library {}
+    apply_plan(mut lib,p)
+    assert lib.links.len() == 1 && lib.links[0].sources[0] == "b.md" && lib.links[0].title == "Manual"
+    undo_import(mut lib)
+    assert lib.links.is_empty()
+}

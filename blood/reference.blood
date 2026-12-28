@@ -1,0 +1,243 @@
+namespace leaf
+
+// This is an independent, rebuildable search cache. Only the original
+// Markdown directory and the daily note store are authoritative.
+@derive(std.Json,Eq)
+priv struct ReferenceSettings {
+    roots: Vec<str> = []
+    ignore: Vec<str> = []
+    automatic: bool = false
+}
+
+@derive(std.Json,Copy)
+priv struct ReferenceStats {
+    total: u64 = 0
+    added: u64 = 0
+    reused: u64 = 0
+    removed: u64 = 0
+    omitted: u64 = 0
+    bytes: u64 = 0
+    time: i64 = 0
+}
+
+priv struct ReferenceFile {
+    tree: str = ""
+    id: u64 = 0
+    key: str
+    label: str
+    modified: i64
+    size: u64
+}
+
+priv struct ReferencePlan {
+    settings: ReferenceSettings = ReferenceSettings {}
+    stats: ReferenceStats = ReferenceStats {}
+    old: Vec<ReferenceFile> = []
+    by_key: Map<str,u64> = Map.new<str,u64>()
+    observed: Set<str> = Set.new<str>()
+    todo: Vec<ReferenceFile> = []
+    next: u64 = 1
+    request: str = ""
+    last: u64 = 0
+    tree: str = ""
+    links: u64 = 0
+    prepared: bool = false
+}
+
+priv fn root_key(text: str) -> str {
+    if std.os.target() is .Windows { std.text.lower(text.replace("\\","/")) } else { text.clone() }
+}
+
+priv fn reference_path(raw: str) -> str {
+    let path = raw.trim().replace("\\","/")
+    if path.len() < 3 || path.len() > 4096 || path.contains("//") || !clean(path) { return "" }
+    if std.os.target() is .Windows {
+        let c = std.text.ascii_lower(path.byte(0))
+        if c < 97 || c > 122 || path.byte(1) != 58 || path.byte(2) != 47 || path[2..path.len()].contains(":") { return "" }
+    } else if !path.starts_with("/") { return "" }
+    let end = if path.ends_with("/") { path.len()-1 } else { path.len() }
+    if end <= 2 { return "" }
+    let base = path[0..end].clone()
+    for part in base.split("/") {
+        if part == ".." || part == "." || excluded(part) { return "" }
+    }
+    base
+}
+
+priv fn nested_path(child: str,parent: str) -> bool {
+    if parent.is_empty() || child.len() < parent.len() || !child.starts_with(parent) { return false }
+    child.len() == parent.len() || child.byte(parent.len()) == 47
+}
+
+priv fn connect_root(mut settings: ReferenceSettings,input: str,own: str) -> bool {
+    let path = reference_path(input)
+    if path.is_empty() || settings.roots.len() >= 16 { return false }
+    let key = root_key(path)
+    let profile = root_key(own)
+    if nested_path(key,profile) || nested_path(profile,key) { return false }
+    for raw in settings.roots {
+        let root = root_key(raw)
+        if nested_path(key,root) || nested_path(root,key) { return false }
+    }
+    settings.roots.push(move path)
+    true
+}
+
+priv fn ignores(cfg: ReferenceSettings,name: str) -> bool {
+    if excluded(name) || record_excluded(name) || !clean(name) { return true }
+    let key = std.text.lower(name)
+    for skip in cfg.ignore { if key == std.text.lower(skip) { return true } }
+    false
+}
+
+priv fn book_progress(mut plan: ReferencePlan) -> bool needs { std.sys.Fs } {
+    let path = plan.request
+    if path.is_empty() { return true }
+    let time = std.perf.now_ns()
+    if time-plan.last < 150000000 { return true }
+    plan.last = time
+    if !(std.sys.Fs.exists(path) ?? false) { return false }
+    if (try replace_text("$path.progress",std.json.encode(plan.stats))).is_err() { return false }
+    true
+}
+
+priv fn plan_reference(mut plan: ReferencePlan,path: str,relative: str,depth: u64) -> bool needs { std.sys.Fs } {
+    if depth > 32 || !book_progress(mut plan) { return false }
+    let files = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => return false }
+    for file in files {
+        if !book_progress(mut plan) { return false }
+        let name = file.name.clone()
+        if ignores(plan.settings,name) { plan.stats.omitted += 1; continue }
+        let next = "$path/$name"
+        let label = if relative.is_empty() { name.clone() } else { "$relative/$name" }
+        if file.kind is .Dir {
+            if !plan_reference(mut plan,next,label,depth+1) { return false }
+            continue
+        }
+        let n = std.text.lower(name)
+        if !(file.kind is .File) || (!supported_text(n) && !n.ends_with(".canvas")) { continue }
+        let stat = std.sys.Fs.stat(next) catch { std.sys.IoError { .. } => return false }
+        if !(stat.kind is .File) || stat.len > 6291456 || stat.len == 0 { plan.stats.omitted += 1; continue }
+        if plan.stats.total >= 25000 || plan.stats.bytes+stat.len > 536870912 { return false }
+        if !plan.observed.insert(next.clone()) { continue }
+        plan.stats.total += 1
+        plan.stats.bytes += stat.len
+        let modified = stat.modified.ns
+        let slot = plan.by_key.get(next) ?? std.u64.MAX
+        let id = plan.next
+        if slot < plan.old.len() {
+            if plan.old[slot].modified == modified && plan.old[slot].size == stat.len && plan.old[slot].label == label {
+                plan.stats.reused += 1
+                continue
+            }
+            id = plan.old[slot].id
+        } else {
+            if id >= 0x7ffffffffffffffe { return false }
+            plan.next += 1
+        }
+        plan.todo.push(ReferenceFile { id,tree: plan.tree.clone(),key: move next,label: move label,modified,size: stat.len })
+    }
+    true
+}
+
+priv fn reference_metadata(mut db: bsqlite.Database,mut plan: ReferencePlan) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let select = db.prepare("SELECT id,source,label,changed,bytes FROM book_sources ORDER BY id")?
+    defer { finish_statement(move select,mut db) }
+    while select.step(mut db)? is .Row {
+        let id = select.column(0)?.as_i64() ?? -1
+        let key = select.column(1)?.as_str() ?? ""
+        let label = select.column(2)?.as_str() ?? ""
+        let modified = select.column(3)?.as_i64() ?? 0
+        let size = select.column(4)?.as_i64() ?? -1
+        if id <= 0 || size < 0 || key.is_empty() || label.is_empty() { fail bsqlite.Error.Corrupt }
+        plan.next = id.to_u64()+1
+        let _ = plan.by_key.insert(key.clone(),plan.old.len())
+        plan.old.push(ReferenceFile { id: id.to_u64(),key: move key,label: move label,modified,size: size.to_u64() })
+    }
+}
+
+priv fn evict_reference(mut db: bsqlite.Database,id: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let args: Vec<bsqlite.OwnedVal> = [.Int(id.to_i64())]
+    let _ = db.exec_params("DELETE FROM book_text WHERE rowid=?",args.view_of())?
+    let _ = db.exec_params("DELETE FROM book_sources WHERE id=?",args.view_of())?
+}
+
+priv fn add_reference(mut db: bsqlite.Database,file: ReferenceFile,body: str,card: RecordCard) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let source: Vec<bsqlite.OwnedVal> = [
+        .Int(file.id.to_i64()),bsqlite.OwnedVal.text(file.key),bsqlite.OwnedVal.text(file.label),
+        .Int(file.modified),.Int(file.size.to_i64()),.Blob(text_sketch(body)),bsqlite.OwnedVal.text(file.tree),bsqlite.OwnedVal.text(std.json.encode(card))
+    ]
+    let _ = db.exec_params("INSERT INTO book_sources(id,source,label,changed,bytes,vec,tree,card) VALUES(?,?,?,?,?,?,?,?)",source.view_of())?
+    let args: Vec<bsqlite.OwnedVal> = [.Int(file.id.to_i64()),bsqlite.OwnedVal.text(file.label),bsqlite.OwnedVal.text(body)]
+    let _ = db.exec_params("INSERT INTO book_text(rowid,title,body) VALUES(?,?,?)",args.view_of())?
+}
+
+priv fn plan_records(mut plan: ReferencePlan) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for root in plan.settings.roots {
+        let stat = std.sys.Fs.stat(root) catch { std.sys.IoError { .. } => fail bsqlite.Error.Io }
+        if !(stat.kind is .Dir) { fail bsqlite.Error.Io }
+        plan.tree = root.clone()
+        let parts = root.split("/")
+        if !plan_reference(mut plan,root,parts[parts.len()-1],0) { fail bsqlite.Error.Io }
+    }
+    plan.prepared = true
+}
+
+// A quiet tick reads only metadata. Copy the database only if files changed.
+priv fn probe_records(origin: str,mut plan: ReferencePlan) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(origin)?
+    defer bsqlite.Database.close(move db)
+    reference_metadata(mut db,mut plan)?
+    plan_records(mut plan)?
+    if !plan.todo.is_empty() { return true }
+    for old in plan.old { if !plan.observed.contains(old.key) { return true } }
+    false
+}
+
+priv fn build_references(path: str,mut plan: ReferencePlan,first: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    if first {
+        let _ = db.exec("CREATE TABLE book_sources(id INTEGER PRIMARY KEY,source TEXT NOT NULL,label TEXT NOT NULL,changed INTEGER NOT NULL,bytes INTEGER NOT NULL,vec BLOB NOT NULL,tree TEXT NOT NULL,card TEXT NOT NULL,topic TEXT NOT NULL DEFAULT ''); CREATE VIRTUAL TABLE book_text USING fts5(title,body);")?
+    } else if !plan.prepared { reference_metadata(mut db,mut plan)? }
+    if !plan.prepared { plan_records(mut plan)? }
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    for old in plan.old {
+        if !plan.observed.contains(old.key) {
+            evict_reference(mut db,old.id)?
+            plan.stats.removed += 1
+        }
+    }
+    let bytes: u64 = 0
+    for item in plan.todo {
+        if !book_progress(mut plan) { fail bsqlite.Error.Io }
+        let buf = std.sys.Fs.read(item.key) catch { std.sys.IoError { .. } => fail bsqlite.Error.Io }
+        if buf.len() != item.size { fail bsqlite.Error.Busy }
+        let body = record_decode(buf.view_of())
+        if (plan.by_key.get(item.key) ?? std.u64.MAX) < plan.old.len() { evict_reference(mut db,item.id)? }
+        if body.is_empty() || record_private(body) { plan.stats.omitted += 1; plan.stats.total -= 1; continue }
+        let card = record_card(item.label,body)
+        plan.links += card.urls.len()
+        if plan.links > 100000 { fail bsqlite.Error.Constraint }
+        add_reference(mut db,item,body,card)?
+        bytes += item.size
+        plan.stats.added += 1
+        if bytes >= 4194304 {
+            let _ = db.exec("COMMIT; BEGIN IMMEDIATE")?
+            bytes = 0
+        }
+    }
+    let _ = db.exec("COMMIT")?
+}
+
+test "reference roots require local paths and disjoint, explicitly selected directories" {
+    let root = if std.os.target() is .Windows { "C:/Books" } else { "/Books" }
+    let config = ReferenceSettings {}
+    assert connect_root(mut config,root,"")
+    assert !connect_root(mut config,"$root/sub","") && !connect_root(mut config,root,"")
+    assert !connect_root(mut config,"$root-other/../test","") && !connect_root(mut config,"//server/share","")
+    assert !connect_root(mut config,"$root-other","$root-other/LeafBlood")
+    assert reference_path("$root/04 Доступы и секреты").is_empty()
+    config.ignore.push("Drafts")
+    assert ignores(config,"drafts") && ignores(config,".obsidian") && !ignores(config,"Проект.md")
+}

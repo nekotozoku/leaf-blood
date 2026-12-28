@@ -1,0 +1,238 @@
+namespace leaf
+
+priv enum WriteAction {
+    Type { text: str,ns: u64 }
+    Mark { kind: Mark }
+    Key { key: ui.KeyIn,mods: ui.Mods }
+    Compose { text: str }
+    Click { x: f32,y: f32,count: u32,extend: bool,drag: bool }
+    Wheel { delta: f32 }
+    Release { x: f32,y: f32 }
+    CancelDrag
+    Focus { active: bool }
+    MoveTime { forward: bool }
+    Toggle { start: u64 }
+    Preview
+}
+
+priv fn edit_reply(move e: ui.InputEvent,grid: Paper,dragging: bool) -> ui.Reply<Msg> {
+    let mods = e.mods
+    let ns = e.time_ns
+    let action: WriteAction = match e.kind {
+        .Down { button: .Left,clicks } => .Click { x: e.x,y: e.y,count: clicks,extend: mods.shift,drag: false }
+        .Move => if dragging { .Click { x: e.x,y: e.y,count: 1,extend: true,drag: true } } else { return .Pass }
+        .Up { button: .Left,.. } => .Release { x: e.x,y: e.y }
+        .Cancel => .CancelDrag
+        .Focus => .Focus { active: true }
+        .Blur => .Focus { active: false }
+        .Wheel { dy,.. } => .Wheel { delta: dy }
+        .Text { text } => .Type { text: text.clone(),ns }
+        .Composing { text,.. } => .Compose { text: text.clone() }
+        .Key { key,.. } => {
+            if key is .Escape || key is .F { .. } || (key is .Enter && (mods.ctrl || mods.cmd)) { return .Pass }
+            if key is .Char { ch } {
+                if !mods.ctrl && !mods.cmd { return .Pass }
+                if ch == 'k' || ch == 'h' || ch == 'f' || ch == ',' || ch == 's' { return .Pass }
+            }
+            .Key { key,mods }
+        }
+        _ => return .Pass
+    }
+    .Send(.Write { action: move action,grid })
+}
+
+priv fn diary_search_id() -> ui.Id {
+    ui.Id.root().child("viewport").child("leaf").child("workspace").child("diary").child("editor").child("lookup").child("findDay")
+}
+
+priv fn note_id() -> ui.Id {
+    ui.Id.root().child("viewport").child("leaf").child("workspace").child("diary").child("editor").child("paper")
+}
+
+priv fn valid_text(raw: str) -> str {
+    let text = raw.replace("\r\n","\n").replace("\r","\n")
+    for ch in text.chars() { if ch == 0 { return "" } }
+    text
+}
+
+priv fn position_at(text: str,row: TextRow,x: f32,host: u64,cell: f32) -> u64 needs { ui.WindowHost } {
+    if x <= 0.0 || row.end == row.start { return row.start }
+    if host == 0 { return column_to_char(text,row,(x/cell+0.5).to_u64()) }
+    let f = ui.TextField {}
+    f.set(text[row.start..row.end])
+    f.layout(host,ui.FieldFont { size: 15.0,face: 16 },65535.0)
+    row.start+f.hit(x)
+}
+
+priv fn draft_click(mut d: Draft,body: str,x: f32,y: f32,count: u32,extend: bool,drag: bool,host: u64) needs { ui.WindowHost } {
+    let paper = d.layout
+    let rows = wrap_note(body,paper.cols)
+    let top = std.num.min(d.top,rows.len()-1)
+    if drag && y < 9.0 && top > 0 { top -= 1 }
+    if drag && y >= 9.0+paper.rows.to_f32()*paper.pitch && top+paper.rows < rows.len() { top += 1 }
+    let index = std.num.min(rows.len()-1,top+(std.num.max(0.0,y-9.0)/paper.pitch).to_u64())
+    let row = rows[index]
+    let at = position_at(body,row,x-16.0,host,paper.cell)
+    d.selection = Span { anchor: if extend { d.selection.anchor } else { at },caret: at }
+    if count == 2 && !body.is_empty() {
+        let start = at
+        if at == row.end && start > row.start { start = body.prev_grapheme(start) }
+        let end = start
+        while start > row.start && !space_at(body,body.prev_grapheme(start)) { start = body.prev_grapheme(start) }
+        while end < row.end && !space_at(body,end) { end = body.next_grapheme(end) }
+        d.selection = Span { anchor: start,caret: end }
+    } else if count >= 3 {
+        d.selection = Span { anchor: at_line(body,at),caret: end_line(body,at) }
+    }
+    d.top = top
+    d.last = 0
+    d.focus = true
+    if !drag { d.clicks = count }
+    d.dragging = true
+    d.preferred = std.u64.MAX
+    d.composition = ""
+}
+
+priv fn draft_scroll(mut d: Draft,body: str,dy: f32) {
+    d.wheel += dy
+    let units = (d.wheel/d.layout.pitch).to_i32()
+    if units == 0 { return }
+    d.wheel -= units.to_f32()*d.layout.pitch
+    let rows = wrap_note(body,d.layout.cols)
+    let bottom = rows.len()-std.num.min(rows.len(),d.layout.rows)
+    d.top = std.num.clamp(d.top.to_i32()+units,0,bottom.to_i32()).to_u64()
+}
+
+priv fn key_patch(text: str,sel: Span,key: ui.KeyIn,mods: ui.Mods) -> Option<Patch> {
+    let special = mods.cmd || mods.ctrl
+    match key {
+        .Char { ch } => {
+            if !special { return .None }
+            let m: Mark = match ch {
+                'b' => .Bold
+                'i' => .Italic
+                'e' => .Code
+                'd' => .Task
+                _ => return .None
+            }
+            .Some(markdown_patch(text,sel,m))
+        }
+        .Space => if !special { .Some(replacing(sel," ")) } else { .None }
+        .Tab => .Some(markdown_patch(text,sel,if mods.shift { .Outdent } else { .Indent }))
+        .Enter => if mods.shift || special { .Some(replacing(sel,"\n")) } else { .Some(enter_patch(text,sel)) }
+        .Delete | .Backspace => .Some(delete_patch(text,sel,key is .Delete,special || mods.opt))
+        _ => .None
+    }
+}
+
+priv fn put_text(mut s: State,text: str,ns: u64,paste: bool) -> bool {
+    if text.is_empty() { return false }
+    if text.len() > 4194304 { s.status = "Вставляйте до 4 МиБ за один раз"; return false }
+    let normalized = valid_text(text)
+    if normalized.is_empty() { return false }
+    let p = replacing(s.draft.selection,normalized)
+    let urls = if paste || normalized.len() > 6 { pasted(s.note,normalized) } else { [] }
+    if !splice_draft(mut s.draft,mut s.note,move p,if paste { 0 } else { ns }) {
+        s.status = "Одна заметка может занимать до 4 МиБ"
+        return false
+    }
+    for raw in urls { if s.pending.len() < 100 { s.pending.push(raw.clone()) } }
+    true
+}
+
+priv fn draft_key(mut s: State,key: ui.KeyIn,mods: ui.Mods) -> bool needs { ui.WindowHost } {
+    let sel = s.draft.selection
+    let chord = mods.cmd || mods.ctrl
+    let code = if key is .Char { ch } && chord { ch } else { 0u32 }
+    if code == 'a' {
+        s.draft.selection = Span { anchor: 0,caret: s.note.len() }
+        show_caret(mut s.draft,s.note)
+        return false
+    }
+    if code == 'z' || code == 'y' { return travel_draft(mut s.draft,mut s.note,code == 'y' || mods.shift) }
+    let cut = code == 'x' || (key is .Delete && mods.shift)
+    if cut || code == 'c' || (key is .Insert && mods.ctrl) {
+        if sel.anchor == sel.caret { return false }
+        if !ui.engine.host_clipboard_write(s.host,s.note[span_start(sel)..span_end(sel)]) { s.status = "Буфер обмена занят"; return false }
+        if cut { return splice_draft(mut s.draft,mut s.note,replacing(sel,""),0) }
+        return false
+    }
+    if code == 'v' || (key is .Insert && mods.shift) {
+        let .Some(value) = ui.engine.host_clipboard_read(s.host) else { s.status = "Нет текста для вставки"; return false }
+        return put_text(mut s,value,0,true)
+    }
+    if key is .Left || key is .Right || key is .Up || key is .Down || key is .Home || key is .End || key is .PageDown || key is .PageUp {
+        move_selection(mut s.draft,s.note,key,mods)
+        return false
+    }
+    if key_patch(s.note,sel,key,mods) is .Some(p) {
+        if p.start == p.end && p.inserted.is_empty() { return false }
+        return splice_draft(mut s.draft,mut s.note,move p,0)
+    }
+    false
+}
+
+priv fn edit_draft(mut s: State,move action: WriteAction,grid: Paper,mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    if !(s.page is .Note || s.page is .Remote) { return }
+    if grid.cols != 0 && grid.rows != 0 { s.draft.layout = grid }
+    let changed = false
+    match move action {
+        .Click { x,y,count,extend,drag } => draft_click(mut s.draft,s.note,x,y,count,extend,drag,s.host)
+        .Focus { active } => {
+            s.draft.focus = active
+            if !active { s.draft.dragging = false; s.draft.composition = "" }
+        }
+        .Compose { text } => s.draft.composition = move text
+        .Release { x,y } => {
+            if s.draft.dragging && s.draft.clicks == 1 {
+                draft_click(mut s.draft,s.note,x,y,1,true,true,s.host)
+            }
+            s.draft.dragging = false
+        }
+        .CancelDrag => s.draft.dragging = false
+        .Wheel { delta } => draft_scroll(mut s.draft,s.note,delta)
+        .Preview => {
+            s.draft.preview = !s.draft.preview
+            if !s.draft.preview { cmds.focus(note_id()) }
+        }
+        .Type { text,ns } => changed = put_text(mut s,text,ns,false)
+        .Key { key,mods } => changed = draft_key(mut s,key,mods)
+        .MoveTime { forward } => {
+            changed = travel_draft(mut s.draft,mut s.note,forward)
+            cmds.focus(note_id())
+        }
+        .Mark { kind } => {
+            let change = markdown_patch(s.note,s.draft.selection,kind)
+            changed = splice_draft(mut s.draft,mut s.note,move change,0)
+            cmds.focus(note_id())
+        }
+        .Toggle { start } => {
+            if start < s.note.len() && s.note.is_char_boundary(start) && checkbox(s.note[start..end_line(s.note,start)]).is_some() {
+                let p = task_patch(s.note,s.draft.selection,start)
+                changed = splice_draft(mut s.draft,mut s.note,move p,0)
+            }
+        }
+    }
+    if !changed { return }
+    if s.page is .Remote { s.dirty = true; return }
+    s.offer = prune_offers(mut s.pending,s.offer,s.note)
+    s.dirty = true
+    s.seq += 1
+    s.status = "Сохранение…"
+    if s.quick_day && !quick_url(s.quick_base,daily(s.data,s.date),s.note).is_empty() {
+        s.offer = ""
+        s.status = tx(s.english,"Закладка","Bookmark")
+    }
+    cmds.after(std.time.millis(350),.Auto { seq: s.seq })
+}
+
+priv fn follows_today(shown: str,now: str,follow: bool,unsaved: bool) -> bool {
+    follow && !unsaved && !now.is_empty() && shown != now
+}
+
+test "day changes follow today without abandoning drafts or historic pages" {
+    assert follows_today("2026-12-31","2027-01-01",true,false)
+    assert !follows_today("2026-12-31","2027-01-01",true,true)
+    assert !follows_today("2026-12-20","2027-01-01",false,false)
+    assert !follows_today("2026-12-31","2026-12-31",true,false)
+}

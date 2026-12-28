@@ -1,0 +1,33 @@
+namespace leaf
+
+// Synthetic IDataObject delivered to the real registered IDropTarget in a hidden test window.
+priv fn deliver_drop(p: u64,point: u64) -> u8 needs { Ole,std.Unsafe } {
+    if p == 0 { return 13 }
+    let result = Vec.filled<u64>(1,0)
+    if Ole.object(0, 0, 0, 0, Guid { a: 0x10e }, mut result.items.slice_mut(0,1)) < 0 || result[0] == 0 { return 14 }
+    let data = result[0]
+    let vt = word(data,0)
+    defer { let _ = Ole.free_data(word(vt,2),data) }
+    let url = "https://example.org/leaf"
+    let bytes = wide(url)
+    let storage = Ole.alloc(66, bytes.len()*2)
+    if storage == 0 { return 15 }
+    let value = Ole.lock(storage)
+    if value == 0 { let _ = Ole.free(storage); return 16 }
+    for i in 0..bytes.len() { std.ffi.MutPtr.from_raw<u16>(value).write_at(i, bytes[i]) }
+    let _ = Ole.unlock(storage)
+    let obj = Medium { kind: 1, handle: storage }
+    if Ole.set_data(word(vt,7), data, Format { id: 13 }, obj, 1) < 0 {
+        let _ = Ole.free(storage)
+        return 17
+    }
+    let flag = Ole.alloc(64, 8)
+    if flag == 0 { return 18 }
+    defer { let _ = Ole.free(flag) }
+    put(flag, 0, 1)
+    let _ = Ole.emit(word(word(p,0),3),p,data,0,point,flag)
+    if word(flag,0) != 1 { return 19 }
+    let _ = Ole.emit(word(word(p,0),6),p,data,0,point,flag)
+    if word(flag,0) != 1 || word(p,4) == 0 { return 20 }
+    0
+}

@@ -1,0 +1,214 @@
+namespace leaf
+
+// Scroll positions belong to a page of a particular collection. A new search or
+// a new group opens at its first result, never halfway down the previous list.
+priv fn result_scope(s: State) -> u64 {
+    let group = if s.page is .History { 6u64 }
+        else if !s.scope.is_empty() { 8+collection_id(s.data,s.scope) }
+        else { s.filter }
+    group.wrapping_mul(65537).wrapping_add(s.start/50).wrapping_add(s.search_epoch.wrapping_mul(1000000007))
+}
+
+priv fn select_position(mut s: State,pos: u64,mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,std.sys.Env } {
+    if pos >= s.cache.results.len() { return }
+    let base = pos/50*50
+    if base != s.start {
+        s.start = base
+        update_results(mut s)
+    }
+    if pos >= s.cache.results.len() { return }
+    let index = s.cache.results[pos]
+    if index >= s.data.links.len()+s.data.notes.len() { return }
+    s.status = ""
+    s.fallback = ""
+    s.detail = index
+    s.card_only = false
+    let child = if index >= s.data.links.len() { "day" } else if s.data.links[index].trashed { "select" } else { "open" }
+    let scope = ui.Id.root().child("viewport").child("leaf").child("workspace").child("contents").index(result_scope(s))
+    cmds.focus(scope.child("links").index(index).child(child))
+}
+
+priv fn result_keys(mut v: ui.View<Msg>,s: State,start: u64,end: u64,current: u64) {
+    if start >= end { return }
+    let pos = for i in start..end { if s.cache.results[i] == current { break i } } else { start }
+    if pos > 0 { v.key(.Up,ui.Mods {},.ResultAt { pos: pos-1 }) }
+    if pos+1 < s.cache.results.len() { v.key(.Down,ui.Mods {},.ResultAt { pos: pos+1 }) }
+    if current >= s.data.links.len() || s.data.links[current].trashed { return }
+    let shortcut = if std.os.target() is .MacOs { ui.Mods { cmd: true,shift: true } } else { ui.Mods { ctrl: true,shift: true } }
+    v.key(.Char { ch: 'c' },shortcut,.CopyLink { index: current })
+    v.key(.Char { ch: 'p' },shortcut,.Pin { index: current })
+}
+
+priv fn empty_library(mut v: ui.View<Msg>,s: State,heading: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,primary: ui.StyleId) {
+    let t = tints(s.data.theme)
+    let fresh = !s.catalog.active && s.data.links.is_empty() && s.data.folders.is_empty()
+    let history = s.page is .History
+    let search = !s.query.is_empty()
+    let title = if search { tx(s.english,"Совпадений нет","No results") } else if history { tx(s.english,"Дневник пока пуст","Your diary is empty") }
+        else if s.filter == 4 { tx(s.english,"Корзина пуста","Trash is empty") } else if !s.scope.is_empty() { tx(s.english,"Здесь пока нет закладок","No bookmarks yet") }
+        else if fresh { tx(s.english,"Сохраните первый сайт","Save a site") } else if s.filter == 1 { tx(s.english,"Закрепите сайт на Leaf Bar","Pin a site") }
+        else if s.filter == 3 { tx(s.english,"Соберите ссылки из архива","Find links in your archive") } else if s.filter == 2 { tx(s.english,"Здесь будут проекты GitHub","GitHub projects") }
+        else { tx(s.english,"Нет новых закладок","No new bookmarks") }
+    let lead = v.style(ui.Style { bg: .Some(color_of(t.panel)),border_w: 1.0,border: .Some(color_of(t.line)),radius: 16.0 })
+    v.col("empty",ui.Box { gap: 12.0,align: .Center,pad: ui.Insets.xy(14.0,40.0),style: lead }) { mut v =>
+        v.canvas_static("leaf",ui.Size { w: 32.0,h: 32.0 },leaf_mark)
+        v.decorative()
+        v.text("title",title,heading)
+        v.spacer("air",.Fixed(2.0),.Fixed(5.0))
+        v.row("choices",ui.Box { gap: 8.0,justify: .Center }) { mut v =>
+            if search {
+                v.button_styled("clear",tx(s.english,"Сбросить поиск","Clear search"),normal,.ClearSearch)
+                if !history && (s.filter != 0 || !s.scope.is_empty()) { v.button_styled("all",tx(s.english,"Все закладки","All bookmarks"),primary,.FindElsewhere) }
+            } else if history { v.button_styled("today",tx(s.english,"Записать мысль","New note"),primary,.Go { page: .Note }) }
+            else if s.filter == 4 { v.button_styled("all",tx(s.english,"К закладкам","Bookmarks"),normal,.Go { page: .Library }) }
+            else {
+                if !fresh && s.filter == 1 { v.button_styled("browse",tx(s.english,"Выбрать в библиотеке","Choose from library"),primary,.Go { page: .Library }) }
+                else { v.button_styled("import",tx(s.english,"Импортировать","Import"),primary,.Go { page: .Import }) }
+            }
+        }
+    }
+}
+
+priv fn pin_button(english: bool,mut v: ui.View<Msg>,i: u64,link: Link,plain: ui.StyleId,t: Tints) {
+    let caption = if link.pinned { tx(english,"Снять с Leaf Bar","Unpin from bar") } else { tx(english,"Закрепить на Leaf Bar","Pin to bar") }
+    let over = v.is_hovered(v.scope_id().child("pin"))
+    v.row("pin",ui.Box { w: .Fixed(34.0),h: .Fixed(36.0),align: .Center,justify: .Center,style: plain }) { mut v =>
+        symbol(mut v,0,link.pinned || over,t)
+    }
+    v.on_click(.Pin { index: i })
+    v.describe_click_label(caption)
+    v.describe(0,caption)
+}
+
+priv fn copy_button(english: bool,mut v: ui.View<Msg>,index: u64,normal: ui.StyleId,tone: Tints) {
+    let over = v.is_hovered(v.scope_id().child("copy"))
+    let tint = color_of(if over { tone.accent } else { tone.ink })
+    v.row("copy",ui.Box { w: .Fixed(38.0),h: .Fixed(38.0),pad: ui.Insets.all(9.0),style: normal }) { mut v =>
+        v.canvas_static("icon",ui.Size { w: 20.0,h: 20.0 }) { mut c => note_icon(mut c,30,tint) }
+        v.decorative()
+    }
+    v.on_click(.CopyLink { index })
+    v.describe_click_label(tx(english,"Скопировать адрес","Copy URL"))
+    v.describe(0,tx(english,"Скопировать адрес","Copy URL"))
+}
+
+priv fn leaving_bookmark(msg: Msg) -> bool {
+    msg is .Closing || msg is .Exit || msg is .QuickNote || msg is .Go { .. } || msg is .Filter { .. } ||
+    msg is .Search || msg is .Backups || msg is .Date { .. } || msg is .ShowLink { .. } ||
+    msg is .FullLibrary
+}
+
+priv fn bookmark_changed(s: State) -> bool {
+    if s.editing < s.data.links.len() {
+        let original = s.data.links[s.editing]
+        return s.url != original.url || s.title != original.title || s.group != original.group ||
+            s.tags != original.tags || s.description != original.description || s.pin_new != original.pinned
+    }
+    !s.url.is_empty() || !s.title.is_empty() || !s.description.is_empty() || !s.tags.is_empty() ||
+        (s.card_touched && !s.group.is_empty())
+}
+
+priv fn clear_card(mut s: State) {
+    s.card_next = .None
+    s.card_touched = false
+    s.editing = std.u64.MAX
+    s.pin_new = false
+    s.url = ""
+    s.title = ""
+    s.group = ""
+    s.tags = ""
+    s.description = ""
+}
+
+// Encountering an existing URL is a confirmation step. Fill missing fields
+// from the saved item and keep what the user has just typed.
+priv fn merge_card(mut s: State,i: u64) {
+    if i >= s.data.links.len() { return }
+    s.editing = i
+    let row = s.data.links[i]
+    if s.title.trim().is_empty() { s.title = row.title.clone() }
+    if s.group.trim().is_empty() { s.group = row.group.clone() }
+    if s.description.trim().is_empty() { s.description = row.description.clone() }
+    if s.tags.trim().is_empty() { s.tags = row.tags.clone() }
+    s.pin_new = s.pin_new || row.pinned
+}
+
+priv fn confirm_discard(mut v: ui.View<Msg>,s: State,heading: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,primary: ui.StyleId,base: ui.StyleId) {
+    let motion = enter_style(mut v,use_motion(s),0.15,6.0)
+    v.col("leaveCard",ui.Box { h: .Fill,align: .Center,justify: .Center,pad: ui.Insets.all(20.0),style: base }) { mut v =>
+        v.col("prompt",ui.Box { w: .Fill,max_w: 430.0,align: .Center,gap: 13.0,style: motion }) { mut v =>
+            v.canvas_static("mark",ui.Size { w: 32.0,h: 32.0 },leaf_mark)
+            v.text("title",tx(s.english,"Закрыть без сохранения?","Discard changes?"),heading)
+            v.text("body",tx(s.english,"Изменения закладки будут потеряны.","Your edits will be lost."),dim)
+            v.spacer("air",.Fill,.Fixed(5.0))
+            v.row("buttons",ui.Box { gap: 8.0,justify: .Center }) { mut v =>
+                v.button_styled("discard",tx(s.english,"Не сохранять","Discard"),normal,.DiscardCard)
+                v.button_styled("continue",tx(s.english,"Вернуться к правке","Keep editing"),primary,.KeepCard)
+            }
+        }
+    }
+    v.key(.Escape,ui.Mods {},.KeepCard)
+    v.key(.Enter,ui.Mods {},.KeepCard)
+}
+
+priv fn bookmark_width(window: f32) -> f32 { std.num.clamp(workspace_width(window)-493.0,267.0,310.0) }
+
+priv fn bookmark_panel(mut v: ui.View<Msg>,s: State,current: u64,only: bool,detail: ui.StyleId,normal: ui.StyleId,primary: ui.StyleId,plain: ui.StyleId,small: ui.StyleId,ink: ui.StyleId,dim: ui.StyleId,domain: ui.StyleId,address_style: ui.StyleId,tone: Tints) {
+    let link = s.data.links[current]
+    let info = s.sites.cards.get(link.url) ?? SiteInfo {}
+    let more = s.card_more == link.id
+    v.col_at("detail",link.id,ui.Box { w: if only { .Fill } else { .Fixed(bookmark_width(v.width())) },h: .Fill,gap: 12.0,pad: ui.Insets.all(16.0),style: detail }) { mut v =>
+        v.row("actions",ui.Box { gap: 6.0,align: .Center }) { mut v =>
+            v.button_styled("back",tx(s.english,"Назад","Back"),plain,.ReturnToList)
+            v.describe_click_label(tx(s.english,"К списку","Back to list"))
+            v.spacer("gap",.Fill,.Fixed(1.0))
+            if !link.trashed {
+                if !link.candidate { pin_button(s.english,mut v,current,link,plain,tone) }
+                copy_button(s.english,mut v,current,plain,tone)
+            }
+        }
+        pane(mut v,"data",ui.Box { h: .Fill,gap: 9.0 },|input| .Pane { input }) { mut v =>
+            let width = if only { workspace_width(v.width())-100.0 } else { bookmark_width(v.width())-49.0 }
+            v.row("identity",ui.Box { gap: 9.0,align: .Center }) { mut v =>
+                let texture = site_image(s,link.url)
+                if texture != 0 { v.image("favicon",ui.Size { w: 22.0,h: 22.0 },ui.ImageId { raw: texture.to_u32() }) }
+                else { pixel_icon(mut v,link.url,s.settings_bar.values.marks.bookmarks) }
+                v.col("status",ui.Box { w: .Fill }) { mut v => site_lines(mut v,site_status(s,link,info),width-34.0,domain,13.0) }
+            }
+            v.col("title",ui.Box {}) { mut v => site_lines(mut v,site_title(link,info),width,small,18.0) }
+            v.col("url",ui.Box {}) { mut v => site_lines(mut v,link.url,width,address_style,12.0) }
+            if !more {
+                let text = site_summary(link,info,s.english)
+                if !text.is_empty() && text != site_title(link,info) {
+                    v.col("summary",ui.Box {}) { mut v => site_lines(mut v,text,width,ink,14.0) }
+                }
+            } else {
+                if !link.trashed {
+                    v.button_box("edit",tx(s.english,"Изменить","Edit"),.Fill,.Fixed(36.0),normal,.Edit { index: current })
+                    if front_visible(link) && preview_allowed(link.url.split("#")[0]) && s.sites.waiting != link.url {
+                        v.button_box("check",tx(s.english,"Проверить сейчас","Check now"),.Fill,.Fixed(36.0),normal,.SiteCheck)
+                    }
+                    if s.filter == 1 {
+                        v.row("order",ui.Box { gap: 6.0 }) { mut v =>
+                            v.button_box("up",tx(s.english,"Выше","Up"),.Fill,.Fixed(36.0),normal,.Order { index: current,up: true })
+                            v.button_box("down",tx(s.english,"Ниже","Down"),.Fill,.Fixed(36.0),normal,.Order { index: current,up: false })
+                        }
+                    }
+                    v.button_box("trash",tx(s.english,"В корзину","Move to trash"),.Fill,.Fixed(36.0),plain,.Trash { index: current })
+                }
+                if !link.tags.is_empty() { v.col("tags",ui.Box {}) { mut v => site_lines(mut v,link.tags,width,dim,14.0) } }
+                draw_sources(s.english,mut v,link,ink,dim,plain,width)
+            }
+        }
+        if !link.trashed && link.candidate {
+            if info.code == 404 || info.code == 410 {
+                v.button_box("recover",tx(s.english,"Вернуть в закладки","Restore bookmark"),.Fill,.Fixed(36.0),normal,.RecoverSite { id: link.id })
+            } else { v.button_box("adopt",tx(s.english,"В закладки","Add to bookmarks"),.Fill,.Fixed(36.0),normal,.Edit { index: current }) }
+        }
+        v.row("bottom",ui.Box { gap: 8.0 }) { mut v =>
+            if link.trashed { v.button_box("restore",tx(s.english,"Восстановить","Restore"),.Fill,.Fixed(36.0),primary,.Trash { index: current }) }
+            else { v.button_box("open",tx(s.english,"Открыть","Open"),.Fill,.Fixed(36.0),primary,.Open { index: current }) }
+            v.button_box("more",if more { tx(s.english,"Скрыть","Less") } else { tx(s.english,"Ещё","More") },.Fixed(84.0),.Fixed(36.0),normal,.SiteOptions)
+        }
+    }
+}

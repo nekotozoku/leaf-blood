@@ -1,0 +1,324 @@
+namespace leaf
+
+priv fn rail_caption(row: Link) -> str {
+    let title = short_label(row.title.split("?")[0].split("#")[0],30)
+    if row.url.is_empty() { return "Папка · $title" }
+    let parts = row.url.split("/")
+    if parts.len() < 3 { return title }
+    let host = short_label(parts[2].split("?")[0].split("#")[0],32)
+    if title.is_empty() || title == host { return host }
+    "$title · $host"
+}
+
+priv fn delay_rail_tip(mut r: Rail,id: u64,mut cmds: ui.Cmds<Msg>) {
+    r.tip_ready = false
+    r.tip_seq += 1
+    if id != 0 { cmds.after(std.time.millis(600),.RailTip { seq: r.tip_seq }) }
+}
+
+priv fn rail_tip(s: State) -> str {
+    if !s.photo_message.is_empty() { return s.photo_message.clone() }
+    if !s.rail.hint.is_empty() { return s.rail.hint.clone() }
+    if s.rail.hover.outside || (!s.rail.tip_ready && !s.rail.hover.keyboard) { return "" }
+    if s.rail.apps.over != 0 {
+        for app in s.rail.apps.items { if app.pid == s.rail.apps.over { return short_label(app.title,48) } }
+    }
+    let id = if s.rail.peek != 0 { s.rail.peek } else if s.rail.hover.keyboard { s.rail.selected } else { 0 }
+    let i = rail_index(s.rail,id)
+    if i >= s.rail.pins.len() { return "" }
+    rail_caption(s.rail.pins[i])
+}
+
+priv fn rail_shell(s: State,mut sh: ui.app.Shell<Surface,Msg>) {
+    let w = s.rail.width
+    sh.window_with(.Bar,"Leaf Bar",ui.app.WindowSpec {
+        kind: .FloatingPanel { size: ui.app.Size.new(w,56.0),origin: rail_origin(s.rail,w,56.0,true,false),close: .Close }
+    })
+    sh.on_close(.Exit)
+    sh.on_quit(.Exit)
+    sh.at("attach",0,.Attach)
+    sh.every("bar",std.time.millis(1800),rail_command(.Watch,0))
+    if !(s.rail.menu is .Closed) {
+        let h: f32 = match s.rail.menu { .Batch => 398.0,.Home => 382.0,.Options => 358.0,_ => 162.0 }
+        let width = std.num.min(w,410.0)
+        sh.window_with(.Popover,"Меню Leaf Bar",ui.app.WindowSpec {
+            kind: .FloatingPanel { size: ui.app.Size.new(width,h),origin: rail_anchor(s.rail,if s.rail.menu is .Options { s.rail.selected } else { 0 },width,h),focus: .Activating,close: .Close }
+        })
+        sh.on_change { win => rail_command(if win.focused { .Focus } else { .Blur },0) }
+        sh.on_close(rail_command(.Close,0))
+    } else if !rail_tip(s).is_empty() {
+        let width = std.num.min(w,420.0)
+        sh.window_with(.Hint,"Leaf",ui.app.WindowSpec {
+            kind: .FloatingPanel { size: ui.app.Size.new(width,50.0),origin: rail_anchor(s.rail,if s.rail.peek > 0 { s.rail.peek } else { s.rail.selected },width,50.0),focus: .NoKey,
+                ignores_mouse: s.rail.undo.revision == 0,close: .Close }
+        })
+        sh.on_close(.RailClear { seq: s.rail.seq })
+    }
+}
+
+priv fn rail_hint(s: State,mut v: ui.View<Msg>) {
+    let t = Tints {}
+    let base = v.style(ui.Style { bg: .Some(color_of(t.panel)),border_w: 1.0,border: .Some(color_of(t.line)),fade_enter: use_motion(s),enter_dy: if use_motion(s) { 6.0 } else { 0.0 },transition: blood_curve(use_motion(s),0.15) })
+    let ink = v.style(ui.Style { color: .Some(color_of(t.ink)),font: ui.Font.sized(13.0,16) })
+    let undo = style(mut v,true,use_motion(s),t)
+    v.row("notice",ui.Box { h: .Fill,pad: ui.Insets.xy(12.0,5.0),gap: 6.0,style: base,align: .Center }) { mut v =>
+        v.text_box("message",rail_tip(s),.Fill,.Fixed(20.0),ink)
+        if s.rail.undo.revision > 0 { v.button_styled("undo",tx(s.english,"Отменить","Cancel"),undo,rail_command(.Undo,0)) }
+    }
+}
+
+priv fn rail_named(mut v: ui.View<Msg>,title: str,move msg: Msg) {
+    v.on_click(move msg)
+    v.describe_click_label(title)
+    v.describe(0,title)
+}
+
+priv fn pulse_marks(mut c: ui.canvas.Ctx,ms: u64) {
+    for k in 0..4 {
+        let lag = k*24
+        if ms < lag { continue }
+        let x = 2.0+(ms-lag).to_f32()*0.066
+        let y = if k%2 == 0 { 2.0f32 } else { 4.0 }
+        let color = blood_red()
+        let pen = ui.canvas.StrokeStyle { width: if k < 2 { 2.4 } else { 1.6 },ink: color_of(color),caps: 1 }
+        stroke(mut c,19.5-x,y,20.0-x,y,pen)
+        stroke(mut c,20.0+x,y,20.5+x,y,pen)
+    }
+}
+
+priv fn rail_pin(mut v: ui.View<Msg>,r: Rail,i: u64,icon: ui.StyleId,focused: ui.StyleId,enabled: bool) {
+    let row = r.pins[i]
+    let id = row.id
+    let t = Tints {}
+    let hot = (r.hover.keyboard && r.selected == id) || (r.hover.into && r.hover.slot == i) || r.hover.drag == id
+    let left = r.hover.outside && r.hover.gap == i
+    let right = r.hover.outside && i+1 == r.pins.len() && r.hover.gap == r.pins.len()
+    let over = r.peek == id && !r.hover.outside
+    let shift: f32 = if !enabled || !r.hover.outside { 0.0 } else if left { 5.0 } else if r.hover.gap == i+1 { -5.0 } else { 0.0 }
+    let up: f32 = if over && enabled { 2.0 } else { 0.0 }
+    let marker = v.style(ui.Style { bg: .Some(color_of(t.accent)),radius: 1.0,fade_enter: enabled,transition: fast_transition(enabled) })
+    let glide = v.style(ui.Style { animate: enabled,transition: blood_curve(enabled,if r.hover.outside { 0.13 } else { 0.11 }) })
+    v.row_at("site",id,ui.Box { w: .Fixed(44.0),h: .Fixed(44.0),align: .Center,style: if hot { focused } else { icon } }) { mut v =>
+        if left { v.rect("left",ui.Box { w: .Fixed(2.0),h: .Fixed(25.0),style: marker }) }
+        else { v.spacer("gap",.Fixed(2.0),.Fixed(1.0)) }
+        v.col("mark",ui.Box { w: .Fixed(40.0),h: .Fixed(44.0),align: .Center }) { mut v =>
+            v.spacer("up",.Fixed(1.0),.Fixed(8.0-up))
+            v.row("track",ui.Box { w: .Fixed(40.0),h: .Fixed(26.0),align: .Center }) { mut v =>
+                v.spacer("shift",.Fixed(7.0+shift),.Fixed(1.0))
+                v.row("tile",ui.Box { w: .Fixed(26.0),h: .Fixed(26.0),justify: .Center,align: .Center,style: glide }) { mut v =>
+                    if row.url.is_empty() { symbol(mut v,2,true,t) }
+                    else {
+                        pixel_icon(mut v,row.url,r.apps.options.marks.bookmarks)
+                    }
+                }
+            }
+            v.spacer("space",.Fixed(1.0),.Fixed(3.0+up))
+            if enabled && r.pulse_pin == id {
+                let ms = r.pulse_ms
+                v.canvas_static("pulse",ui.Size { w: 40.0,h: 6.0 }) { mut c => pulse_marks(mut c,ms) }
+            }
+        }
+        if right { v.rect("right",ui.Box { w: .Fixed(2.0),h: .Fixed(25.0),style: marker }) }
+    }
+    rail_named(mut v,rail_caption(row),rail_command(.Open,id))
+    v.on_drag { ev => .Some(.RailDrag { id,ev }) }
+    let peek = r.peek
+    v.on_input { move e =>
+        if e.kind is .Down { button: .Right, .. } || (e.mods.ctrl && e.kind is .Down { button: .Left, .. }) { return .Send(rail_command(.Options,id)) }
+        if e.kind is .Move && id != peek { return .Send(.RailHint { id }) }
+        if e.kind is .Leave && id == peek { return .Send(.RailHint { id: 0 }) }
+        .Pass
+    }
+}
+
+priv fn rail_draw(s: State,mut v: ui.View<Msg>) {
+    let t = Tints {}
+    let base = v.style(ui.Style { bg: .Some(color_of(t.panel)) })
+    let normal = style(mut v,false,use_motion(s),t)
+    let icon = v.style(ui.Style { hover_bg: .Some(color_of(t.selected)),radius: 9.0,transition: fast_transition(use_motion(s)) })
+    let focused = v.style(ui.Style { bg: .Some(color_of(t.selected)),border: .Some(color_of(t.accent)),border_w: 1.0,radius: 9.0 })
+    let letter = v.style(ui.Style { color: .Some(color_of(t.ink)),font: ui.Font.sized(18.0,17) })
+    let line = v.style(ui.Style { bg: .Some(color_of(t.line)) })
+    let w = s.rail.width
+    v.row("rail",ui.Box { h: .Fill,gap: 3.0,pad: ui.Insets.xy(9.0,6.0),style: base,align: .Center }) { mut v =>
+        v.row("home",ui.Box { w: .Fixed(44.0),h: .Fixed(44.0),pad: ui.Insets.all(6.0),style: icon }) { mut v =>
+            v.canvas_static("mark",ui.Size { w: 32.0,h: 32.0 },leaf_mark)
+        }
+        rail_named(mut v,tx(s.english,"Открыть библиотеку","Open library"),.Go { page: .Library })
+        v.row("note",ui.Box { w: .Fixed(44.0),h: .Fixed(44.0),pad: ui.Insets.all(13.0),style: icon }) { mut v => symbol(mut v,6,false,t) }
+        rail_named(mut v,tx(s.english,"Заметка дня","Daily note"),.QuickNote)
+        if w >= 390.0 {
+            v.row("search",ui.Box { w: .Fixed(44.0),h: .Fixed(44.0),pad: ui.Insets.all(13.0),style: icon }) { mut v => symbol(mut v,13,false,t) }
+            rail_named(mut v,tx(s.english,"Поиск","Search"),.Search)
+        }
+        let pins = s.rail.pins.len()
+        for i in 0..pins { rail_pin(mut v,s.rail,i,icon,focused,use_motion(s)) }
+        v.spacer("filler",.Fill,.Fixed(1.0))
+        let more = s.rail.hover.extra
+        v.button_styled("all",if more > 0 { "+$more" } else { tx(s.english,"Все","All") },normal,.Go { page: .Pins })
+        if !s.rail.apps.items.is_empty() { app_strip(s.english,mut v,s.rail.apps,icon,letter,line) }
+        v.rect("tools",ui.Box { w: .Fixed(1.0),h: .Fixed(23.0),style: line })
+        for glyph_id in [28u64,26] {
+            let capture = glyph_id == 28
+            let caption = if capture { tx(s.english,"Выделить область · ПКМ весь экран","Capture a region. Right-click for full screen") } else { tx(s.english,"Скопировать ссылку на PNG · ПКМ открыть","Copy PNG link. Right-click to open") }
+            let tint = if capture { color_of(t.ink) } else { color_of(t.accent) }
+            v.row_at("snapshot",glyph_id,ui.Box { w: .Fixed(44.0),h: .Fixed(44.0),pad: ui.Insets.all(12.0),style: icon }) { mut v =>
+                v.canvas_static("icon",ui.Size { w: 20.0,h: 20.0 }) { mut c => note_icon(mut c,glyph_id,tint) }
+                v.decorative()
+            }
+            rail_named(mut v,caption,.Picture { action: if capture { 47 } else { 49 } })
+            v.on_input { move e =>
+                if e.kind is .Down { button: .Right, .. } || (e.mods.ctrl && e.kind is .Down { button: .Left, .. }) {
+                    return .Send(.Picture { action: if capture { 48 } else { 52 } })
+                }
+                .Pass
+            }
+        }
+        if w >= 390.0 {
+            v.row("folders",ui.Box { w: .Fixed(44.0),h: .Fixed(44.0),pad: ui.Insets.all(13.0),style: icon }) { mut v => symbol(mut v,2,false,t) }
+        }
+        if w >= 465.0 { v.button_styled("clock",s.rail.clock,normal,.Go { page: .Calendar }) }
+    }
+    v.on_input { move e =>
+        if e.kind is .Down { button: .Right, .. } || (e.mods.ctrl && e.kind is .Down { button: .Left, .. }) { return .Send(rail_command(.Home,0)) }
+        .Pass
+    }
+    let plain = ui.Mods {}
+    v.key(.Hotkey { id: 4001 },plain,.RailReceive { commit_drop: false })
+    v.key(.Hotkey { id: 4002 },plain,.RailReceive { commit_drop: true })
+    v.key(.Hotkey { id: 3003 },plain,rail_command(.Home,0))
+    v.key(.Hotkey { id: 3001 },plain,.QuickNote)
+    v.key(.Hotkey { id: 3004 },plain,.QuickNote)
+    v.key(.Hotkey { id: 3002 },plain,rail_command(.Jump,0))
+    v.key(.Escape,plain,rail_command(.Close,0))
+    v.key(.Char { ch: 'k' },ui.Mods { cmd: true },.Search)
+    v.key(.Char { ch: 'k' },ui.Mods { ctrl: true },.Search)
+    v.key(.Left,plain,rail_command(.PreviousPin,0))
+    v.key(.Right,plain,rail_command(.NextPin,0))
+    if s.rail.hover.keyboard && s.rail.selected != 0 {
+        let id = s.rail.selected
+        v.key(.Enter,plain,rail_command(.Open,id))
+        v.key(.Space,plain,rail_command(.Options,id))
+        v.key(.Left,ui.Mods { ctrl: true },rail_command(.Left,id))
+        v.key(.Right,ui.Mods { ctrl: true },rail_command(.Right,id))
+    }
+}
+
+priv fn rail_menu(s: State,mut v: ui.View<Msg>) {
+    let t = Tints {}
+    let normal = style(mut v,false,use_motion(s),t)
+    let active = style(mut v,true,use_motion(s),t)
+    let primary = action_style(mut v,use_motion(s),t)
+    let base = v.style(ui.Style { bg: .Some(color_of(t.paper)),border: .Some(color_of(t.line)),border_w: 1.0,fade_enter: use_motion(s),enter_dy: if use_motion(s) { 6.0 } else { 0.0 },transition: blood_curve(use_motion(s),0.15) })
+    let ink = v.style(ui.Style { color: .Some(color_of(t.ink)),font: ui.Font.sized(17.0,17) })
+    let dim = v.style(ui.Style { color: .Some(color_of(t.dim)),font: ui.Font.sized(13.0,16) })
+    let id = s.rail.selected
+    let index = rail_index(s.rail,id)
+    let found = index < s.rail.pins.len()
+    let folder = found && s.rail.pins[index].url.is_empty()
+    let title = match s.rail.menu {
+        .Home => "Leaf Bar"
+        .Options => if found { rail_caption(s.rail.pins[index]) } else { tx(s.english,"Закрепление изменилось","Pin changed") }
+        .Fallback => tx(s.english,"Не удалось открыть Safari","Could not open Safari")
+        .Batch => {
+            let count = s.rail.checked.len()
+            let chosen: u64 = 0
+            for check in s.rail.checked { if check { chosen += 1 } }
+            tx(s.english,"Выбрано $chosen из $count","$chosen of $count selected")
+        }
+        .Closed => ""
+    }
+    v.col("popover",ui.Box { h: .Fill,pad: ui.Insets.all(15.0),gap: 6.0,style: base }) { mut v =>
+        v.row("top",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+            v.text_box("heading",title,.Fill,.Fixed(28.0),ink)
+            v.button_styled("close",tx(s.english,"Закрыть","Close"),normal,rail_command(.Close,0))
+        }
+        if s.rail.menu is .Home {
+            v.button_box("bookmarks",tx(s.english,"Библиотека","Library"),.Fill,.Fixed(36.0),normal,.Go { page: .Library })
+            v.button_box("note",tx(s.english,"Заметка дня","Daily note"),.Fill,.Fixed(36.0),normal,.QuickNote)
+            v.button_box("preferences",tx(s.english,"Настроить панель","Customize bar"),.Fill,.Fixed(36.0),normal,.Go { page: .Settings })
+            v.button_box("quit",tx(s.english,"Завершить Leaf","Quit Leaf"),.Fill,.Fixed(36.0),normal,.Exit)
+            v.text_box("help",s.rail.help,.Fill,.Fixed(22.0),dim)
+        }
+        if s.rail.menu is .Options && found {
+            v.button_box("open",tx(s.english,"Открыть","Open"),.Fill,.Fixed(36.0),primary,rail_command(.Open,id))
+            v.button_box("edit",tx(s.english,"Переименовать","Rename"),.Fill,.Fixed(36.0),normal,rail_command(.Edit,id))
+            if !folder {
+                v.row("tools",ui.Box { gap: 6.0 }) { mut v =>
+                    v.button_box("copy",tx(s.english,"Копировать адрес","Copy address"),.Fill,.Fixed(36.0),normal,rail_command(.Copy,id))
+                }
+            }
+            v.row("order",ui.Box { gap: 6.0 }) { mut v =>
+                if index > 0 { v.button_box("left",tx(s.english,"Влево","Left"),.Fill,.Fixed(36.0),normal,rail_command(.Left,id)) }
+                if index+1 < s.rail.pins.len() { v.button_box("right",tx(s.english,"Вправо","Right"),.Fill,.Fixed(36.0),normal,rail_command(.Right,id)) }
+            }
+            v.button_box("remove",tx(s.english,"Снять с панели","Unpin"),.Fill,.Fixed(36.0),normal,rail_command(.Unpin,id))
+            if !folder { v.button_box("trash",tx(s.english,"В корзину","Move to trash"),.Fill,.Fixed(36.0),active,rail_command(.Trash,id)) }
+        }
+        if s.rail.menu is .Fallback {
+            v.text_box("domain",url_title(s.rail.browser),.Fill,.Fixed(24.0),dim)
+            v.row("options",ui.Box { gap: 6.0 }) { mut v =>
+                v.button_box("default",tx(s.english,"По умолчанию","Default"),.Fill,.Fixed(36.0),primary,rail_command(.Default,0))
+                v.button_box("copy",tx(s.english,"Копировать адрес","Copy address"),.Fill,.Fixed(36.0),normal,rail_command(.Copy,id))
+            }
+        }
+        if s.rail.menu is .Batch {
+            let count = s.rail.checked.len()
+            let first = s.rail.first
+            let last = std.num.min(first+6,count)
+            for i in first..last {
+                let name = short_label(url_title(s.rail.batch.urls[i]),36)
+                let picked = s.rail.checked[i]
+                let label = if picked { tx(s.english,"Выбрано   $name","Selected   $name") } else { name.clone() }
+                v.col_ix(i,ui.Box { h: .Fixed(32.0) }) { mut v =>
+                    v.button_box("pick",label,.Fill,.Fixed(36.0),if picked { active } else { normal },rail_command(.Pick,i))
+                }
+            }
+            v.spacer("gap",.Fixed(1.0),.Fill)
+            v.row("pages",ui.Box { align: .Center,gap: 6.0 }) { mut v =>
+                let start = first+1
+                let target = collection_name(s.data,s.rail.place.folder)
+                v.text_box("page",if target.is_empty() { tx(s.english,"$start–$last из $count","$start–$last of $count") } else { "$start–$last  ·  $target" },.Fill,.Fixed(20.0),dim)
+                if first > 0 { v.button_styled("back",tx(s.english,"Назад","Back"),normal,rail_command(.Previous,0)) }
+                if last < count { v.button_styled("next",tx(s.english,"Далее","Next"),normal,rail_command(.Next,0)) }
+            }
+            v.row("accept",ui.Box { gap: 6.0 }) { mut v =>
+                v.button_box("add",if s.rail.place.folder == 0 { tx(s.english,"В библиотеку","Library") } else { tx(s.english,"В папку","Folder") },.Fill,.Fixed(36.0),primary,rail_command(.Add,0))
+            }
+        }
+    }
+    v.key(.Escape,ui.Mods {},rail_command(.Close,0))
+}
+
+test "bar hints avoid private parameters and fragments even in generated titles" {
+    let row = Link { id: 5,url: "https://example.net?x=3#abc",title: "Страница?foo=1",pinned: true }
+    assert rail_caption(row) == "Страница · example.net"
+}
+
+priv fn app_strip(english: bool,mut v: ui.View<Msg>,apps: MacStrip,icon: ui.StyleId,letter: ui.StyleId,line: ui.StyleId) {
+    let hot = v.style(ui.Style { bg: .Some(color_of(Tints {}.selected)),radius: 8.0 })
+    v.rect("appstart",ui.Box { w: .Fixed(1.0),h: .Fixed(24.0),style: line })
+    for app in apps.items {
+        let pid = app.pid
+        let image = ui.ImageId { raw: app.image }
+        let title = app.title.clone()
+        v.col_at("app",pid,ui.Box { w: .Fixed(31.0),h: .Fixed(38.0),gap: 3.0,justify: .Center,align: .Center,style: if app.front { hot } else { icon } }) { mut v =>
+            if image.is_none() {
+                let initial = if title.is_empty() { "?" } else { std.text.upper(title[0..title.next_grapheme(0)]) }
+                v.text("initial",initial,letter)
+            } else { v.image("app",ui.Size { w: 24.0,h: 24.0 },image) }
+        }
+        v.describe(0,title)
+        let over = apps.over
+        v.on_input { move e =>
+            if e.kind is .Move && over != pid { return .Send(rail_command(.AppHint,pid)) }
+            if e.kind is .Leave && over == pid { return .Send(rail_command(.AppHint,0)) }
+            .Pass
+        }
+    }
+    if apps.total > apps.items.len() {
+        let more = apps.total-apps.items.len()
+        v.button_box("cycle","+$more",.Fixed(36.0),.Fixed(36.0),letter,rail_command(.MoreApps,0))
+        v.describe_click_label(tx(english,"Следующие приложения","Next apps"))
+    }
+}

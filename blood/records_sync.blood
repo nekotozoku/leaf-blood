@@ -1,0 +1,204 @@
+namespace leaf
+
+@derive(std.Json)
+priv struct RecordFolder {
+    files: u64 = 0
+    links: u64 = 0
+    tags: Vec<str> = []
+}
+
+priv struct RecordRow {
+    id: u64
+    changed: i64 = 0
+    parent: str = ""
+    path: str
+    label: str
+    tree: str
+    topic: str
+    card: RecordCard
+}
+
+priv fn record_row(sel: bsqlite.Statement,brief: bool) -> RecordRow fails { bsqlite.Error } {
+    let n = sel.column(0)?.as_i64() ?? 0
+    let path = sel.column(1)?.as_str() ?? ""
+    let label = sel.column(2)?.as_str() ?? ""
+    let tree = sel.column(3)?.as_str() ?? ""
+    let topic = sel.column(4)?.as_str() ?? ""
+    let text = sel.column(5)?.as_str() ?? ""
+    if n <= 0 || !nested_path(path,tree) || !clean(label) { fail bsqlite.Error.Corrupt }
+    let card = if brief {
+        RecordCard { title: move text,summary: sel.column(7)?.as_str() ?? "" }
+    } else { std.json.decode<RecordCard>(text) catch { std.json.Bad { .. } => fail bsqlite.Error.Corrupt } }
+    let parts = label.split("/")
+    let parent = label[0..label.len()-parts[parts.len()-1].len()].clone()
+    let changed = sel.column(6)?.as_i64() ?? 0
+    RecordRow { id: n.to_u64(),changed,parent: move parent,path: move path,label: move label,tree: move tree,topic: move topic,card: move card }
+}
+
+priv fn record_rows(path: str,tree: str) -> Vec<RecordRow> needs { std.sys.Fs } fails { bsqlite.Error } {
+    record_projection(path,tree,false)?
+}
+
+// The list needs two fields. Keep the full decoder for indexing and for
+// older system SQLite builds that do not provide JSON extraction.
+priv fn record_shelf(path: str) -> Vec<RecordRow> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if (try record_projection(path,"",true)) is .Ok { value: rows } { return move rows }
+    record_rows(path,"")?
+}
+
+priv fn document_card(mut db: bsqlite.Database,id: u64) -> RecordCard needs { std.sys.Fs } fails { bsqlite.Error } {
+    let stmt = db.prepare("SELECT card FROM book_sources WHERE id=?")?
+    defer { finish_statement(move stmt,mut db) }
+    stmt.bind(1,.Int(id.to_i64()))?
+    if !(stmt.step(mut db)? is .Row) { fail bsqlite.Error.NotFound }
+    let raw = stmt.column(0)?.as_str() ?? ""
+    std.json.decode<RecordCard>(raw) catch { std.json.Bad { .. } => fail bsqlite.Error.Corrupt }
+}
+
+priv fn record_projection(path: str,tree: str,brief: bool) -> Vec<RecordRow> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows: Vec<RecordRow> = []
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let query = if brief {
+        "SELECT id,source,label,tree,'',json_extract(card,'$.title'),changed,json_extract(card,'$.summary') FROM book_sources"
+    } else { "SELECT id,source,label,tree,topic,card,changed FROM book_sources" }
+    if !tree.is_empty() { query.push(" WHERE tree=?") }
+    query.push(" ORDER BY id")
+    let sel = db.prepare(query)?
+    defer { finish_statement(move sel,mut db) }
+    if !tree.is_empty() { sel.bind(1,bsqlite.OwnedVal.text(tree))? }
+    let total: u64 = 0
+    while sel.step(mut db)? is .Row {
+        let row = record_row(sel,brief)?
+        total += row.card.urls.len()
+        if total > 100000 || rows.len() >= 25000 { fail bsqlite.Error.Constraint }
+        rows.push(move row)
+    }
+    move rows
+}
+
+priv fn records_consume(mut rows: Vec<RecordRow>,plan: ReferencePlan,path: str) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } fails { bsqlite.Error } {
+    let grants = go_load(folder())
+    if !grants.enabled || grants.roots.is_empty() { return }
+    let changed = Set.new<u64>()
+    for file in plan.todo { let _ = changed.insert(file.id) }
+    let at: u64 = 0
+    while at < rows.len() {
+        let ids: Vec<u64> = []
+        let paths: Vec<str> = []
+        let titles: Vec<str> = []
+        let excerpts: Vec<str> = []
+        while at < rows.len() && ids.len() < 16 {
+            let item = rows[at]
+            if changed.contains(item.id) && !item.card.summary.is_empty() {
+                ids.push(at)
+                paths.push(item.path.clone())
+                titles.push(item.card.title.clone())
+                excerpts.push(item.card.summary.clone())
+            }
+            at += 1
+        }
+        if ids.is_empty() { break }
+        if !(std.sys.Fs.exists(plan.request) ?? false) { fail bsqlite.Error.Io }
+        let topics = records_topics(paths,titles,excerpts)
+        if topics.len() != ids.len() { continue }
+        let db = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("BEGIN IMMEDIATE")?
+        for j in 0..ids.len() {
+            let i = ids[j]
+            let name = topics[j].trim()
+            if name.is_empty() || name.len() > 200 || !clean(name) || name.contains("://") { continue }
+            let args: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(name),.Int(rows[i].id.to_i64())]
+            let _ = db.exec_params("UPDATE book_sources SET topic=? WHERE id=?",args.view_of())?
+            rows[i].topic = move name
+        }
+        let _ = db.exec("COMMIT")?
+    }
+}
+
+priv fn records_summary(rows: Vec<RecordRow>,settings: ReferenceSettings) -> Vec<RecordFolder> {
+    let all: Vec<RecordFolder> = []
+    for root in settings.roots {
+        let view = RecordFolder {}
+        let urls = Set.new<str>()
+        for row in rows {
+            if row.tree != root { continue }
+            view.files += 1
+            for item in row.card.urls { if urls.insert(item.url.clone()) { view.links += 1 } }
+            record_token(mut view.tags,row.topic,3)
+            for tag in row.card.tags { record_token(mut view.tags,tag,3) }
+        }
+        all.push(move view)
+    }
+    move all
+}
+
+priv fn record_clear(mut link: Link) {
+    let paths = Set.new<str>()
+    for origin in link.origins {
+        if origin.kind == "records" { let _ = paths.insert(origin.path.clone()) }
+    }
+    if paths.is_empty() { return }
+    link.origins.retain { ref => ref.kind != "records" }
+    link.sources.retain { src => !paths.contains(src) }
+    if paths.contains(link.source) {
+        link.source = if link.origins.is_empty() { "" } else { link.origins[0].path.clone() }
+        let active = link.source.clone()
+        link.sources.retain { src => active != src }
+    }
+}
+
+priv fn record_publish(mut lib: Library,rows: Vec<RecordRow>) -> bool {
+    let ids = Map.new<str,u64>()
+    for i in 0..lib.links.len() {
+        let _ = ids.insert(lib.links[i].url.clone(),i)
+        record_clear(mut lib.links[i])
+    }
+    for row in rows {
+        let label = row.label
+        let src = "Записи/$label"
+        for url in row.card.urls {
+            if url.url.is_empty() || address(url.url) != url.url || sensitive(url.url) { continue }
+            let key = bookmark_address(url.url)
+            let index = ids.get(key) ?? lib.links.len()
+            if index == lib.links.len() {
+                if record_icon(key) { continue }
+                let id = take_id(mut lib)
+                if id == 0 { return false }
+                let title = if clean(url.caption) && url.caption.len() > 0 && url.caption.len() <= 512 { url.caption.clone() } else { url_title(url.url) }
+                let tags = if !row.topic.is_empty() { row.topic.clone() } else if !row.card.tags.is_empty() && row.card.tags[0] != "Без темы" { row.card.tags[0].clone() } else { "" }
+                let _ = ids.insert(key.clone(),index)
+                lib.links.push(Link { id,url: key.clone(),original: url.url.clone(),pinned: false,title: move title,tags: move tags })
+            }
+            if lib.links[index].trashed { continue }
+            // Refresh provenance only. Rediscovery is not an explicit restore
+            // from Archive, even when a file contains the same URL twice.
+            lib.links[index].batch = 0
+            let _ok = record_origin(mut lib.links[index],SourceRef { kind: "records",path: src.clone(),line: url.line })
+        }
+    }
+    true
+}
+
+priv fn record_sync(rows: Vec<RecordRow>,input: str) -> bool needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    let .Some(old) = load_library() else { return false }
+    let next = old.clone()
+    if !record_publish(mut next,rows) || !(std.sys.Fs.exists(input) ?? false) { return false }
+    if next.links == old.links { return true }
+    persist(old,mut next)
+}
+
+test "record refresh merges links and provenance but never pins or writes to the diary" {
+    let lib = Library { note: "День" }
+    let card = record_card("A/note.md","[Документ](https://Docs.Example/path)")
+    let a = RecordRow { id: 1,path: "/A/note.md",label: "A/note.md",tree: "/A",topic: "",card: card.clone() }
+    let b = RecordRow { id: 2,path: "/A/other.md",label: "A/other.md",tree: "/A",topic: "",card: card.clone() }
+    let rows: Vec<RecordRow> = [move a,move b]
+    assert record_publish(mut lib,rows) && lib.links.len() == 1
+    assert record_publish(mut lib,rows) && lib.links[0].origins.len() == 2 && !lib.links[0].pinned
+    assert lib.notes.is_empty() && lib.note == "День" && lib.order.is_empty()
+    lib.links[0].candidate = true
+    assert record_publish(mut lib,rows) && lib.links[0].candidate && lib.links[0].origins.len() == 2
+    assert record_publish(mut lib,[]) && lib.links.len() == 1 && lib.links[0].origins.is_empty()
+}

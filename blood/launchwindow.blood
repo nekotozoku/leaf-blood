@@ -1,0 +1,300 @@
+namespace leaf
+
+@target(os: "windows")
+@c_fn("leaf_LaunchWindow")
+pub fn launch_message(hwnd: u64,msg: u32,wp: u64,lp: u64,_id: u64,_data: u64) -> u64 {
+    provide { std.Unsafe } { provide { Win,Desk } {
+        if msg == 16 || (msg == 6 && (wp & 65535) == 0) {
+            let _ = Win.post(hwnd,0x80b5,0,0)
+            return 0
+        }
+        if msg == 0x111 && wp >> 16 == 0x300 { let _ = Win.post(hwnd,0x80b6,0,0) }
+        if msg == 0x233 {
+            if Win.post(hwnd,0x80b7,wp,0) == 0 { Desk.finish_folder(wp) }
+            return 0
+        }
+        Desk.next_proc(hwnd,msg,wp,lp)
+    } }
+}
+
+priv fn clear_app_tips(mut p: LaunchPanel) needs { Win,Ole } {
+    if p.tooltip != 0 { let _ = Win.close(p.tooltip) }
+    for text in p.labels { let _ = Ole.free(text) }
+    p.labels = []
+    p.tooltip = 0
+    p.layout = 0
+}
+
+priv fn app_tips(mut p: LaunchPanel) needs { Win,Desk,Ole,std.Unsafe } {
+    if p.shell == 0 || p.layout == app_height(p) { return }
+    clear_app_tips(mut p)
+    p.layout = app_height(p)
+    p.tooltip = Win.create(0x08000008,wide("tooltips_class32"),wide(""),0x80000003,0,0,0,0,p.shell,0,0,0)
+    if p.tooltip == 0 { return }
+    let _ = Win.signal(p.tooltip,0x403,3,600)
+    let _ = Win.signal(p.tooltip,0x403,1,600)
+    let en = p.tone.english
+    for i in 0..17 {
+        let row = i >= 10 && i < 16
+        if row && i-10 >= launch_capacity(p) { continue }
+        if i < 10 && i >= app_tiles(p) { continue }
+        let x = if i == 16 { 532 } else if row { 541 } else { 16+(i%5).to_i32()*116 }
+        let y = if i == 16 { 24 } else if row { app_header(p)+30+(i-10).to_i32()*50 } else { 110+(i/5).to_i32()*84 }
+        let hint = if i == 16 { tx(en,"Закрыть поиск","Close app search") } else if row {
+            tx(en,"Закрепить или открепить · Ctrl+P","Pin or unpin · Ctrl+P")
+        } else { tx(en,"ПКМ снимает закрепление. Перетащите для сортировки","Right-click to unpin. Drag to reorder") }
+        let label = wide(hint)
+        let text = Ole.alloc(64,label.len()*2)
+        if text == 0 { continue }
+        p.labels.push(text)
+        for j in 0..label.len() { std.ffi.MutPtr.from_raw<u16>(text).write_at(j,label[j]) }
+        let box = Bounds { left: pixels(x,p.scale),top: pixels(y,p.scale),right: pixels(x+(if i < 10 { 108 } else { 46 }),p.scale),bottom: pixels(y+(if i < 10 { 76 } else { 42 }),p.scale) }
+        let tip = NativeTip { flags: 16,parent: p.shell,key: i+1,box,text }
+        let _ = Desk.tool(p.tooltip,0x432,0,mut tip)
+    }
+}
+
+priv fn launch_hide(mut p: LaunchPanel,restore: bool) needs { Desk,Win,Ole } {
+    clear_app_tips(mut p)
+    if p.shell != 0 {
+        let old = Win.signal(p.shell,0x172,0,0)
+        if old != 0 { let _ = Win.delete(old) }
+        let _ = Win.close(p.shell)
+    }
+    if p.module != 0 { let _ = Win.unload(p.module) }
+    if restore && p.prev != 0 && Win.exists(p.prev) != 0 { let _ = Win.focus(p.prev) }
+    for i in p.images { if i.icon != 0 { let _ = Desk.destroy_icon(i.icon) } }
+    p.images = []
+    p.prev = 0
+    p.shell = 0
+    p.edit = 0
+    p.module = 0
+    p.query = ""
+    p.pressed = std.u64.MAX
+    p.first = 0
+    p.opened = 0
+}
+
+priv fn focus_launch(p: LaunchPanel) needs { Desk,Win } {
+    let foreign = Desk.thread(Desk.front(),0)
+    let own = Win.own_thread()
+    let joined = foreign != 0 && foreign != own && Desk.join_input(own,foreign,1) != 0
+    let _ = Desk.raise_window(p.shell)
+    let _ = Win.focus(p.shell)
+    let _ = Win.hot(p.edit)
+    if joined { let _ = Desk.join_input(own,foreign,0) }
+}
+
+priv fn toggle_launch(mut p: LaunchPanel,owner: u64,opts: DeskOptions,en: bool,motion: bool) needs { Win,Desk,Ole,std.Unsafe,std.sys.Env,std.sys.Fs } {
+    if p.shell != 0 { launch_hide(mut p,true); return }
+    if p.dirty { load_programs(mut p) }
+    p.tone = active_theme()
+    p.tone.english = en
+    let pt = display_point()
+    let area = screen_at(pt).work
+    p.scale = std.num.min(opts.scale,std.num.max(50,std.num.min((area.right-area.left-16)*100/606,(area.bottom-area.top-20)*100/511)).to_u32())
+    let scale = p.scale
+    p.prev = Desk.front()
+    p.mouse = std.u64.MAX
+    app_search(mut p)
+    let w = pixels(606,scale)
+    let h = pixels(app_height(p),scale)
+    let x = area.left+(area.right-area.left-w)/2
+    let y = area.top+(area.bottom-area.top-pixels(511,scale))/3
+    p.module = Win.rich(wide("Msftedit.dll"),0,0x800)
+    if p.module == 0 { launch_hide(mut p,false); return }
+    let shell = Win.create(0x80088,wide("STATIC"),wide("Leaf Launcher"),0x8200030e,x,y,w,h,owner,0,0,0)
+    p.shell = shell
+    if shell == 0 || Desk.subclass(shell,Desk.launch_proc().raw(),1,0) == 0 { launch_hide(mut p,false); return }
+    Desk.accept_folders(shell,1)
+    let edit = Win.create(0,wide("RICHEDIT50W"),wide(""),0x50010080,pixels(66,scale),pixels(30,scale),pixels(454,scale),pixels(28,scale),shell,1,0,0)
+    p.edit = edit
+    if edit == 0 { launch_hide(mut p,false); return }
+    let _ = Win.signal(edit,0x459,1,0)
+    style_note(edit,p.tone,scale,true)
+    let _ = Win.signal(edit,0x435,0,256)
+    let _ = Win.signal(edit,0x445,0,1)
+
+    launch_paint(p)
+    app_tips(mut p)
+    let _ = Desk.alpha(shell,0,if motion { 160 } else { 255 },2)
+    if motion { p.opened = Desk.uptime_ms(); let _ = Win.timer(shell,27,15,0) }
+    let _ = Win.show(shell,5)
+    focus_launch(p)
+    if Desk.front() != shell { let _ = Win.timer(shell,28,55,0) }
+}
+
+priv fn run_app(mut p: LaunchPanel,link: AppLink) needs { Win,Desk,Ole,std.sys.Env,std.sys.Fs } {
+    let path = link.target
+    if (!app_local(path) && !path.starts_with("shell:AppsFolder\\")) || (app_local(path) && Desk.attributes(wide(path)) == 0xffffffff) ||
+        Win.shell(p.shell,0,wide(path),0,0,1) <= 32 {
+        p.notice = tx(p.tone.english,"Не удалось открыть. Проверьте ярлык","Could not open. Check the shortcut")
+        launch_paint(p)
+        return
+    }
+    let order = [path.clone()].to_vec()
+    for target in p.shelf.recent { if target != path && order.len() < 20 { order.push(target.clone()) } }
+    p.shelf.recent = move order
+    store_shelf(mut p)
+    launch_hide(mut p,false)
+}
+
+priv fn launch_select(mut p: LaunchPanel,back: bool,reorder: bool) needs { std.sys.Fs,std.sys.Env } {
+    let n = if p.tile { p.shelf.pins.len() } else { p.hits.len() }
+    if n == 0 { return }
+    let old = p.pos
+    p.pos = if back { (p.pos+n-1)%n } else { (p.pos+1)%n }
+    if p.tile {
+        if reorder { arrange_apps(mut p,old,p.pos) }
+        if p.pos < p.first { p.first = p.pos/5*5 }
+        if p.pos >= p.first+10 { p.first = p.pos/5*5-5 }
+        if p.first+5 >= n && p.first != 0 { p.first -= 5 }
+    } else {
+        if p.top > p.pos { p.top = p.pos }
+        if p.pos >= p.top+launch_capacity(p) { p.top = p.pos+1-launch_capacity(p) }
+    }
+}
+
+priv fn app_at(p: LaunchPanel,x: i32,y: i32) -> u64 {
+    if y >= 18 && y < 70 && x >= 532 && x < 580 { return 30 }
+    if x < 16 || x >= 590 || y < 110 { return std.u64.MAX }
+    let start = app_header(p)+30
+    if y < start {
+        let i = ((y-110)/84*5+(x-16)/116).to_u64()
+        if (x-16)%116 < 108 && (y-110)%84 < 76 && i < app_tiles(p) { return i }
+    } else {
+        let i = ((y-start)/50).to_u64()
+        if i < launch_capacity(p) && p.top+i < p.hits.len() { return i+(if x >= 540 { 20u64 } else { 10u64 }) }
+    }
+    std.u64.MAX
+}
+
+priv fn launch_event(mut p: LaunchPanel,e: Event) needs { Win,Desk,Ole,std.Unsafe,std.sys.Fs,std.sys.Env } {
+    let key = e.wp
+    if e.message == 0x80b5 || e.message == 16 { launch_hide(mut p,false); return }
+    if e.message == 0x113 && key == 28 {
+        let _ = Desk.stop_timer(p.shell,28)
+        if Desk.front() != p.shell {
+            focus_launch(p)
+        }
+        return
+    }
+    if e.message == 0x113 && key == 26 {
+        let _ = Desk.stop_timer(p.shell,26)
+        if app_image_step(mut p) { launch_paint(p) }
+        return
+    }
+    if e.message == 0x113 && key == 27 {
+        let ms = Desk.uptime_ms()-p.opened
+        let _ = Desk.alpha(p.shell,0,(160+eased_pixels(ms,120,95)).to_u8(),2)
+        if ms >= 120 { let _ = Desk.stop_timer(p.shell,27) }
+        return
+    }
+    if e.message == 0x80b7 || e.message == 0x233 {
+        let path = Vec.filled<u16>(32768,0)
+        for i in 0..64 {
+            if Desk.query_folder(key,i.to_u32(),mut path.items.slice_mut(0,32768),32768) == 0 { break }
+            let full = std.sys.utf16_slice_to_utf8(path) ?? ""
+            if app_local(full) && app_pin(p.shelf,full) == std.u64.MAX {
+                pin_app(mut p,AppLink { title: app_label(full),target: full.clone() })
+            }
+        }
+        Desk.finish_folder(key)
+        let _ = Win.set_title(p.edit,wide(""))
+        p.query = ""
+        app_search(mut p)
+        launch_paint(p)
+        return
+    }
+    if e.message == 0x20a {
+        let back = e.wp & 0x80000000 == 0
+        let now = Desk.uptime_ms()
+        p.stride = if p.scroll_up == back && now-p.scroll_ms < 95 { std.num.min(6u64,p.stride+1) } else { 1 }
+        p.scroll_ms = now
+        p.scroll_up = back
+        let box = Bounds {}
+        let _ = Desk.rect(p.shell,mut box)
+        if app_tiles(p) > 0 && e.y-box.top < pixels(app_header(p),p.scale) && p.shelf.pins.len() > 10 {
+            if back { p.first -= std.num.min(p.first,5u64) }
+            else if p.first+10 < p.shelf.pins.len() { p.first += 5 }
+            p.tile = false
+            p.pos = p.top
+        } else if p.hits.len() > launch_capacity(p) {
+            let end = p.hits.len()-launch_capacity(p)
+            p.top = if back { p.top-std.num.min(p.top,p.stride) } else { std.num.min(end,p.top+p.stride) }
+            p.tile = false
+            p.pos = std.num.clamp(p.pos,p.top,p.top+launch_capacity(p)-1)
+        }
+        launch_paint(p)
+        return
+    }
+    if e.message == 0x100 || e.message == 0x104 {
+        let ctrl = Win.key(17) < 0
+        if key == 27 {
+            if p.query.is_empty() { launch_hide(mut p,true) } else { let _ = Win.set_title(p.edit,wide("")) }
+            return
+        }
+        if key >= 49 && key <= 57 && Win.key(18) < 0 && key-49 < p.shelf.pins.len() {
+            let link = p.shelf.pins[key-49].clone()
+            run_app(mut p,link)
+            return
+        }
+        if key == 9 && app_tiles(p) > 0 {
+            p.tile = !p.tile
+            p.pos = if p.tile { p.first } else { p.top }
+            launch_paint(p)
+            return
+        }
+        if key == 38 || key == 40 || (p.tile && (key == 37 || key == 39)) {
+            launch_select(mut p,key == 38 || key == 37,ctrl)
+            launch_paint(p)
+            return
+        }
+        if key == 13 || (key == 80 && ctrl) {
+            if (e.lp & 0x40000000) != 0 { return }
+            let index = if p.tile { p.pos-p.first } else { 10+p.pos-p.top }
+            let .Some(link) = visible_app(p,index) else { return }
+            if key == 13 { run_app(mut p,link) } else { pin_app(mut p,link); launch_paint(p) }
+            return
+        }
+    }
+    if e.hwnd == p.shell && (e.message == 0x200 || e.message == 0x201 || e.message == 0x202 || e.message == 0x205) {
+        let x = (e.lp & 65535).to_i32()*100/p.scale.to_i32()
+        let y = ((e.lp >> 16) & 65535).to_i32()*100/p.scale.to_i32()
+        let at = app_at(p,x,y)
+        if e.message == 0x200 {
+            if p.mouse == e.lp { return }
+            p.mouse = e.lp
+            if at == p.hover { return }
+            p.hover = at
+            if at >= 10 && at < 30 { p.tile = false; p.pos = p.top+at%10 }
+        } else if e.message == 0x201 {
+            p.pressed = at
+            if at < 10 { let _ = Desk.capture(p.shell) }
+            let _ = Win.hot(p.edit)
+            return
+        } else {
+            let from = p.pressed
+            p.pressed = std.u64.MAX
+            if from < 10 { let _ = Desk.ungrab() }
+            if e.message == 0x202 && at != from {
+                if at < 10 && from < 10 { arrange_apps(mut p,p.first+from,p.first+at) }
+            } else if at == 30 { launch_hide(mut p,true); return }
+            else if at < 30 {
+                let .Some(link) = visible_app(p,if at >= 20 { at-10 } else { at }) else { return }
+                if e.message == 0x205 || at >= 20 { pin_app(mut p,link) }
+                else { run_app(mut p,link); return }
+            }
+        }
+        launch_paint(p)
+        return
+    }
+    if e.message != 0x80b6 {
+        let _ = Win.translate(e)
+        let _ = Win.dispatch(e)
+    }
+    if e.message == 0x80b6 || e.message == 0x102 || e.message == 0x100 || e.message == 0x302 {
+        let text = contents(p.edit)
+        if text != p.query { p.query = move text; app_search(mut p); launch_paint(p) }
+    }
+}

@@ -1,0 +1,229 @@
+namespace leaf
+
+// This window only paints a dim veil. Sample the selected pixels after the
+// overlay has closed. Cancel, focus loss and right-click never read pixels.
+@target(os: "windows")
+@c_fn("leaf_SnipWindow")
+pub fn snip_message(hwnd: u64,msg: u32,wp: u64,lp: u64,_id: u64,cursor: u64) -> u64 {
+    provide { std.Unsafe } { provide { Win,Desk } {
+        if msg == 0x20 && cursor != 0 { let _ = Desk.set_cursor(cursor); return 1 }
+        if msg == 0x14 { return 1 }
+        if msg == 16 || msg == 0x1f || msg == 0x215 || msg == 8 || msg == 0x7e {
+            let _ = Win.post(hwnd,0x80e4,0,0)
+            if msg == 16 { return 0 }
+        }
+        Desk.next_proc(hwnd,msg,wp,lp)
+    } }
+}
+
+priv fn signed_mouse(value: u64,limit: i32) -> i32 {
+    let n = (value & 65535).to_i32()
+    std.num.clamp(if n > 32767 { n-65536 } else { n },0,limit)
+}
+
+priv fn selection(start: u64,end: u64,area: Bounds) -> Bounds {
+    let w = area.right-area.left
+    let h = area.bottom-area.top
+    let x = signed_mouse(start,w)
+    let y = signed_mouse(start>>16,h)
+    let a = signed_mouse(end,w)
+    let b = signed_mouse(end>>16,h)
+    Bounds { left: std.num.min(x,a),top: std.num.min(y,b),right: std.num.max(x,a),bottom: std.num.max(y,b) }
+}
+
+priv fn shot_fits(w: i32,h: i32) -> bool {
+    w >= 2 && h >= 2 && w <= 32767 && h <= 32767 && w.to_u64()*h.to_u64() <= 50000000
+}
+
+priv fn shade(dc: u64,box: Bounds) needs { Win } {
+    block(dc,box.left-4,box.top-4,box.right-box.left+8,box.bottom-box.top+8,0x10090c)
+}
+
+priv fn snip_label(screen: Bounds,rect: Bounds) -> Bounds needs { Desk } {
+    let full = screen.right-screen.left
+    let ht = screen.bottom-screen.top
+    let pad = std.num.min(496,full-16)
+    let left = std.num.clamp(-screen.left+(Desk.metric(0)-pad)/2,4,full-pad-4)
+    let top = std.num.clamp(-screen.top+24,4,ht-54)
+    let info = Bounds { left,top,right: left+pad,bottom: top+46 }
+    if rect.top <= info.bottom+4 && rect.bottom >= info.top-4 && rect.right >= info.left && rect.left <= info.right {
+        info.top = if rect.bottom+58 < ht { rect.bottom+8 } else { std.num.max(4,rect.top-54) }
+        info.bottom = info.top+46
+    }
+    info
+}
+
+priv fn mark_selection(hwnd: u64,screen: Bounds,rect: Bounds,previous: Bounds,dragging: bool,font: u64,initial: bool,english: bool) needs { Win,Desk } {
+    let win = Win.get_dc(hwnd)
+    if win == 0 { return }
+    defer { let _ = Win.release_dc(hwnd,win) }
+    let full = screen.right-screen.left
+    let ht = screen.bottom-screen.top
+    let w = rect.right-rect.left
+    let h = rect.bottom-rect.top
+    let info = snip_label(screen,rect)
+    let pad = info.right-info.left
+    let _ = Win.bg(win,1)
+    let old = Win.select(win,font)
+    if initial { block(win,0,0,full,ht,0x10090c) }
+    else { shade(win,previous); shade(win,snip_label(screen,previous)) }
+    let words = if dragging { tx(english,"$w x $h    ·    Esc  Отмена","$w x $h    ·    Esc  Cancel") } else { tx(english,"Выделите область    ·    Esc  Отмена","Select region    ·    Esc  Cancel") }
+    if dragging {
+        block(win,rect.left-3,rect.top-3,w+6,h+6,bgr(Tints {}.accent))
+        if w > 0 && h > 0 { block(win,rect.left,rect.top,w,h,0x010203) }
+
+    }
+    if !dragging || rect.bottom < info.top || rect.top > info.bottom || rect.left > info.right || rect.right < info.left {
+        round_box(win,info.left,info.top,pad,46,22,0x191016)
+        round_box(win,info.left+18,info.top+14,4,18,3,bgr(Tints {}.accent))
+        let _ = Win.ink(win,0xf3eeff)
+        let _ = Win.text(win,wide(words),-1,mut info,0x8825)
+    }
+    let _ = Win.select(win,old)
+}
+
+priv fn pick_region(area: Bounds,fixture: u32,english: bool) -> Bounds needs { Win,Desk } {
+    let w = area.right-area.left
+    let h = area.bottom-area.top
+    if w < 64 || h < 64 || w > 32767 || h > 32767 { return Bounds {} }
+    let win = Win.create(0x80088,wide("STATIC"),wide(tx(english,"Снимок области","Capture region")),0x80000100,area.left,area.top,w,h,0,0,0,0)
+    if win == 0 { return Bounds {} }
+    defer { let _ = Win.close(win) }
+    let cursor = Desk.load_cursor(0,32515)
+    if Desk.subclass(win,Desk.snip_proc().raw(),1,cursor) == 0 || Desk.alpha(win,0x010203,160,3) == 0 { return Bounds {} }
+    let face = Win.font(-18,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans SemiBold"))
+    defer { if face != 0 { let _ = Win.delete(face) } }
+    if fixture == 0 {
+        let _ = Win.show(win,5)
+        let _ = Win.focus(win)
+        let _ = Win.hot(win)
+        if cursor != 0 { let _ = Desk.set_cursor(cursor) }
+        if Desk.front() != win { return Bounds {} }
+    } else {
+        let _ = Win.post(win,0x201,1,222+136*65536)
+        let _ = Win.post(win,0x200,1,36+80*65536)
+        let _ = Win.post(win,0x200,1,18+24*65536)
+        if fixture == 1 { let _ = Win.post(win,0x202,0,18+24*65536) }
+        else if fixture == 2 { let _ = Win.post(win,0x100,27,0) }
+        else if fixture == 3 { let _ = Win.post(win,0x204,0,0) }
+        else { let _ = Win.signal(win,8,0,0) }
+    }
+    let e = Event {}
+    let down = false
+    let point: u64 = 0
+    let last = Bounds {}
+    mark_selection(win,area,last,last,false,face,true,english)
+    defer { if down && fixture == 0 { let _ = Desk.ungrab() } }
+    while Win.exists(win) != 0 && Win.get(mut e,0,0,0) > 0 {
+        if e.message == 16 || e.message == 0x80e4 || e.message == 0x204 || (e.message == 0x100 && e.wp == 27) { break }
+        if e.message == 0x201 && !down {
+            point = e.lp
+            if fixture == 0 { let _ = Desk.capture(win) }
+            down = true
+            continue
+        }
+        if e.message == 0x200 && down {
+            let box = selection(point,e.lp,area)
+            mark_selection(win,area,box,last,true,face,false,english)
+            last = box
+            continue
+        }
+        if e.message == 0x202 && down {
+            let box = selection(point,e.lp,area)
+            if !shot_fits(box.right-box.left,box.bottom-box.top) { break }
+            return Bounds { left: box.left+area.left,top: box.top+area.top,right: box.right+area.left,bottom: box.bottom+area.top }
+        }
+        let _ = Win.translate(e)
+        let _ = Win.dispatch(e)
+        if e.message == 15 { mark_selection(win,area,last,last,down,face,true,english) }
+    }
+    Bounds {}
+}
+
+priv fn encode_shot(src: u64,rect: Bounds,path: str,layered: bool) -> bool needs { Win,Desk } {
+    let w = rect.right-rect.left
+    let h = rect.bottom-rect.top
+    if !shot_fits(w,h) || src == 0 { return false }
+    let bitmap = Win.bitmap(src,w,h)
+    if bitmap == 0 { return false }
+    defer { let _ = Win.delete(bitmap) }
+    let dc = Win.buffer(src)
+    if dc == 0 { return false }
+    defer { let _ = Win.free_dc(dc) }
+    let old = Win.select(dc,bitmap)
+    if old == 0 || old == std.u64.MAX { return false }
+    let ok = Desk.blit(dc,0,0,w,h,src,rect.left,rect.top,if layered { 0x40cc0020 } else { 0xcc0020 })
+    let _ = Win.select(dc,old)
+    if ok == 0 { return false }
+    let token = Tick {}
+    if Desk.start_png(mut token,[1,0,0],0) != 0 { return false }
+    defer Desk.stop_png(token.value)
+    let image = Tick {}
+    if Desk.to_png(bitmap,0,mut image) != 0 || image.value == 0 { return false }
+    defer { let _ = Desk.free_png(image.value) }
+    let encoder = Guid { a: 0x557cf406,b: 0x11d31a04,c: 0x2ef31ef80000739a }
+    Desk.save_png(image.value,wide(path),mut encoder,0) == 0
+}
+
+priv fn load_shot(path: str) -> u64 needs { Desk } {
+    let token = Tick {}
+    if path.is_empty() || Desk.start_png(mut token,[1,0,0],0) != 0 { return 0 }
+    defer Desk.stop_png(token.value)
+    let image = Tick {}
+    if Desk.open_png(wide(path),mut image) != 0 || image.value == 0 { return 0 }
+    defer { let _ = Desk.free_png(image.value) }
+    let w = Tick {}
+    let h = Tick {}
+    if Desk.bitmap_width(image.value,mut w) != 0 || Desk.bitmap_height(image.value,mut h) != 0 || w.value > 32767 || h.value > 32767 || !shot_fits(w.value.to_i32(),h.value.to_i32()) { return 0 }
+    let bitmap = Tick {}
+    if Desk.from_png(image.value,mut bitmap,0xff000000) == 0 { bitmap.value } else { 0 }
+}
+
+priv fn copy_shot(hwnd: u64,path: str) -> bool needs { Win,Desk } {
+    let bitmap = load_shot(path)
+    if bitmap == 0 { return false }
+    if Win.clipboard(hwnd) == 0 { let _ = Win.delete(bitmap); return false }
+    defer { let _ = Win.end_clipboard() }
+    if Win.empty_clipboard() == 0 || Win.write_clipboard(2,bitmap) == 0 { let _ = Win.delete(bitmap); return false }
+    true
+}
+
+priv fn win_shot(all: bool) -> u8 needs { Win,Desk,std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    let lock = Win.mutex(0,0,wide("Local\\LeafBloodSnapshot"))
+    let code = Win.error()
+    if lock == 0 { return 1 }
+    defer { let _ = Win.release(lock) }
+    if code == 183 { return 0 }
+    if Desk.dpi_mode(std.u64.MAX-3) == 0 { let _ = Win.dpi() }
+    let at = Tick {}
+    if Desk.cursor(mut at) == 0 { return 1 }
+    let area = Bounds { left: Desk.metric(76),top: Desk.metric(77) }
+    area.right = area.left+Desk.metric(78)
+    area.bottom = area.top+Desk.metric(79)
+    let rect = if all { screen_at(at.value).bounds } else { pick_region(area,0,english_ui()) }
+    if !shot_fits(rect.right-rect.left,rect.bottom-rect.top) { return if all { 2 } else { 0 } }
+    let dir = shot_dir()
+    let name = next_shot()
+    if dir.is_empty() || !shot_name(name) || (try std.sys.Fs.make_dir_all(dir)).is_err() { return 3 }
+    let temp = "$dir/.$name"
+    if std.sys.Fs.exists(temp) ?? true { return 4 }
+    defer delete_derived(temp)
+    let _ = Desk.flush()
+    let screen = Win.get_dc(0)
+    if screen == 0 { return 5 }
+    let saved = encode_shot(screen,rect,temp,true)
+    let _ = Win.release_dc(0,screen)
+    if !saved || !finish_shot(dir,name) { return 6 }
+    let bar = Win.find(0,wide("Leaf Blood Bar"))
+    if bar != 0 { let _ = Win.post(bar,0x8069,0,0) }
+    0
+}
+
+test "Leaf capture clips at virtual desktop edges in every drag direction" {
+    let area = Bounds { left: -1920,top: -240,right: 1600,bottom: 960 }
+    let inside = selection(700+720*65536,30+16*65536,area)
+    assert inside.left == 30 && inside.top == 16 && inside.right == 700 && inside.bottom == 720
+    let edge = selection(65533+65530*65536,4096+2304*65536,area)
+    assert edge.left == 0 && edge.top == 0 && edge.right == 3520 && edge.bottom == 1200
+    assert !shot_fits(1,768) && !shot_fits(17000,16000) && shot_fits(7680,4320)
+}

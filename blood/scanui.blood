@@ -1,0 +1,134 @@
+namespace leaf
+
+@derive(Copy,Eq)
+priv enum JobState { Idle,Reading,Ready,Writing }
+
+priv struct ScanUI {
+    stage: JobState = .Idle
+    stem: str = ""
+    id: u64 = 0
+    revision: u64 = 0
+    started: u64 = 0
+    progress: ScanProgress = ScanProgress {}
+    close_after: bool = false
+}
+
+priv fn scanning(s: State) -> bool {
+    s.job.stage is .Reading || s.job.stage is .Writing
+}
+
+priv fn launch_worker(id: u64,apply: bool) -> bool needs { std.sys.Process } {
+    let path = std.sys.Process.self_path() ?? ""
+    if path.is_empty() || id == 0 { return false }
+    let cmd = std.sys.command(path)
+    cmd.args = [if apply { "--scan-apply=$id" } else { "--scan-work=$id" }]
+    detached(cmd)
+}
+
+priv fn forget_scan(mut s: State) needs { std.sys.Fs } {
+    discard_scan(s.job.stem)
+    s.job = ScanUI {}
+    s.plan = Plan {}
+    s.start = 0
+    s.preview = 0
+}
+
+priv fn start_scan(mut s: State,diary: bool) needs { std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Process } {
+    if scanning(s) { return }
+    forget_scan(mut s)
+    let base = folder()
+    let id = std.perf.now_ns()
+    let stem = job_stem(base,id)
+    if s.source.trim().is_empty() { s.status = "Укажите путь к источнику"; return }
+    if s.locked || stem.is_empty() || (try std.sys.Fs.make_dir_all("$base/jobs")).is_err() { s.status = "Не удалось создать временную папку"; return }
+    prune_scans(base)
+    let request = ScanInput { revision: s.data.revision,created: std.sys.Clock.wall().ns,source: s.source.clone(),diary }
+    if (std.sys.Fs.exists("$stem.request") ?? true) || (try replace_text("$stem.request",std.json.encode(request))).is_err() {
+        s.status = "Не удалось создать задание"
+        return
+    }
+    if !launch_worker(id,false) { discard_scan(stem); s.status = "Не удалось начать проверку"; return }
+    s.job = ScanUI { stage: .Reading,revision: request.revision,stem: move stem,id,started: id }
+    s.status = ""
+}
+
+priv fn submit_scan(mut s: State) needs { std.sys.Fs,std.sys.Process } {
+    if !(s.job.stage is .Ready) || s.locked || !can_import(s.plan) { s.status = "Выберите данные для импорта"; return }
+    let stem = s.job.stem
+    let choice = selected_items(s.plan,s.job.revision)
+    if (try replace_text("$stem.choices",std.json.encode(choice))).is_err() || !launch_worker(s.job.id,true) {
+        s.status = "Не удалось передать выбранные ссылки"
+        return
+    }
+    s.job.stage = .Writing
+    s.job.started = std.perf.now_ns()
+    s.status = ""
+}
+
+priv fn preview_page(mut s: State,tab: u64,start: u64) needs { std.sys.Fs } {
+    if !(s.job.stage is .Ready) || tab > 5 || start%40 != 0 { return }
+    if tab == 0 && !s.plan.thin.is_empty() {
+        let stem = s.job.stem
+        if (try next_preview("$stem.preview",mut s.plan,start)).is_err() {
+            s.status = "Страница недоступна. Повторите проверку."
+            return
+        }
+    }
+    s.start = start
+    s.preview = tab
+}
+
+priv fn poll_scan(mut s: State,mut cmds: ui.Cmds<Msg>) needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    if !scanning(s) { return }
+    let stem = s.job.stem
+    let apply = s.job.stage is .Writing
+    let path = if apply { "$stem.confirm" } else { "$stem.result" }
+    if !(std.sys.Fs.exists(path) ?? false) {
+        if std.perf.now_ns()-s.job.started > 1200000000000 {
+            forget_scan(mut s)
+            refresh(mut s)
+            s.status = "Нет ответа от обработчика. Данные перечитаны."
+        } else if !apply {
+            let text = std.sys.Fs.read_text("$stem.request.progress") ?? ""
+            if !text.is_empty() { s.job.progress = std.json.decode<ScanProgress>(text) ?? ScanProgress {} }
+        }
+        return
+    }
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let result = std.json.decode<ScanResponse>(text) ?? ScanResponse { message: "Нет ответа от обработчика" }
+    let close = s.job.close_after
+    if !result.ok || apply {
+        forget_scan(mut s)
+        refresh(mut s)
+        if result.ok && !s.locked { navigate(mut s,.Library) }
+        if !s.locked { s.status = result.message.clone() }
+        if close && result.ok { cmds.send(.Closing) }
+        return
+    }
+    if (try first_preview("$stem.preview",s.job.revision)) is .Ok { value: plan } {
+        s.plan = move plan
+        s.job.stage = .Ready
+        s.status = ""
+        s.preview = if !s.plan.thin.is_empty() { 0u64 } else if !s.plan.days.is_empty() { 3u64 } else if !s.plan.groups.is_empty() { 1u64 } else if !s.plan.issues.is_empty() { 2u64 } else { 4u64 }
+    } else {
+        forget_scan(mut s)
+        s.status = "Не удалось открыть предпросмотр"
+    }
+}
+
+priv fn scan_screen(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId) {
+    if s.job.stage is .Writing {
+        v.text("save",tx(s.english,"Сохраняю выбранные данные и резервную копию…","Saving selection and backup…"),ink)
+        v.text("hint",if s.job.close_after { tx(s.english,"Окно закроется после завершения записи","This window will close after saving.") } else { tx(s.english,"Остальные окна Leaf остаются доступны","Other windows remain available.") },dim)
+        return
+    }
+    let files = s.job.progress.files
+    let links = s.job.progress.links
+    let days = s.job.progress.days
+    let skipped = s.job.progress.skipped
+    v.row("reading",ui.Box { align: .Center,gap: 12.0 }) { mut v =>
+        v.text_box("stats",tx(s.english,"Проверяю…    Файлов $files    ·    ссылок $links    ·    записей $days    ·    пропусков $skipped","Scanning…   $files files   ·   $links links   ·   $days notes   ·   $skipped skipped"),.Fill,.Fixed(28.0),ink)
+        v.button_styled("cancel",tx(s.english,"Отменить","Cancel"),normal,.StopScan)
+    }
+    v.text("hint",tx(s.english,"Сначала проверьте список. Запись в библиотеку начнётся после подтверждения.","Review the selection before saving."),dim)
+}

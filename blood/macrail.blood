@@ -1,0 +1,428 @@
+namespace leaf
+
+@derive(std.Json)
+priv struct AppleTransfer {
+    x: u64 = 0
+    inside: bool = false
+    urls: Vec<str> = []
+    title: str = ""
+    too_many: bool = false
+}
+
+priv fn append_apple(mut drop: AppleTransfer,raw: str,label: str) {
+    if drop.too_many || raw.len() > 8192 { return }
+    let url = address(raw)
+    if url.is_empty() { return }
+    let name = label.trim()
+    let named = name.len() <= 512 && !name.is_empty() && clean(name)
+    for i in 0..drop.urls.len() {
+        if address(drop.urls[i]) == url {
+            if i == 0 && named && drop.title.is_empty() { drop.title = name.clone() }
+            return
+        }
+    }
+    if drop.urls.len() >= 99 { drop.too_many = true; return }
+    if named && drop.urls.is_empty() { drop.title = name.clone() }
+    drop.urls.push(raw.trim())
+}
+
+priv fn append_plain_apple(mut drop: AppleTransfer,raw: str,list: bool) {
+    if list {
+        for line in raw.split("\n") {
+            if !line.trim().starts_with("#") { append_apple(mut drop,line.trim(),"") }
+            if drop.too_many { break }
+        }
+        return
+    }
+    for url in drop_urls(raw,false) { append_apple(mut drop,url,"") }
+}
+
+test "Safari transfer coalesces representations and rejects hidden, file and credential addresses" {
+    let transfer = AppleTransfer {}
+    append_apple(mut transfer,"https://Example.org:443/Case","")
+    append_apple(mut transfer,"https://example.org/Case","Закладка")
+    append_plain_apple(mut transfer,"# https://example.net/hide\r\nhttps://second.org\r\nfile:///tmp/other\r\nhttps://a:b@example.net",true)
+    append_plain_apple(mut transfer,"Сайт https://example.org/Case и [Страница](https://four.example.org/doc)",false)
+    assert transfer.urls.len() == 3 && transfer.title == "Закладка" && !transfer.too_many
+    assert transfer.urls[0] == "https://Example.org:443/Case" && transfer.urls[2] == "https://four.example.org/doc"
+    for i in 0..96 { append_apple(mut transfer,"https://extra.org/$i","") }
+    assert transfer.urls.len() == 99 && !transfer.too_many
+    append_apple(mut transfer,"https://more.org","")
+    assert transfer.too_many && transfer.urls.len() == 99
+}
+
+@derive(Copy,Eq)
+pub enum RailCommand {
+    Watch,Home,Options,Open,Copy,Edit,Left,Right,Unpin,Trash,Close,
+    Undo,Pick,Previous,Next,Add,Default,Focus,Blur,Jump,PreviousPin,NextPin,Apps,Status,Above,MoreApps,AppHint
+}
+
+@derive(Copy,Eq)
+priv enum RailMenu { Closed,Home,Options,Batch,Fallback }
+
+priv struct Rail {
+    shortcut: str = ""
+    note_binding: u64 = 0
+    accepts_urls: bool = false
+    bar_binding: bool = false
+    apps: MacStrip = MacStrip {}
+    pins: Vec<Link> = []
+    width: f32 = 844.0
+    area: ui.Rect = ui.Rect { x: 0.0,y: 0.0,w: 0.0,h: 0.0 }
+    hover: Hover = Hover { spare: true }
+    menu: RailMenu = .Closed
+    selected: u64 = 0
+    peek: u64 = 0
+    tip_seq: u64 = 0
+    tip_ready: bool = false
+    ready: bool = false
+    blurable: bool = false
+    raise: bool = false
+    select_bar: bool = false
+    help: str = ""
+    browser: str = ""
+    stamp: i64 = 0
+    clock: str = ""
+    undo: UndoDrop = UndoDrop {}
+    batch: AppleTransfer = AppleTransfer {}
+    checked: Vec<bool> = []
+    place: Placement = Placement {}
+    first: u64 = 0
+    hint: str = ""
+    seq: u64 = 0
+    pulse_start: u64 = 0
+    pulse_pin: u64 = 0
+    pulse_ms: u64 = 0
+}
+
+priv fn rail_command(what: RailCommand,id: u64) -> Msg { .Rail { what,id } }
+
+priv fn rail_capacity(width: f32) -> u64 {
+    if width < 500.0 { return 0 }
+    std.num.min(8u64,((width-458.0)/47.0).to_u64())
+}
+
+priv fn rail_origin(r: Rail,w: f32,h: f32,dock: bool,near: bool) -> Option<ui.app.Point> {
+    let a = r.area
+    if a.w < 1.0 || a.h < 1.0 { return .None }
+    let y = if dock { 8.0 } else if near { 72.0 } else { (a.h-h)/2.0 }
+    if r.apps.options.top && (dock || near) { y = a.h-h-y }
+    .Some(ui.app.Point.new(a.x+std.num.max(0.0,(a.w-w)/2.0),a.y+std.num.clamp(y,0.0,std.num.max(0.0,a.h-h-8.0))))
+}
+
+priv fn rail_anchor(r: Rail,id: u64,w: f32,h: f32) -> Option<ui.app.Point> {
+    let point = rail_origin(r,w,h,false,true)
+    let i = rail_index(r,id)
+    if id == 0 || i >= r.pins.len() { return point }
+    if point is .Some(origin) {
+        let a = r.area
+        let left = a.x+std.num.max(0.0,(a.w-r.width)/2.0)
+        let x = left+172.0+i.to_f32()*47.0-w/2.0
+        return .Some(ui.app.Point.new(std.num.clamp(x,a.x,a.x+std.num.max(0.0,a.w-w)),origin.y))
+    }
+    .None
+}
+
+priv fn rail_target(mut hover: Hover,x: u64,pins: Vec<Link>) {
+    let pos = if x < 150 { 0u64 } else { x-150 }
+    let i = pos/47
+    hover.outside = true
+    hover.into = x >= 150 && i < pins.len() && pins[i].url.is_empty() && pos%47 >= 5 && pos%47 <= 39
+    hover.slot = if hover.into { i } else { std.u64.MAX }
+    hover.gap = if hover.into { std.u64.MAX } else { std.num.min(pins.len(),(pos+23)/47) }
+}
+
+priv fn rail_placement(hover: Hover,pins: Vec<Link>) -> Placement {
+    if hover.into && hover.slot < pins.len() { return Placement { folder: pins[hover.slot].id,pin: false } }
+    Placement { pin: false,before: if hover.gap < pins.len() { pins[hover.gap].id } else { 0 } }
+}
+
+priv fn rail_index(r: Rail,id: u64) -> u64 {
+    for i in 0..r.pins.len() { if r.pins[i].id == id { return i } }
+    r.pins.len()
+}
+
+priv fn close_rail(mut r: Rail) {
+    r.menu = .Closed
+    r.peek = 0
+    r.blurable = false
+    r.batch = AppleTransfer {}
+    r.checked = []
+    r.browser = ""
+    r.first = 0
+    r.hover.drag = std.u64.MAX
+    clear_target(mut r.hover)
+}
+
+priv fn rail_refresh(mut s: State,force: bool) needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    let stamp = version_stamp()
+    let full: f32 = if s.rail.apps.options.apps { 1148.0 } else { 844.0 }
+    let w = if s.rail.area.w < 1.0 { 844.0 } else { std.num.clamp(s.rail.area.w-16.0,320.0,full) }
+    s.rail.clock = clock_text()
+    if force || !s.rail.ready || s.rail.stamp != stamp || s.rail.width != w {
+        s.rail.ready = true
+        s.rail.stamp = stamp
+        s.rail.width = w
+        s.rail.pins = current_pins(rail_capacity(w),mut s.rail.hover)
+        if rail_index(s.rail,s.rail.selected) >= s.rail.pins.len() { s.rail.selected = 0 }
+    }
+    if (!s.visible || !(s.page is .Add)) && !s.dirty && s.job.stage is .Idle && s.stamp != stamp { refresh(mut s) }
+}
+
+priv fn rail_feedback(mut r: Rail,label: str,mut cmds: ui.Cmds<Msg>) {
+    r.hint = label.clone()
+    r.seq += 1
+    cmds.after(std.time.millis(if r.undo.revision == 0 { 2700 } else { 5000 }),.RailClear { seq: r.seq })
+}
+
+priv fn rail_change(mut s: State,move change: RailChange,mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    let undo = UndoDrop {}
+    let ok = write_rail(change,mut undo)
+    let label = if !ok { "Не сохранено. Проверьте изменения" }
+        else { match change {
+            .Drop { .. } => "Сохранено в Leaf"
+            .Revert { .. } => "Добавление отменено"
+            .Move { into: true, .. } => "Добавлено в папку"
+            .Move { .. } => "Порядок сохранён"
+            .Remove { trash: true, .. } => "В корзине"
+            _ => "Снято с панели"
+        } }
+    if ok || !(s.rail.menu is .Batch) { close_rail(mut s.rail) }
+    if ok { s.rail.undo = move undo }
+    rail_refresh(mut s,true)
+    if ok && use_motion(s) {
+        let id = match change {
+            .Drop { place,.. } => {
+                let at = highlight_drop(s.rail.pins,s.rail.undo,place.folder)
+                if at < s.rail.pins.len() { s.rail.pins[at].id } else { 0u64 }
+            }
+            .Move { id,target,into } => if into { target } else { id }
+            _ => 0u64
+        }
+        if id > 0 {
+            let started = std.perf.now_ns()
+            s.rail.pulse_pin = id
+            s.rail.pulse_start = started
+            s.rail.pulse_ms = 0
+            cmds.after(std.time.millis(16),.RailPulse { started })
+        }
+    }
+    rail_feedback(mut s.rail,label,mut cmds)
+}
+
+priv fn rail_transfer(mut s: State,move incoming: AppleTransfer,commit_drop: bool,mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    if !incoming.inside { clear_target(mut s.rail.hover); return }
+    if s.rail.menu is .Batch {
+        if commit_drop { rail_feedback(mut s.rail,"Сначала завершите выбор ссылок",mut cmds) }
+        return
+    }
+    rail_target(mut s.rail.hover,incoming.x,s.rail.pins)
+    if !commit_drop { return }
+    let place = rail_placement(s.rail.hover,s.rail.pins)
+    close_rail(mut s.rail)
+    if incoming.too_many || incoming.urls.len() > 99 { rail_feedback(mut s.rail,"За один раз можно добавить до 99 ссылок",mut cmds); return }
+    if incoming.urls.is_empty() { rail_feedback(mut s.rail,tx(s.english,"Не найден адрес HTTP или HTTPS","No HTTP or HTTPS address found"),mut cmds); return }
+    if incoming.urls.len() == 1 {
+        rail_change(mut s,.Drop { urls: incoming.urls.clone(),title: incoming.title.clone(),place },mut cmds)
+        return
+    }
+    s.rail.place = place
+    s.rail.menu = .Batch
+    s.rail.checked = Vec.filled<bool>(incoming.urls.len(),true)
+    s.rail.batch = move incoming
+}
+
+// Moving a pin to another visible slot removes the source before
+// inserting it. To the right, the final gap follows the target.
+priv fn rail_reorder(mut hover: Hover,x: u64,slot: u64,pins: Vec<Link>) -> u64 {
+    if slot >= pins.len() { return slot }
+    rail_target(mut hover,x,pins)
+    if hover.into && !pins[slot].url.is_empty() { return hover.slot }
+    let index = if x < 150 { 0u64 } else { std.num.min(pins.len()-1,(x-150)/47) }
+    hover.into = false
+    hover.slot = std.u64.MAX
+    hover.gap = if index == slot { std.u64.MAX } else if index > slot { index+1 } else { index }
+    index
+}
+
+priv fn rail_drag(mut s: State,id: u64,ev: ui.DragEvent,mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    if s.rail.menu is .Batch { return }
+    if ev.kind is .Start {
+        close_rail(mut s.rail)
+        s.rail.hover.drag = id
+        return
+    }
+    if s.rail.hover.drag != id { return }
+    let slot = rail_index(s.rail,id)
+    if slot >= s.rail.pins.len() || ev.kind is .Cancel {
+        s.rail.hover.drag = std.u64.MAX
+        clear_target(mut s.rail.hover)
+        return
+    }
+    let outside = ev.x < 0.0 || ev.x >= s.rail.width || ev.y < 0.0 || ev.y >= 56.0
+    let moved = s.rail.hover.outside || ev.dx*ev.dx+ev.dy*ev.dy > 16.0
+    let index = if moved { rail_reorder(mut s.rail.hover,std.num.clamp(ev.x,0.0,s.rail.width).to_u64(),slot,s.rail.pins) } else { slot }
+    if !(ev.kind is .End) { return }
+    let in_folder = s.rail.hover.into
+    s.rail.hover.drag = std.u64.MAX
+    clear_target(mut s.rail.hover)
+    if outside { return }
+    if !moved { cmds.send(rail_command(.Open,id)); return }
+    if slot == index { return }
+    let target = s.rail.pins[index].id
+    rail_change(mut s,.Move { id,target,into: in_folder },mut cmds)
+}
+
+test "first-screen placement observes the Dock, signed coordinates and limited width" {
+    let rail = Rail { area: ui.Rect { x: -1450.0,y: 60.0,w: 1440.0,h: 840.0 } }
+    assert rail_capacity(844.0) == 8 && rail_capacity(600.0) == 3 && rail_capacity(470.0) == 0
+    let .Some(pt) = rail_origin(rail,844.0,56.0,true,false) else { assert false; return }
+    assert pt.x == -1152.0 && pt.y == 68.0
+    let .Some(popup) = rail_origin(rail,414.0,410.0,false,true) else { assert false; return }
+    assert popup.y == 132.0 && popup.x == -937.0
+}
+
+test "bar hit testing maps visible links and folders to stable IDs" {
+    let list: Vec<Link> = [Link { id: 8,url: "https://example.org",title: "Site",pinned: true },
+        Link { id: 41,url: "",group: "Design",title: "Design",pinned: true }]
+    let h = Hover {}
+    rail_target(mut h,149,list)
+    assert rail_placement(h,list).before == 8
+    rail_target(mut h,185,list)
+    assert rail_placement(h,list).before == 41
+    rail_target(mut h,211,list)
+    assert rail_placement(h,list).folder == 41 && !rail_placement(h,list).pin
+    rail_target(mut h,260,list)
+    assert rail_placement(h,list).before == 0 && !rail_placement(h,list).pin
+    assert rail_reorder(mut h,211,0,list) == 1 && h.into
+    assert rail_reorder(mut h,241,0,list) == 1 && !h.into && h.gap == 2
+    assert rail_reorder(mut h,170,1,list) == 0 && !h.into && h.gap == 0
+    assert rail_reorder(mut h,211,1,list) == 1 && !h.into && h.gap == std.u64.MAX
+}
+
+priv fn rail_switch(mut s: State) -> bool needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    s.rail.raise = true
+    if !remote_guard(mut s,.Go { page: .Library }) { return false }
+    if s.visible && s.page is .Add && bookmark_changed(s) {
+        s.status = "Сначала сохраните или отмените правку"
+        return false
+    }
+    if s.dirty { save_day(mut s,false); if s.dirty { return false } }
+    rail_refresh(mut s,false)
+    if s.locked { return false }
+    close_rail(mut s.rail)
+    s.capture = false
+    s.initial = true
+    true
+}
+
+priv fn rail_site(mut s: State,what: RailCommand,id: u64,mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,ui.WindowHost } {
+    let i = rail_index(s.rail,id)
+    if i >= s.rail.pins.len() { close_rail(mut s.rail); rail_feedback(mut s.rail,"Закрепление изменилось",mut cmds); return }
+    let is_folder = s.rail.pins[i].url.is_empty()
+    if what is .Options {
+        close_rail(mut s.rail)
+        s.rail.menu = .Options
+        s.rail.selected = id
+        return
+    }
+    if what is .Left || what is .Right {
+        let back = what is .Left
+        if (back && i == 0) || (!back && i+1 == s.rail.pins.len()) { return }
+        let target = s.rail.pins[if back { i-1 } else { i+1 }].id
+        rail_change(mut s,.Move { id,target,into: false },mut cmds)
+        return
+    }
+    if what is .Unpin || what is .Trash {
+        rail_change(mut s,.Remove { id,group: is_folder,trash: what is .Trash },mut cmds)
+        return
+    }
+    let current = find_item("",id)
+    close_rail(mut s.rail)
+    if current is .Some(item) && item.pinned && !item.trashed && valid_external(item.url) {
+        if item.url != s.rail.pins[i].url { rail_refresh(mut s,true); rail_feedback(mut s.rail,"Адрес изменился. Повторите выбор",mut cmds); return }
+        if what is .Copy {
+            let success = ui.engine.host_clipboard_write(s.bar_host,item.url)
+            rail_feedback(mut s.rail,if success { "Адрес скопирован" } else { "Не удалось скопировать" },mut cmds)
+        } else if what is .Edit {
+            if !rail_switch(mut s) { return }
+            navigate(mut s,.Add)
+            if s.catalog.active && full_index(s.data,id) >= s.data.links.len() { s.data.links.push(item.clone()) }
+            let index = full_index(s.data,id)
+            if index >= s.data.links.len() { return }
+            begin_edit(mut s,index)
+            s.capture = true
+        } else if !launch(item.url) {
+            s.rail.selected = id
+            s.rail.browser = item.url.clone()
+            s.rail.menu = .Fallback
+        }
+        return
+    }
+    rail_refresh(mut s,true)
+    rail_feedback(mut s.rail,"Закладка больше не закреплена",mut cmds)
+}
+
+priv fn rail_action(mut s: State,what: RailCommand,id: u64,mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,ui.WindowHost } {
+    if !s.floating { return }
+    match what {
+        .Watch => rail_refresh(mut s,false)
+        .AppHint => { s.rail.apps.over = id; delay_rail_tip(mut s.rail,id,mut cmds) }
+        .MoreApps => {
+            s.rail.apps.start = app_next(s.rail.apps.total,s.rail.apps.start,s.rail.apps.items.len())
+            s.rail.apps.refresh = true
+        }
+        .Apps | .Status | .Above => {
+            let options = s.rail.apps.options
+            if what is .Apps { options.apps = !options.apps }
+            if what is .Status { options.tray_icons = !options.tray_icons }
+            if what is .Above { options.top = !options.top }
+            if remember(options) {
+                s.rail.apps.options = options
+                s.rail.apps.refresh = true
+                rail_refresh(mut s,false)
+                s.status = "Настройки панели сохранены"
+            } else { s.status = "Не удалось записать настройки панели" }
+        }
+        .Focus => s.rail.blurable = true
+        .Blur => { if s.rail.blurable { close_rail(mut s.rail) } }
+        .Close => { close_rail(mut s.rail); s.rail.hover.keyboard = false }
+        .Home => { close_rail(mut s.rail); s.rail.menu = .Home }
+        .Jump => {
+            s.rail.select_bar = true
+            s.rail.hover.keyboard = true
+            if !s.rail.pins.is_empty() { s.rail.selected = s.rail.pins[0].id }
+            else { s.rail.menu = .Home }
+        }
+        .NextPin | .PreviousPin => {
+            let count = s.rail.pins.len()
+            if count == 0 { return }
+            let index = rail_index(s.rail,s.rail.selected)
+            s.rail.hover.keyboard = true
+            s.rail.selected = s.rail.pins[if index >= count { 0 } else if what is .PreviousPin { (index+count-1)%count } else { (index+1)%count }].id
+        }
+        .Default => {
+            let sent = open_default_mac(s.rail.browser)
+            if sent { close_rail(mut s.rail) } else { rail_feedback(mut s.rail,"Не удалось открыть ссылку",mut cmds) }
+        }
+        .Undo => {
+            if s.rail.undo.revision == 0 { return }
+            let previous = move s.rail.undo
+            s.rail.undo = UndoDrop {}
+            rail_change(mut s,.Revert { undo: move previous },mut cmds)
+        }
+        .Pick => { if id < s.rail.checked.len() { s.rail.checked[id] = !s.rail.checked[id] } }
+        .Previous => { if s.rail.first >= 6 { s.rail.first -= 6 } }
+        .Next => { if s.rail.first+6 < s.rail.checked.len() { s.rail.first += 6 } }
+        .Add => {
+            if !(s.rail.menu is .Batch) { return }
+            let urls: Vec<str> = []
+            for i in 0..s.rail.checked.len() { if s.rail.checked[i] { urls.push(s.rail.batch.urls[i].clone()) } }
+            if urls.is_empty() { return }
+            let place = s.rail.place
+            place.pin = false
+            rail_change(mut s,.Drop { urls: move urls,title: "",place },mut cmds)
+        }
+        _ => rail_site(mut s,what,id,mut cmds)
+    }
+}

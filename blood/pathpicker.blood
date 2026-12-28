@@ -1,0 +1,163 @@
+namespace leaf
+
+// Windows source picker lives in the same window and never opens Explorer,
+// launches a file or reads its contents. Import still needs confirmation.
+@derive(Copy)
+pub enum PathAction { Cancel, Go, Parent, Home, Drives, Open, Use, Page }
+
+priv struct LocationRow { name: str,folder: bool,folded: str }
+priv struct LocalPicker {
+    opened: bool = false
+    kind: ChoosePath = .File
+    location: str = ""
+    edit: str = ""
+    search: str = ""
+    paths: Vec<LocationRow> = []
+    matches: Vec<u64> = []
+    drives: Vec<str> = []
+    offset: u64 = 0
+    warning: str = ""
+}
+
+priv fn connected_drives() -> Vec<str> needs { Desk } {
+    let mask = Desk.disks()
+    let names = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let drives: Vec<str> = []
+    for i in 0..26 {
+        if mask.to_u64() & (1u64<<i) == 0 { continue }
+        let letter = names[i..i+1].clone()
+        let kind = Desk.disk_type(wide("$letter:\\"))
+        if kind == 3 || kind == 2 || kind == 6 { drives.push("$letter:/") }
+    }
+    drives
+}
+
+priv fn local_location(raw: str) -> str {
+    let path = raw.trim().replace("\\","/")
+    if path.len() < 3 || path.len() > 8192 || !clean(path) || path.byte(1) != 58 || path.byte(2) != 47 { return "" }
+    let letter = std.text.ascii_lower(path.byte(0))
+    if letter < 97 || letter > 122 || path[2..path.len()].contains(":") || path.contains("//") { return "" }
+    for part in path.split("/") { if part == ".." || part == "." { return "" } }
+    if path.len() > 3 && path.ends_with("/") { return path[0..path.len()-1].clone() }
+    path
+}
+
+priv fn enclosing_path(path: str) -> str {
+    if path.len() <= 3 { return "" }
+    let i = path.len()
+    while i > 3 {
+        i -= 1
+        if path.byte(i) == 47 { return path[0..i].clone() }
+    }
+    path[0..3].clone()
+}
+
+priv fn picker_join(base: str,name: str) -> str {
+    if base.is_empty() { return name.clone() }
+    if base.ends_with("/") { "$base$name" } else { "$base/$name" }
+}
+
+priv fn filter_paths(mut p: LocalPicker) {
+    p.matches.clear()
+    p.offset = 0
+    let filter = std.text.lower(p.search.trim())
+    for i in 0..p.paths.len() {
+        if filter.is_empty() || p.paths[i].folded.contains(filter) { p.matches.push(i) }
+    }
+}
+
+priv fn open_directory(mut p: LocalPicker,base: str) needs { std.sys.Fs } {
+    let target = local_location(base)
+    let next: Vec<LocationRow> = []
+    if base.is_empty() {
+        for d in p.drives { next.push(LocationRow { name: d.clone(),folded: lower(d),folder: true }) }
+    } else {
+        if target.is_empty() { p.warning = "Укажите полный путь на локальном диске"; return }
+        let list = std.sys.Fs.list(target) catch { std.sys.IoError { .. } => { p.warning = "Нет доступа к папке или путь не существует"; return } }
+        for item in list {
+            if !(item.kind is .Dir) && (!(p.kind is .File) || !(item.kind is .File)) { continue }
+            let name = item.name.clone()
+            if !clean(name) || name.starts_with(".") || name.starts_with("$") || name.starts_with("~") { continue }
+            next.push(LocationRow { folder: item.kind is .Dir,folded: std.text.lower(name),name })
+        }
+        next.sort_by_key { row =>
+            let n = row.folded
+            if row.folder { "0$n" } else { "1$n" }
+        }
+    }
+    p.paths = move next
+    p.location = target.clone()
+    p.edit = target.clone()
+    p.warning = ""
+    p.search = ""
+    filter_paths(mut p)
+}
+
+priv fn select_local(mut s: State,target: ChoosePath,move drives: Vec<str>) needs { std.sys.Fs,std.sys.Env } {
+    let p = LocalPicker { kind: target,opened: true,drives }
+    let current = if target is .Books { local_location(s.books.path) } else { local_location(s.source) }
+    let base = current.clone()
+    if !base.is_empty() {
+        let stat = try std.sys.Fs.stat(base)
+        if !(stat is .Ok { value: data } && data.kind is .Dir) { base = enclosing_path(base) }
+    }
+    let home = local_location(std.sys.Env.var("USERPROFILE") ?? "")
+    if base.is_empty() || !(std.sys.Fs.exists(base) ?? false) { base = home.clone() }
+    open_directory(mut p,base)
+    if !p.warning.is_empty() { open_directory(mut p,"") }
+    s.status = ""
+    s.picker = move p
+}
+
+priv fn picker_action(mut s: State,what: PathAction,index: u64) needs { std.sys.Fs,std.sys.Env } {
+    if !s.picker.opened { return }
+    let file = ""
+    match what {
+        .Cancel => { s.picker = LocalPicker {}; return }
+        .Drives => { open_directory(mut s.picker,""); return }
+        .Home => { open_directory(mut s.picker,local_location(std.sys.Env.var("USERPROFILE") ?? "")); return }
+        .Parent => {
+            let up = enclosing_path(s.picker.location)
+            open_directory(mut s.picker,up)
+            return
+        }
+        .Page => {
+            if index < s.picker.matches.len() { s.picker.offset = index }
+            return
+        }
+        .Open => {
+            if index >= s.picker.paths.len() { return }
+            file = picker_join(s.picker.location,s.picker.paths[index].name)
+            if s.picker.paths[index].folder { open_directory(mut s.picker,file); return }
+        }
+        .Use => {
+            if s.picker.kind is .File || s.picker.location.is_empty() { return }
+            file = s.picker.location.clone()
+        }
+        .Go => {
+            file = local_location(s.picker.edit)
+            if file.is_empty() { s.picker.warning = "Укажите полный путь на локальном диске"; return }
+        }
+    }
+    let meta = std.sys.Fs.stat(file) catch { std.sys.IoError { .. } => { s.picker.warning = "Файл или папка недоступны"; return } }
+    if meta.kind is .Dir && !(what is .Use) { open_directory(mut s.picker,file); return }
+    if (s.picker.kind is .File && !(meta.kind is .File)) || (!(s.picker.kind is .File) && !(meta.kind is .Dir)) {
+        s.picker.warning = "Выберите подходящий источник"
+        return
+    }
+    let kind = s.picker.kind
+    s.picker = LocalPicker {}
+    choose_result(mut s,kind,ChosenPath { path: move file })
+}
+
+test "local picker stays on absolute local paths and steps out to the drives" {
+    assert local_location("C:\\Projects\\Поле\\") == "C:/Projects/Поле"
+    assert enclosing_path("D:/Архив") == "D:/" && enclosing_path("D:/").is_empty()
+    assert enclosing_path("D:/テスト/Документы") == "D:/テスト"
+    assert local_location("//remote/shared").is_empty() && local_location("E:/ab/../cd").is_empty()
+    assert local_location("C:/tmp/item.txt:s").is_empty() && local_location("test").is_empty()
+    assert picker_join("D:/","файл") == "D:/файл"
+    let picker = LocalPicker { paths: [LocationRow { name: "Папка",folder: true,folded: "папка" },LocationRow { name: "Test",folder: false,folded: "test" }],search: "ПАП" }
+    filter_paths(mut picker)
+    assert picker.matches == [0u64]
+}

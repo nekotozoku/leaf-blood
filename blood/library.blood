@@ -1,0 +1,501 @@
+namespace leaf
+
+@derive(std.Json, Eq)
+pub struct Link {
+    id: u64 = 0
+    original: str = ""
+    created: i64 = 0
+    changed: i64 = 0
+    members: Vec<Member> = []
+    origins: Vec<SourceRef> = []
+    url: str
+    title: str
+    pinned: bool
+    pin_batch: u64 = 0
+    confirmed_batch: u64 = 0
+    group: str = ""
+    source: str = ""
+    sources: Vec<str> = []
+    tags: str = ""
+    description: str = ""
+    batch: u64 = 0
+    trashed: bool = false
+    candidate: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct Library {
+    schema: u64 = 2
+    next_id: u64 = 1
+    folders: Vec<Collection> = []
+    order: Vec<u64> = []
+    theme: str = "blood"
+    links: Vec<Link> = []
+    note: str = ""
+    revision: u64 = 0
+    last_import: u64 = 0
+    compact: bool = false
+    motion: bool = true
+    notes: Vec<Entry> = []
+}
+
+// Fold only ASCII in the authority. Never change case in paths or fragments.
+pub fn lower(text: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..text.len() { b.push_byte(std.text.ascii_lower(text.byte(i))) }
+    b.to_str() ?? ""
+}
+
+pub fn clean(text: str) -> bool {
+    for ch in text.chars() {
+        if ch < 32 || ch == 127 || (ch >= 8234 && ch <= 8238) || (ch >= 8294 && ch <= 8297) { return false }
+    }
+    true
+}
+
+pub fn address(raw: str) -> str {
+    let url = raw.trim()
+    if url.len() > 8192 || !clean(url) || url.contains(" ") || url.contains("\\") || url.contains("\"") { return "" }
+    if !url.contains("://") { return "" }
+    let scheme = lower(url.split("://")[0])
+    if scheme != "https" && scheme != "http" { return "" }
+    let start = scheme.len() + 3
+    if start >= url.len() { return "" }
+    let tail = url[start..url.len()].clone()
+    let end = tail.len()
+    for c in ["/", "?", "#"] { end = std.num.min(end, tail.find(c) ?? end) }
+    let auth = lower(tail[0..end])
+    let pieces = auth.split(":")
+    let host = pieces[0].clone()
+    if host.is_empty() || host.starts_with(".") || host.contains("..") || pieces.len() > 2 { return "" }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 46 || c >= 128) { return "" }
+    }
+    if pieces.len() == 2 {
+        for j in 0..pieces[1].len() {
+            if pieces[1].byte(j) < 48 || pieces[1].byte(j) > 57 { return "" }
+        }
+        let port = std.num.parse_u64(pieces[1]) ?? 0
+        if port == 0 || port > 65535 { return "" }
+        if !(scheme == "https" && port == 443 || scheme == "http" && port == 80) {
+            host.push(":$port")
+        }
+    }
+    let path = tail[end..tail.len()].clone()
+    let slash = if path.starts_with("/") { "" } else { "/" }
+    "$scheme://$host$slash$path"
+}
+
+pub fn add(mut lib: Library, raw: str, title: str, pin: bool) -> bool {
+    let url = bookmark_address(raw)
+    if url.is_empty() || !clean(title) || title.len() > 512 { return false }
+    for i in 0..lib.links.len() {
+        if lib.links[i].url == url {
+            if pin && !lib.links[i].pinned && lib.links[i].id > 0 { lib.order.push(lib.links[i].id) }
+            if pin { lib.links[i].pinned = true; lib.links[i].pin_batch = 0 }
+            lib.links[i].confirmed_batch = 0
+            lib.links[i].trashed = false
+            lib.links[i].candidate = false
+            lib.links[i].batch = 0
+            return true
+        }
+    }
+    let label = title.trim()
+    if label.is_empty() { label = url_title(url) }
+    let id = take_id(mut lib)
+    if id == 0 { return false }
+    lib.links.push(Link { id,original: raw.trim(),url: move url,title: move label,pinned: pin })
+    if pin { lib.order.push(id) }
+    true
+}
+
+pub fn decode(text: str) -> Option<Library> {
+    let lib = std.json.decode<Library>(text) catch { std.json.Bad { .. } => return .None }
+    for entry in lib.notes {
+        if entry.date.len() != 10 || entry.date.contains("/") || entry.date.contains("\\") || (try std.time.parse_date(entry.date)).is_err() { return .None }
+    }
+    for link in lib.links {
+        if address(link.url) != link.url || link.url.is_empty() || !clean(link.title) { return .None }
+    }
+    if !reconcile(mut lib) { return .None }
+    .Some(move lib)
+}
+
+test "fold domains, preserve paths and query" {
+    assert address(" HTTPS://Example.org:443/Case?q=A#B ") == "https://example.org/Case?q=A#B"
+    assert address("http://example.org:8080") == "http://example.org:8080/"
+}
+test "never launch credentials, local schemes or commands" {
+    for s in ["file:///tmp/x", "javascript:void(0)", "https://a@b", "http://", "https://a:0/", "http://a\\b", "http://a\nb", "http://a b", "--switch", "https://a:65536"] {
+        assert address(s).is_empty()
+    }
+}
+test "saving a note link twice upgrades the pin and preserves the note" {
+    let lib = Library { note: "См. [проект](https://Example.org)" }
+    let url = extract(lib.note)[0].clone()
+    assert add(mut lib, url, "Проект", false)
+    assert add(mut lib, "https://example.org/", "", true)
+    assert lib.links.len() == 1 && lib.links[0].pinned && lib.links[0].title == "Проект"
+    assert decode(std.json.encode(lib)) == .Some(lib)
+}
+test "refuse broken files" {
+    assert decode("{").is_none()
+}
+
+test "keep distinct query values and fragment anchors" {
+    let lib = Library {}
+    for u in ["https://example.org?q=A", "https://example.org?q=a", "https://example.org#b"] {
+        assert add(mut lib, u, "", true)
+    }
+    assert lib.links.len() == 3
+    assert !add(mut lib, "https://example.org", "invalid\nname", true)
+    assert lib.links.len() == 3
+}
+test "skip non-web text and invalid ports" {
+    assert pasted("", "note https://example.org:bad next https://example.org/test(a)")[0] == "https://example.org/test(a)"
+    assert pasted("", "plain text").is_empty()
+    assert std.text.lower("Сайт") == "сайт"
+}
+
+pub fn link_caption(link: Link) -> str {
+    if link.url.is_empty() { return link.title.clone() }
+    let domain = link.url.split("/")[2].clone()
+    let title = if !address(link.title).is_empty() { url_title(link.url) } else { link.title.clone() }
+    if title == domain || title.starts_with("$domain/") { return title }
+    "$title  ·  $domain"
+}
+
+test "show the title and the real host in the button" {
+    let lib = Library {}
+    assert add(mut lib, "https://example.org", "Example", true)
+    assert link_caption(lib.links[0]) == "Example  ·  example.org"
+}
+
+@derive(std.Json, Eq)
+pub struct Entry {
+    frame: DayFrame = DayFrame {}
+    batch: u64 = 0
+    date: str
+    body: str
+}
+
+pub fn today() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let time = std.time.local(now) ?? std.time.utc(now)
+    std.time.format_date(time.date)
+}
+
+pub fn daily(data: Library, date: str) -> str {
+    for entry in data.notes {
+        if entry.date == date { return entry.body.clone() }
+    }
+    if data.notes.is_empty() { return data.note.clone() }
+    ""
+}
+
+pub fn set_note(mut data: Library, date: str, body: str) {
+    for i in 0..data.notes.len() {
+        if data.notes[i].date == date {
+            amend_day(mut data.notes[i],body,"")
+            return
+        }
+    }
+    data.notes.push(Entry { date: date.clone(), body: body.clone() })
+}
+
+pub fn repo(url: str) -> str {
+    let parts = url.split("/")
+    if parts.len() < 5 || parts[2] != "github.com" || parts[3].is_empty() { return "" }
+    let owner = lower(parts[3])
+    for system in ["topics","users","orgs","login","search","settings","marketplace","features","sponsors","apps","notifications","discussions","collections","explore","organizations","site","about","security"] {
+        if owner == system { return "" }
+    }
+    let name = lower(parts[4].split("?")[0].split("#")[0])
+    if name.ends_with(".git") { name = name[0..name.len()-4].clone() }
+    if name.is_empty() { return "" }
+    "$owner/$name"
+}
+
+pub fn matches(link: Link, filter: u64, query: str, group: str) -> bool {
+    if link.trashed != (filter == 4) { return false }
+    if filter == 1 && !link.pinned { return false }
+    if filter == 2 && repo(link.url).is_empty() { return false }
+    if filter == 3 && !link.candidate { return false }
+    if filter == 5 {
+        let found = for ref in link.origins { if ref.kind == "records" { break true } } else { false }
+        if !found { return false }
+    }
+    if filter != 3 && filter != 4 && link.candidate { return false }
+    if !group.is_empty() && link.group != group { return false }
+    if !query.is_empty() {
+        for src in link.sources { if std.text.lower(src).contains(query) { return true } }
+    }
+    query.is_empty() || std.text.lower(link.title).contains(query) || std.text.lower(link.url).contains(query) || std.text.lower(link.group).contains(query) || std.text.lower(link.tags).contains(query) || std.text.lower(link.source).contains(query) || std.text.lower(link.description).contains(query)
+}
+
+test "group GitHub without conflating pages or settings" {
+    assert repo("https://github.com/Test/Tool/issues/42") == "test/tool"
+    assert repo("https://github.com/settings/profile").is_empty()
+}
+test "separate daily notes" {
+    let lib = Library {}
+    set_note(mut lib, "2026-01-03", "Привет")
+    set_note(mut lib, "2026-01-04", "Текст")
+    assert daily(lib,"2026-01-03") == "Привет"
+    assert daily(lib,"2026-01-05") == ""
+}
+test "migrate prior format and keep the original note" {
+    let old = decode(r#"{"links":[{"title":"Site","url":"https://example.org/","pinned":true}],"note":"draft"}"#)
+    assert old.is_some()
+}
+
+test "reject paths as note dates" {
+    let bad = Library { notes: [Entry { date: "../escape!", body: "test" }] }
+    assert decode(std.json.encode(bad)).is_none()
+}
+
+
+
+test "search by tags and source with Unicode" {
+    let item = Link { url: "https://example.org/", title: "Test", pinned: false, tags: "Дизайн", source: "Brave" }
+    assert matches(item,0,"дизайн","")
+    assert matches(item,0,"brave","")
+}
+
+// Only affected records and panel order are retained during the undo window.
+priv struct UndoDrop {
+    before: Vec<Link> = []
+    added: Vec<str> = []
+    order: Vec<u64> = []
+    revision: u64 = 0
+}
+
+priv fn remember_batch(data: Library,urls: Vec<str>) -> UndoDrop {
+    let names = Set.new<str>()
+    for raw in urls { let _ = names.insert(bookmark_address(raw)) }
+    let undo = UndoDrop { order: data.order.clone(),revision: data.revision+1 }
+    let old = Set.new<str>()
+    for link in data.links {
+        if names.contains(link.url) {
+            undo.before.push(link.clone())
+            let _ = old.insert(link.url.clone())
+        }
+    }
+    for raw in urls {
+        let url = bookmark_address(raw)
+        if old.insert(url.clone()) { undo.added.push(move url) }
+    }
+    move undo
+}
+
+priv fn remember_drop(data: Library,url: str) -> UndoDrop {
+    remember_batch(data,[url.clone()])
+}
+
+priv fn revert_drop(mut data: Library,undo: UndoDrop) -> bool {
+    if data.revision != undo.revision || (undo.before.is_empty() && undo.added.is_empty()) { return false }
+    let changes = Map.new<str,u64>()
+    let remove = Set.new<str>()
+    for url in undo.added { let _ = remove.insert(url.clone()) }
+    for i in 0..undo.before.len() { let _ = changes.insert(undo.before[i].url.clone(),i) }
+    let found: u64 = 0
+    for link in data.links {
+        if remove.contains(link.url) || (changes.get(link.url) ?? std.u64.MAX) != std.u64.MAX { found += 1 }
+    }
+    if found != undo.added.len()+undo.before.len() { return false }
+    data.links.retain { link => !remove.contains(link.url) }
+    for i in 0..data.links.len() {
+        let j = changes.get(data.links[i].url) ?? std.u64.MAX
+        if j < undo.before.len() { data.links[i] = undo.before[j].clone() }
+    }
+    data.order = undo.order.clone()
+    true
+}
+
+@derive(Copy)
+priv struct Placement { folder: u64 = 0,before: u64 = 0,pin: bool = true }
+
+priv fn accept_batch(mut lib: Library,urls: Vec<str>,title: str,place: Placement) -> bool {
+    if urls.is_empty() || urls.len() > 99 { return false }
+    let folder = collection_name(lib,place.folder)
+    if place.folder != 0 && folder.is_empty() { return false }
+    let before = place.before
+    let ids = Map.new<str,u64>()
+    for i in 0..lib.links.len() { let _ = ids.insert(lib.links[i].url.clone(),i) }
+    for raw in urls { if address(raw).is_empty() { return false } }
+    let new_pins: Vec<u64> = []
+    for raw in urls {
+        let url = bookmark_address(raw)
+        let prior = ids.get(url) ?? std.u64.MAX
+        let pin = place.pin
+        let index = if prior < lib.links.len() {
+            if pin && !lib.links[prior].pinned {
+                lib.links[prior].pinned = true
+                new_pins.push(lib.links[prior].id)
+            }
+            lib.links[prior].trashed = false
+            lib.links[prior].candidate = false
+            lib.links[prior].batch = 0
+            if pin { lib.links[prior].pin_batch = 0 }
+            lib.links[prior].confirmed_batch = 0
+            prior
+        } else {
+            let id = take_id(mut lib)
+            if id == 0 { return false }
+            let label = if urls.len() == 1 && !title.is_empty() && clean(title) && title.len() <= 512 { title.clone() }
+                else { url_title(url) }
+            let i = lib.links.len()
+            let _ = ids.insert(url.clone(),i)
+            lib.links.push(Link { id,url: move url,original: raw.trim(),title: move label,pinned: pin })
+            if pin { new_pins.push(id) }
+            i
+        }
+        if place.folder != 0 { let _added = join_folder(mut lib.links[index],place.folder,folder,0) }
+    }
+    let order: Vec<u64> = []
+    let inserted = false
+    for id in lib.order {
+        if before == id && !inserted { for ref in new_pins { order.push(ref) }; inserted = true }
+        order.push(id)
+    }
+    if !inserted { for ref in new_pins { order.push(ref) } }
+    lib.order = move order
+    true
+}
+
+test "batch drop inserts in order and undo restores older memberships, order and titles" {
+    let data = Library {}
+    assert add(mut data,"https://a.org","A",true)
+    assert add(mut data,"https://b.org","B",true)
+    let id = make_folder(mut data,"Site",0)
+    let urls: Vec<str> = ["https://a.org/","https://c.org","https://d.org"]
+    let undo = remember_batch(data,urls)
+    assert accept_batch(mut data,urls,"",Placement { before: 2,folder: id })
+    assert data.order == [1u64,4,5,2] && data.links.len() == 4 && member(data.links[0],id)
+    data.revision = 1
+    assert revert_drop(mut data,undo)
+    assert data.order == [1u64,2] && data.links.len() == 2 && !member(data.links[0],id)
+    assert data.links[0].title == "A"
+    assert accept_batch(mut data,["https://a.org/"],"Новое название",Placement { folder: id,pin: false })
+    assert data.links[0].title == "A" && data.links[0].pinned
+}
+
+test "undo restores metadata on duplicate drops and refuses concurrent edits" {
+    let data = Library {}
+    let url = "https://example.org/"
+    assert add(mut data,url,"Docs",false)
+    let undo = remember_drop(data,url)
+    assert add(mut data,url,"",true)
+    data.revision = 2
+    assert !revert_drop(mut data,undo)
+    data.revision = 1
+    assert revert_drop(mut data,undo)
+    assert !data.links[0].pinned && data.links[0].title == "Docs"
+}
+
+test "undo removes only the newly dropped row" {
+    let data = Library {}
+    let url = "https://example.org/"
+    let undo = remember_drop(data,url)
+    assert add(mut data,url,"",true)
+    data.revision = 1
+    assert revert_drop(mut data,undo)
+    assert data.links.is_empty()
+}
+
+
+priv fn pasted(previous: str,body: str) -> Vec<str> {
+    let queue: Vec<str> = []
+    let seen: Set<str> = Set.new<str>()
+    for raw in extract(previous) { let _ = seen.insert(address(raw)) }
+    for raw in extract(body) {
+        let url = bookmark_address(raw)
+        if url.is_empty() || !seen.insert(url) { continue }
+        queue.push(raw.clone())
+        if queue.len() == 100 { break }
+    }
+    queue
+}
+
+priv fn next_offer(mut queue: Vec<str>,body: str) -> str {
+    while !queue.is_empty() {
+        let raw = queue[0].clone()
+        queue.retain { other => other != raw }
+        if body.contains(raw) { return raw }
+    }
+    ""
+}
+
+test "paste queue keeps order, ignores old and duplicate addresses, skips removed ones" {
+    let body = "https://a.org https://b.org https://B.org/ https://c.org https://d.org"
+    let q = pasted("https://a.org/",body)
+    assert q.len() == 3 && next_offer(mut q,body) == "https://b.org"
+    assert next_offer(mut q,"https://d.org") == "https://d.org" && q.is_empty()
+}
+
+
+// Only the domain and path belong in a generated label. Keep query and
+// fragment in the address, even when a browser supplies a URL as a title.
+priv fn url_title(url: str) -> str {
+    let at = url.find("://") ?? url.len()
+    if at+3 >= url.len() { return "" }
+    let head = at+3
+    let end = std.num.min(url.find("?") ?? url.len(),url.find("#") ?? url.len())
+    if end <= head { return "" }
+    if url.byte(end-1) == 47 { end -= 1 }
+    if end-head <= 512 { return url[head..end].clone() }
+    end = head+509
+    while end > head && !url.is_char_boundary(end) { end -= 1 }
+    let prefix = url[head..end].clone()
+    "$prefix…"
+}
+
+priv fn rotate_offer(mut queue: Vec<str>,active: str,body: str) -> str {
+    if !active.is_empty() && body.contains(active) { queue.push(active.clone()) }
+    next_offer(mut queue,body)
+}
+
+priv fn offer_caption(active: str,remaining: u64) -> str {
+    let title = url_title(address(active))
+    if remaining == 0 { return title }
+    let count = remaining+1
+    "$count  ·  $title"
+}
+
+priv fn prune_offers(mut queue: Vec<str>,active: str,body: str) -> str {
+    if active.is_empty() && queue.is_empty() { return "" }
+    let current = Set.new<str>()
+    for url in extract(body) { let _ = current.insert(url.clone()) }
+    let seen = Set.new<str>()
+    let keep = current.contains(active)
+    if keep { let _ = seen.insert(address(active)) }
+    let fresh: Vec<str> = []
+    for item in queue {
+        if current.contains(item) && seen.insert(address(item)) && fresh.len() < (if keep { 99 } else { 100 }) {
+            fresh.push(item.clone())
+        }
+    }
+    queue = move fresh
+    if keep { active.clone() } else { next_offer(mut queue,body) }
+}
+
+test "cycle pasted URLs without accepting or removing unselected links" {
+    let body = "[A](https://a.org/docs/?src=private#section) https://b.org https://c.org"
+    let queue = pasted("",body)
+    let first = prune_offers(mut queue,"",body)
+    assert offer_caption(first,queue.len()) == "3  ·  a.org/docs"
+    let next = rotate_offer(mut queue,first,body)
+    assert next == "https://b.org" && queue.len() == 2
+    assert next_offer(mut queue,body) == "https://c.org"
+    assert next_offer(mut queue,body) == first && queue.is_empty()
+    let changed = prune_offers(mut queue,"https://a.org","https://a.org/edited")
+    assert changed.is_empty()
+}
+
+test "generated bookmark labels do not leak URL query strings" {
+    assert url_title("https://example.net/?id=42") == "example.net"
+    assert url_title("https://example.net/раздел/вкладка#m") == "example.net/раздел/вкладка"
+    let item = Link { url: "https://example.net/a?p=secret",pinned: true,title: "https://example.net/a?p=secret" }
+    assert link_caption(item) == "example.net/a"
+}

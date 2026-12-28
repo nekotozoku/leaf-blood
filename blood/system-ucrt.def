@@ -1,0 +1,11 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+    __C_specific_handler
+    __current_exception
+    __current_exception_context
+    memchr
+    memcmp
+    memcpy
+    memmove
+    memset
+    strstr

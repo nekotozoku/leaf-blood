@@ -1,0 +1,73 @@
+namespace leaf
+
+// Built only in a temporary test copy. The external test window owns the
+// simulated taskbar state so that it survives loss of the simulated panel.
+priv fn mock_shell(action: u32,mut data: AppBarData) -> u64 needs { Win } {
+    let owner = Win.find(0,wide("Leaf synthetic OS"))
+    if owner == 0 { return 64 }
+    if action == 4 {
+        let saved = Win.take_request(owner,wide("Leaf.Mode"))
+        if saved == 0 || Win.set_request(owner,wide("Leaf.Mode"),saved) == 0 { return 64 }
+        return saved-1
+    }
+    if action == 10 && data.param <= 3 {
+        return if Win.set_request(owner,wide("Leaf.Mode"),data.param+1) != 0 { 1 } else { 0 }
+    }
+    0
+}
+
+priv fn mock_text(hwnd: u64,value: str,handle: u64) -> u64 needs { Win,Ole,std.Unsafe } {
+    let bytes = wide(value)
+    if Ole.size(handle) < bytes.len()*2 { return 0 }
+    let data = Ole.lock(handle)
+    if data == 0 { return 0 }
+    let good = true
+    for i in 0..bytes.len() {
+        if std.ffi.Ptr.from_raw<u16>(data).read_at(i) != bytes[i] { good = false }
+    }
+    let _ = Ole.unlock(handle)
+    if !good { return 0 }
+    let is_uri = value.starts_with("file:///") && value.contains("%23%25") && value.contains("%20") && value.contains("%D0%AF") && value.ends_with(".png")
+    let is_path = value.contains("\\Я #%\\") && value.ends_with(".png") && !value.starts_with("file:")
+    if !is_uri && !is_path { return 0 }
+    let _ = Ole.free(handle)
+    let _ = Win.set_request(hwnd,wide("Leaf.Format"),if is_uri { 49 } else { 51 })
+    1
+}
+
+priv fn mock_image(hwnd: u64,bitmap: u64) -> u64 needs { Win } {
+    if bitmap == 0 || Win.delete(bitmap) == 0 { return 0 }
+    let _ = Win.set_request(hwnd,wide("Leaf.Format"),50)
+    1
+}
+
+priv fn mock_session() -> u8 needs { Win,Desk,Ole,std.Unsafe,std.sys.Process,std.sys.Env,std.sys.Fs } {
+    let owner = Win.find(0,wide("Leaf synthetic OS"))
+    if owner == 0 { return 33 }
+    let w = Win.create(0x08000080,wide("STATIC"),wide("Leaf test-only owner"),0x80000000,0,0,100,80,0,0,0,0)
+    if w == 0 { return 34 }
+    defer { let _ = Win.close(w) }
+    let session = TaskbarSession {}
+    defer end_taskbar(mut session)
+    let hover = Hover {}
+    let e = Event {}
+    while Win.get(mut e,0,0,0) > 0 {
+        if e.hwnd == w && e.message == 16 { break }
+        if e.hwnd == w && e.message == 0x80e0 {
+            let code = e.wp.to_u32()
+            if code == 1 {
+                let info = toggle_taskbar(w,mut session)
+                let _ = Win.set_request(w,wide("Leaf.Changed"),if session.stop != 0 && info == "Панель Windows скрыта" { 1 } else { 2 })
+            } else if code == 47 || code == 49 || code == 50 || code == 51 {
+                let info = camera_action(w,code,mut hover)
+                let ok = (code == 47 && info.is_empty()) || (code == 49 && info == "Ссылка на PNG скопирована") ||
+                    (code == 50 && info == "Картинка скопирована") || (code == 51 && info == "Путь скопирован")
+                let _ = Win.set_request(w,wide("Leaf.Result"),if ok { e.wp } else if info == "Сначала сделайте снимок" { 100 } else { 101 })
+            }
+            continue
+        }
+        let _ = Win.translate(e)
+        let _ = Win.dispatch(e)
+    }
+    0
+}

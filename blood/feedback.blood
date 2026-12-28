@@ -1,0 +1,241 @@
+namespace leaf
+
+// Read the committed hover target after routing. A single delayed message
+// checks the generation, so moving to another control cancels the old tip.
+priv struct HintGate {
+    hot: ui.Id = ui.Id.none()
+    seq: u64 = 0
+    ready: bool = false
+}
+
+priv fn hint_target<W: std.Eq,M>(mut runner: ui.app.Runner<W,M>,id: W) -> ui.Id {
+    let .Some(ix) = runner.find_slot(id) else { return ui.Id.none() }
+    let slot = runner.take_slot(ix)
+    if move slot is .Some(window) {
+        let hot = window.session.scene.hovered()
+        runner.restore_slot(ix,move window)
+        return hot
+    }
+    ui.Id.none()
+}
+
+priv fn arm_hint(mut gate: HintGate,hot: ui.Id) -> bool {
+    if hot == gate.hot { return false }
+    gate.hot = hot
+    gate.seq += 1
+    gate.ready = false
+    !hot.is_none()
+}
+
+// Only action metadata belongs in a tooltip. Do not copy document titles,
+// URLs, folder paths or the contents of the current selection.
+priv fn workspace_hint(mut v: ui.View<Msg>,s: State) -> str {
+    if !s.help.ready || v.is_probe || s.help.hot != v.hovered() { return "" }
+    let en = s.english
+    for i in 0..v.decl.id.len() {
+        if v.decl.id[i] != s.help.hot { continue }
+        let .Some(index) = v.decl.msg[i] else { return "" }
+        if index.to_u64() >= v.msgs.len() { return "" }
+        return match v.msgs[index.to_u64()] {
+            .SetBar { item } => match item {
+                1 => tx(en,"Показывать окна запущенных программ","Show running application windows")
+                2 => tx(en,"Показывать фоновые приложения","Show background applications")
+                3 => tx(en,"Переместить панель к другому краю","Move the bar to the opposite edge")
+                4 => tx(en,"Скрывать Leaf поверх полноэкранных окон","Hide Leaf over full-screen windows")
+                5 => tx(en,"Переключать раскладку одним нажатием","Change input language with one press")
+                6 => tx(en,"Оставлять под панель место на экране","Keep windows clear of the bar")
+                7 => tx(en,"Подбирать размер по масштабу монитора","Match the monitor’s display scale")
+                8 => tx(en,"Заменить панель задач на Leaf Bar","Use Leaf Bar in place of the taskbar")
+                9 => tx(en,"Сохранять листочек при клике вне окна","Save the note when you click outside")
+                10 => tx(en,"Открывать поиск одиночным нажатием Win","Press Win on its own to find an app")
+                11 => tx(en,"Запускать Leaf Bar при входе в вашу учётную запись","Launch Leaf Bar when you sign in")
+                20 | 21 | 22 => tx(en,"Изменить число видимых значков трея","Set the number of visible tray icons")
+                23 | 24 | 25 => tx(en,"Выбрать консоль для кнопки на панели","Set the terminal opened by the bar")
+                100 | 125 | 150 | 175 | 200 => tx(en,"Задать размер панели вручную","Set the bar scale manually")
+                0 => tx(en,"Вернуть сохранённые параметры","Restore saved preferences")
+                _ => if tool_width(item-30,s.settings_bar.values.hidden_tools) > 0 { tx(en,"Скрыть элемент на панели","Hide this item on the bar") } else { tx(en,"Показать элемент на панели","Show this item on the bar") }
+            }
+            .IconChoice { section,option } => if section == 3 { tx(en,"Вернуть исходные цвета и генераторы","Restore default colors and generators") } else if option < 3 { match option {
+                0 => tx(en,"Отражать узор слева направо","Mirror each pattern left to right")
+                1 => tx(en,"Отражать узор по обеим осям","Mirror each pattern on both axes")
+                _ => tx(en,"Строить контур из столбцов разной высоты","Vary each column to form a wave")
+            } } else { "" }
+            .Open { .. } => tx(en,"Открыть ссылку в браузере","Open this site in your browser")
+            .Pin { index } => if index < s.data.links.len() && s.data.links[index].pinned { tx(en,"Убрать с панели, сохранив ссылку","Remove from the bar and keep the link") } else { tx(en,"Открывать эту ссылку прямо с панели","Add a shortcut to the bar") }
+            .Book { what: .Read,.. } => tx(en,"Читать документ с оформлением Markdown","Read the rendered Markdown document")
+            .Book { what: .Open,.. } | .Book { what: .Branch,.. } => tx(en,"Показать документы этой папки","Show documents in this folder")
+            .Book { what: .Manage,.. } => tx(en,"Изменить параметры разбора папки","Change indexing options for this folder")
+            .Book { what: .Update,.. } => tx(en,"Найти добавленные и изменённые файлы","Find new or changed files")
+            .Book { what: .More,.. } | .Turn { .. } | .Book { what: .Page,.. } => tx(en,"Перейти на эту страницу","Go to this page")
+            .Language { .. } => tx(en,"Сменить язык интерфейса","Switch the display language")
+            .Look { .. } => tx(en,"Применить эту цветовую схему","Apply this color scheme")
+            .Motion => tx(en,"Изменить анимацию переходов","Toggle animated transitions")
+            .Layout => tx(en,"Изменить плотность строк списка","Change list row density")
+            .Graphics => tx(en,"Сменить режим отрисовки после перезапуска","Switch the renderer on restart")
+            .SiteTranslate => tx(en,"Перевод через OpenCode Go расходует лимит","Translate using your OpenCode Go quota")
+            .AI { what: .Preview } => tx(en,"Выбрать папки для отправки фрагментов","Choose folders for sharing excerpts")
+            .AI { what: .Paste } => tx(en,"Сохранить ключ из буфера в хранилище ОС","Save the clipboard key in the system vault")
+            .Phone { what: .Local } => tx(en,"Ограничить сеанс этим компьютером","Keep this session on this computer")
+            .Phone { what: .Private } => tx(en,"Дать доступ в своей сети Tailscale","Allow access on your Tailscale network")
+            .Phone { what: .Books } => tx(en,"Разрешить чтение документов с телефона","Allow the phone to read documents")
+            .Remote { what: .Environment,.. } => tx(en,"Взять адрес и ключ из переменных среды","Read the URL and key from environment variables")
+            .SaveNote => tx(en,"Сохранить и перейти в ленту    Ctrl+Enter","Save and show timeline    Ctrl+Enter")
+            .Date { .. } => tx(en,"Открыть текст дня в редакторе","Open this day in the editor")
+            .Save => tx(en,"Сохранить изменения ссылки","Save bookmark changes")
+            .RecoverSite { .. } => tx(en,"Вернуть ссылку в активные закладки","Restore the link to active bookmarks")
+            .Trash { .. } => tx(en,"Переместить ссылку в корзину","Move the link to trash")
+            _ => ""
+        }
+    }
+    ""
+}
+
+// Read the action's accessibility label, never the contents of an edit field.
+priv fn action_hint<Message>(mut v: ui.View<Message>,english: bool) -> str {
+    let hot = v.hovered()
+    if hot.is_none() { return "" }
+    let label = ""
+    let explicit = false
+    let builtin = false
+    for i in 0..v.decl.id.len() {
+        if v.decl.id[i] != hot { continue }
+        builtin = v.decl.kind[i] is .Button
+        for field in v.fields { if field.node.to_u64() == i { return "" } }
+        for mark in v.decl.marks {
+            if mark.node.to_u64() == i && mark.extra == ui.engine.MARK_CLICK_LABEL {
+                explicit = true
+                let a = mark.value_at.to_u64()
+                label = std.bytes.to_str(v.decl.bytes.items.slice(a,a+mark.value_len.to_u64())) ?? ""
+                break
+            }
+        }
+        if label.is_empty() && v.decl.kind[i] is .Button {
+            let a = v.decl.text_at[i].to_u64()
+            label = std.bytes.to_str(v.decl.bytes.items.slice(a,a+v.decl.text_len[i].to_u64())) ?? ""
+        }
+        break
+    }
+    match label {
+        "Закладки" | "Bookmarks" | "Search bookmarks" | "Поиск по закладкам" => tx(english,"Поиск закладок    Ctrl+K","Search bookmarks    Ctrl+K")
+        "Дневник" | "Diary" => tx(english,"Написать заметку за день    F10","Write a daily note    F10")
+        "Записи" | "Records" => tx(english,"Папки и документы    F9","Folders and documents    F9")
+        "Настройки" | "Settings" => tx(english,"Изменить вид и поведение Leaf    F7","Customize Leaf    F7")
+        "Добавить" | "Add" => tx(english,"Добавить ссылку    F2","Add link    F2")
+        "Импорт" | "Import" => tx(english,"Выбрать источник    F6","Choose a source    F6")
+        "ИИ-формат" | "AI format" => tx(english,"Отформатировать в OpenCode Go. Ctrl+Z отменяет","Format with OpenCode Go. Ctrl+Z undoes changes")
+        "Детали" | "Details" | "Карточка сайта" | "Site details" => tx(english,"Описание и адрес сайта","View the description and address")
+        "Снять с Leaf Bar" | "Unpin from bar" => tx(english,"Снять с панели и оставить в закладках","Remove from bar and keep in Bookmarks")
+        "Сбросить" | "Clear" => tx(english,"Очистить поиск    Esc","Clear search    Esc")
+        "Выход" | "Output" => tx(english,"Выбрать устройство воспроизведения","Choose an output device")
+        "Оформление" | "Appearance" => tx(english,"Тема, язык и генерация значков","Theme, language and icon generation")
+        "Панель" | "Bar" => tx(english,"Выбрать элементы и положение бара","Choose bar items and placement")
+        "Обои" | "Wallpaper" => tx(english,"Посмотреть и сменить фон рабочего стола","Preview or change the desktop background")
+        "Данные" | "Data" => tx(english,"Проверка ссылок, импорт и копии","Link checks, import and backups")
+        "OpenCode Go" => tx(english,"Управлять ключом и доступом ИИ","Manage your key and AI permissions")
+        "Устройства" | "Devices" => tx(english,"Подключить телефон или другой ПК","Connect a phone or another computer")
+        "Все закладки" | "All bookmarks" => tx(english,"Показать активные ссылки без архива","Show active links outside the archive")
+        "На панели" | "On bar" => tx(english,"Показать закреплённые ссылки","Show pinned links")
+        "Из записей" | "From Records" => tx(english,"Ссылки из подключённых документов","Links found in connected documents")
+        "GitHub" => tx(english,"Показать ссылки на репозитории","Show repository links")
+        "Архив" | "Archive" => tx(english,"Проверить и вернуть скрытые ссылки","Review or restore archived links")
+        "Корзина" | "Trash" => tx(english,"Вернуть удалённые закладки","Recover deleted bookmarks")
+        "Все записи" | "All records" => tx(english,"Документы из всех подключённых папок","Browse all connected folders")
+        "Новая запись" | "New entry" => tx(english,"Вернуться к тексту сегодняшнего дня","Return to today’s draft")
+        "Таймлайн" | "Timeline" => tx(english,"Искать по дате и тексту    Ctrl+F","Search by date or text    Ctrl+F")
+        "Открыть запись целиком" | "Open the full entry" => tx(english,"Читать и редактировать весь день","Read and edit the full day")
+        "Раньше" | "Earlier" => tx(english,"Предыдущие недели календаря","Show earlier weeks")
+        "Позже" | "Later" => tx(english,"Следующие недели календаря","Show later weeks")
+        "Проверять сайты и архивировать 404 и 410" | "Check sites and archive 404 and 410" => tx(english,"Проверять новые ссылки в фоне","Check new links in the background")
+        "Перепроверить всю базу" | "Recheck all bookmarks" => tx(english,"Начать заново, включая проверенные ссылки","Start over, including cached links")
+        "Копии и черновики" | "Backups and drafts" => tx(english,"Восстановить предыдущие версии    F12","Recover earlier versions    F12")
+        "Экспорт" | "Export" => tx(english,"Создать локальную копию библиотеки","Create a local copy of the library")
+        "Установить обои" | "Set wallpaper" => tx(english,"Сохранить прежний фон и применить Blood","Remember current wallpaper and apply Blood")
+        "Вернуть прежний фон" | "Restore previous wallpaper" => tx(english,"Отменить замену обоев","Undo the wallpaper change")
+        "Применить" | "Apply" => tx(english,"Сохранить параметры панели","Save the bar configuration")
+        "Отменить изменения" | "Discard changes" => tx(english,"Загрузить сохранённые параметры","Load saved preferences")
+        "Удалить ключ" | "Delete key" => tx(english,"Отозвать доступ и удалить ключ из ОС","Revoke access and delete the system key")
+        "Вставить ключ" | "Paste key" => tx(english,"Взять ключ из буфера обмена","Use the key from the clipboard")
+        "Добавить папку" | "Add folder" => tx(english,"Найти документы и ссылки в папке","Find documents and links in a folder")
+        "Открыть" | "Open" => tx(english,"Читать документ с оформлением Markdown","Read the rendered Markdown document")
+        "Сменить сортировку" | "Change sort order" => tx(english,"Переключить порядок списка","Cycle through sort orders")
+        "Скопировать адрес" | "Copy URL" => tx(english,"Поместить ссылку в буфер обмена","Copy this link to the clipboard")
+        "Подключиться" | "Connect" => tx(english,"Открыть сеанс на другом компьютере","Open a session on the other computer")
+        "Начать сеанс" | "Start session" => tx(english,"Проверить доступ перед включением","Review permissions before starting")
+        _ => {
+            if !explicit || label.is_empty() || label.len() > 152 { return "" }
+            if label.contains("символов ") || label.contains("characters ") || label.contains("Ctrl+") || label.contains("   F") { return label.clone() }
+            if !builtin {
+                for id in 0..34 { if label == note_label(english,id) { return label.clone() } }
+                if label == "Рубин" || label == "Ruby" || label == "Янтарь" || label == "Amber" || label == "Аметист" || label == "Amethyst" || label == "Нефрит" || label == "Jade" || label == "Сталь" || label == "Steel" || label == "Серебро" || label == "Silver" { return label.clone() }
+            }
+            ""
+        }
+    }
+}
+
+priv fn hints<Message>(mut v: ui.View<Message>,english: bool,t: Tints,motion: bool,gate: HintGate,detail: str) {
+    let hot = v.hovered()
+    if v.is_probe || !gate.ready || hot != gate.hot || hot.is_none() { return }
+    let title = if detail.is_empty() { action_hint(mut v,english) } else { detail.clone() }
+    if title.is_empty() { return }
+    let w = v.measure_text(title,ui.Font.sized(12.0,17))+18.0
+    if w > std.num.min(360.0,v.vw-12.0) { return }
+    let pass = v.style(ui.Style { overlay: true,blocks_input: false })
+    let tip = v.style(ui.Style {
+        bg: .Some(color_of(t.panel)),border: .Some(color_of(t.focus)),border_w: 1.0,radius: 6.0,
+        overlay: true,blocks_input: false,fade_enter: motion,enter_dy: 1.0,transition: fast_transition(motion)
+    })
+    v.col("tooltip",ui.Box { w: .Fill,h: .Fill,style: pass }) { mut v =>
+        let caption = v.style(ui.Style { font: ui.Font.sized(12.0,17),color: .Some(color_of(t.ink)),blocks_input: false })
+        v.row("bubble",ui.Box { w: .Fixed(w),h: .Fixed(26.0),align: .Center,justify: .Center,style: tip }) { mut v =>
+            v.text_box("help",title,.Fixed(w-14.0),.Fixed(19.0),caption)
+            v.decorative()
+        }
+        v.decorative()
+    }
+}
+
+// Use the final translated scroll coordinates. A decorative overlay must
+// never participate in the workspace's vertical layout or pointer routing.
+priv fn place_hint<M>(mut v: ui.View<M>) {
+    if v.is_probe { return }
+    let hot = v.hovered()
+    let n = v.decl.len()
+    if hot.is_none() || n < 4 { return }
+    let id = ui.Id.root().child("viewport").child("tooltip")
+    if v.decl.id[n-3] != id { return }
+    let .Fixed(w) = v.decl.w[n-2] else { return }
+    for i in 0..n-3 {
+        if v.decl.id[i] != hot { continue }
+        let layout = ui.engine.Laid.new(n)
+        ui.engine.place(v.decl,v.vw,v.vh,ui.OutlineText { line: 18.0 },mut layout)
+        let r = layout.target[i]
+        let x = std.num.clamp(r.x+(r.w-w)/2.0,6.0,std.num.max(6.0,v.vw-w-6.0))
+        let y = if r.y > 37.0 { r.y-32.0 } else { r.y+r.h+6.0 }
+        v.decl.pad[n-3] = ui.Insets { left: x,top: std.num.clamp(y,5.0,std.num.max(5.0,v.vh-31.0)) }
+        break
+    }
+}
+
+// One baseline for text buttons. Field rows and compact calendar cells keep
+// their explicit dimensions. All other actions share a 36 point hit area.
+priv fn align_controls<Message>(mut v: ui.View<Message>) {
+    for i in 0..v.decl.kind.len() {
+        if v.decl.kind[i] is .Button && v.decl.msg[i].is_some() {
+            if v.decl.h[i] is .Hug { v.decl.h[i] = .Fixed(36.0) }
+            v.decl.font[i].align = .Center
+            v.decl.font[i].face = 17
+            v.decl.font[i].size_pt = 13.0
+        } else if v.decl.font[i].face < 7 {
+            v.decl.font[i].face = if v.decl.font[i].face == 0 { 16 } else { 17 }
+        }
+        if v.decl.w[i] is .Hug && v.decl.text_len[i] != 0 && (v.decl.kind[i] is .Button || v.decl.kind[i] is .Text) {
+            let a = v.decl.text_at[i].to_u64()
+            let label = std.bytes.to_str(v.decl.bytes.items.slice(a,a+v.decl.text_len[i].to_u64())) ?? ""
+            let face = v.decl.font[i]
+            let extra: f32 = if v.decl.kind[i] is .Button { 34.0 } else { 14.0 }
+            let width = v.measure_text(label,face)*1.03+extra
+            v.decl.min_w[i] = std.num.max(v.decl.min_w[i],width)
+        }
+    }
+}

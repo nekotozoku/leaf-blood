@@ -1,0 +1,130 @@
+namespace leaf
+
+// Jobs are short-lived. The process command line contains just a job
+// number. Input paths, previews and instructions stay under LeafBlood.
+@derive(std.Json,Copy)
+priv struct ScanProgress { files: u64 = 0,links: u64 = 0,days: u64 = 0,skipped: u64 = 0 }
+
+@derive(std.Json)
+priv struct ScanInput { revision: u64,created: i64,source: str,diary: bool,export_only: bool = false }
+
+@derive(std.Json)
+priv struct ScanResponse { ok: bool = false,message: str = "" }
+
+priv fn job_stem(base: str,id: u64) -> str {
+    if id == 0 || base.is_empty() { return "" }
+    "$base/jobs/scan-$id"
+}
+
+priv fn scan_number(value: str) -> u64 {
+    let n = std.num.parse_u64(value) ?? 0
+    if value == "$n" { n } else { 0 }
+}
+
+priv fn discard_scan(stem: str) needs { std.sys.Fs } {
+    if stem.is_empty() { return }
+    for ext in [".request",".request.progress",".preview",".preview-journal",".result",".choices",".confirm"] {
+        let path = "$stem$ext"
+        if (std.sys.Fs.exists(path) ?? false) && (try std.sys.Fs.remove(path)).is_err() { continue } // Also retried by prune_scans.
+    }
+}
+
+priv fn prune_scans(base: str) needs { std.sys.Fs,std.sys.Clock } {
+    if base.is_empty() { return }
+    let root = "$base/jobs"
+    let now = std.sys.Clock.wall().ns
+    let files = std.sys.Fs.list(root) ?? []
+    for file in files {
+        if !(file.kind is .File) || !file.name.starts_with("scan-") { continue }
+        let parts = file.name.split(".")
+        if parts.len() < 2 { continue }
+        let id = scan_number(parts[0][5..parts[0].len()])
+        if id == 0 { continue }
+        let name = file.name
+        let stats = std.sys.Fs.stat("$root/$name") catch { std.sys.IoError { .. } => continue }
+        if stats.modified.ns <= now-86400000000000 { discard_scan(job_stem(base,id)) }
+    }
+}
+
+priv fn seed_scan(path: str,rev: u64,mut p: Plan) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let hdr = vault_header(mut db)?
+    if hdr.meta.revision != rev { fail bsqlite.Error.Busy }
+    {
+        let rows = db.prepare("SELECT url FROM leaf_links")?
+        defer { finish_statement(move rows,mut db) }
+        while rows.step(mut db)? is .Row {
+            let url = rows.column(0)?.as_str() ?? ""
+            let _ = p.seen.insert(move url)
+        }
+    }
+    {
+        let days = db.prepare("SELECT day FROM leaf_notes")?
+        defer { finish_statement(move days,mut db) }
+        while days.step(mut db)? is .Row {
+            let day = days.column(0)?.as_str() ?? ""
+            let _ = p.dates.insert(move day)
+        }
+    }
+    if hdr.meta.revision != vault_header(mut db)?.meta.revision { fail bsqlite.Error.Busy }
+}
+
+priv fn worker_scan(stem: str,request: ScanInput) -> ScanResponse needs { std.sys.Fs,std.sys.Env } {
+    let dir = folder()
+    let p = Plan {}
+    if std.sys.Fs.exists("$dir/library.db") ?? true {
+        if (try seed_scan("$dir/library.db",request.revision,mut p)).is_err() { return ScanResponse { message: "Библиотека изменилась. Повторите проверку." } }
+    } else {
+        let .Some(snapshot) = legacy(dir) else { return ScanResponse { message: "Не удалось открыть библиотеку" } }
+        if snapshot.revision != request.revision { return ScanResponse { message: "Обновите библиотеку" } }
+        p = begin_plan(snapshot)
+    }
+    p.worker = "$stem.request"
+    if request.diary { inspect_diary(mut p,request.source) }
+    else { inspect_source(mut p,request.source) }
+    if p.halted || !(std.sys.Fs.exists(p.worker) ?? false) { return ScanResponse { message: "Проверка отменена" } }
+    related_links(mut p)
+    if (try write_scan_db("$stem.preview",p,request.revision)).is_err() { return ScanResponse { message: "Не удалось сохранить предпросмотр" } }
+    ScanResponse { ok: true }
+}
+
+priv fn worker_apply(stem: str,request: ScanInput) -> ScanResponse needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    let encoded = std.sys.Fs.read_text("$stem.choices") ?? ""
+    let choices = std.json.decode<Choices>(encoded) catch { std.json.Bad { .. } => return ScanResponse { message: "Не удалось прочитать выбор" } }
+    if choices.revision != request.revision { return ScanResponse { message: "Изменилась версия предпросмотра" } }
+    let .Ok { value: plan } = try read_preview("$stem.preview",choices) else { return ScanResponse { message: "Предпросмотр недоступен. Повторите проверку." } }
+    let .Some(old) = load_library() else { return ScanResponse { message: "Не удалось прочитать библиотеку" } }
+    if old.revision != choices.revision { return ScanResponse { message: "Библиотека изменилась. Повторите проверку." } }
+    let next = old.clone()
+    apply_plan(mut next,plan)
+    if old.last_import == next.last_import { return ScanResponse { ok: true,message: "Уже в библиотеке. Изменений нет." } }
+    let saved = persist_with_files(old,mut next)
+    if saved.revision == 0 { return ScanResponse { message: "Запись отклонена. Проверьте свободное место и версию библиотеки." } }
+    if !saved.markdown { return ScanResponse { ok: true,message: "Импорт выполнен. Проверьте внешние Markdown-файлы." } }
+    ScanResponse { ok: true,message: "Импорт завершён. Откат доступен в разделе импорта." }
+}
+
+priv fn scan_worker(number: str,apply: bool) -> u8 needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    let stem = job_stem(folder(),scan_number(number))
+    if stem.is_empty() { return 31 }
+    let path = "$stem.request"
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let request = std.json.decode<ScanInput>(text) catch { std.json.Bad { .. } => return 32 }
+    let now = std.sys.Clock.wall().ns
+    if request.created > now+60000000000 || request.created <= now-86400000000000 { return 33 }
+    if request.export_only && (apply || request.diary || !request.source.is_empty()) { return 36 }
+    let result = if request.export_only { copy_library(request.revision) }
+        else if apply { worker_apply(stem,request) } else { worker_scan(stem,request) }
+    if !(std.sys.Fs.exists(path) ?? false) { discard_scan(stem); return 0 }
+    let output = if apply { "$stem.confirm" } else { "$stem.result" }
+    if (try replace_text(output,std.json.encode(result))).is_err() { return 34 }
+    if !(std.sys.Fs.exists(path) ?? true) { discard_scan(stem) }
+    if result.ok { 0 } else { 35 }
+}
+
+test "worker commands accept just one canonical numeric ID" {
+    assert scan_number("1003") == 1003
+    for value in ["../secret","0","01","1.txt","-1","/","1/2","1.0",""] { assert scan_number(value) == 0 }
+    assert job_stem("",123).is_empty() && job_stem("root",0).is_empty()
+}

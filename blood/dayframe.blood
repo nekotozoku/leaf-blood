@@ -1,0 +1,288 @@
+namespace leaf
+
+// Preserve the original YAML, formatting and annotation sections outside
+// the editable raw block. A day without a Leaf envelope stays plain Markdown.
+@derive(std.Json,Eq)
+pub struct DayFrame {
+    prefix: str = ""
+    suffix: str = ""
+    crlf: bool = false
+}
+
+priv fn framed(entry: Entry) -> bool {
+    !entry.frame.prefix.is_empty() || !entry.frame.suffix.is_empty() || entry.frame.crlf
+}
+
+priv fn frame_valid(frame: DayFrame) -> bool {
+    if frame.prefix.is_empty() && frame.suffix.is_empty() { return true }
+    if frame.prefix.len()+frame.suffix.len() > 4000000 { return false }
+    (frame.prefix.ends_with("<!-- leaf:raw:start -->\n") || frame.prefix.ends_with("<!-- leaf:raw:start -->")) &&
+        (frame.suffix.starts_with("\n<!-- leaf:raw:end -->") || frame.suffix.starts_with("<!-- leaf:raw:end -->"))
+}
+
+priv fn read_diary_entry(date: str,doc: str) -> Entry {
+    let normalized = normalize_note(doc)
+    let crlf = doc.contains("\r\n") && normalized.replace("\n","\r\n") == doc
+    let start = "<!-- leaf:raw:start -->"
+    let end = "<!-- leaf:raw:end -->"
+    let mark = normalized.find(start) ?? normalized.len()
+    let a = mark + start.len()
+    let b = if a <= normalized.len() { normalized.find_from(end,a) ?? normalized.len() } else { normalized.len() }
+    if b == normalized.len() {
+        return Entry { date: date.clone(),body: move normalized,frame: DayFrame { crlf } }
+    }
+    // A quoted closing marker inside the user's text must not truncate
+    // the note. A serialized Leaf document ends with the real delimiter.
+    let p = b
+    while p+end.len() < normalized.len() {
+        let next = normalized.find_from(end,p+end.len()) ?? normalized.len()
+        if next == normalized.len() { break }
+        p = next
+    }
+    if normalized[p+end.len()..normalized.len()].trim().is_empty() { b = p }
+    if a < b && normalized.byte(a) == 10 { a += 1 }
+    if b > a && normalized.byte(b-1) == 10 { b -= 1 }
+    Entry {
+        date: date.clone(),body: normalized[a..b].clone(),
+        frame: DayFrame { prefix: normalized[0..a].clone(),suffix: normalized[b..normalized.len()].clone(),crlf }
+    }
+}
+
+priv fn document_text(day: Entry) -> str {
+    let head = day.frame.prefix
+    let tail = day.frame.suffix
+    let text = day.body
+    let doc = "$head$text$tail"
+    if day.frame.crlf { normalize_note(doc).replace("\n","\r\n") } else { doc }
+}
+
+priv fn daily_field(frame: DayFrame,key: str) -> str {
+    let prefix = frame.prefix
+    if !prefix.starts_with("---\n") { return "" }
+    let end = prefix.find_from("\n---\n",4) ?? 0
+    if end == 0 { return "" }
+    let label = "$key:"
+    let fields = prefix[4..end].clone()
+    for line in fields.split("\n") {
+        if line.starts_with(label) {
+            let raw = line[label.len()..line.len()].trim()
+            if raw.starts_with("\"") && raw.ends_with("\"") { return std.json.decode<str>(raw) ?? raw.clone() }
+            if raw.len() > 1 && raw.starts_with("'") && raw.ends_with("'") { return raw[1..raw.len()-1].clone() }
+            return raw.clone()
+        }
+    }
+    ""
+}
+
+priv fn daily_formats(frame: DayFrame) -> str {
+    let open = "<!-- leaf:ai:start -->"
+    let close = "<!-- leaf:ai:end -->"
+    let p = frame.prefix
+    let first = p.find(open) ?? p.len()
+    if first == p.len() { return "" }
+    let a = first+open.len()
+    let b = p.find_from(close,a) ?? p.len()
+    if b == p.len() { return "" }
+    if a < b && p.byte(a) == 10 { a += 1 }
+    if b > a && p.byte(b-1) == 10 { b -= 1 }
+    p[a..b].clone()
+}
+
+priv fn day_tags(frame: DayFrame) -> Vec<str> {
+    let raw = daily_field(frame,"tags")
+    if raw.is_empty() { return [] }
+    let .Ok { value: tags } = try std.json.decode<Vec<str>>(raw) else { return [] }
+    let result: Vec<str> = []
+    for tag in tags {
+        if clean(tag) && !tag.trim().is_empty() && tag.len() < 512 { result.push(tag.trim()) }
+    }
+    move result
+}
+
+priv fn replace_daily_key(prefix: str,key: str,value: str) -> str {
+    if !prefix.starts_with("---\n") || value.is_empty() { return prefix.clone() }
+    let marker = "\n$key:"
+    let stop = prefix.find_from("\n---\n",4) ?? 0
+    let i = prefix.find(marker) ?? prefix.len()
+    if i >= stop { return prefix.clone() }
+    let j = prefix.find_from("\n",i+marker.len()) ?? prefix.len()
+    if j > stop { return prefix.clone() }
+    let head = prefix[0..i+marker.len()]
+    let tail = prefix[j..prefix.len()]
+    "$head $value$tail"
+}
+
+priv fn amend_day(mut entry: Entry,body: str,stamp: str) {
+    if entry.body != body && !entry.frame.prefix.is_empty() {
+        let updated = replace_daily_key(entry.frame.prefix,"raw_sha256",note_hash(body))
+        entry.frame.prefix = replace_daily_key(updated,"updated_at",stamp)
+    }
+    entry.batch = 0
+    entry.body = body.clone()
+}
+
+priv fn diary_stamp() -> str needs { std.sys.Clock } {
+    std.time.format_datetime_utc(std.time.utc(std.sys.Clock.wall()))
+}
+
+priv fn day_frame_key(date: str) -> i64 {
+    if !valid_day(date) { return 0 }
+    let value = std.num.parse_u64(date.replace("-","")) ?? 0
+    if value == 0 || value > 99991231 { return 0 }
+    100000000+value.to_i64()
+}
+
+// Leaf info 1 and 2 hold the header and the undo journal. Higher keys in
+// this reserved range are sparse day envelopes. Plain notes need no row
+// and earlier v2 databases do not need a schema conversion.
+priv fn erase_frame(mut db: bsqlite.Database,date: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let key = day_frame_key(date)
+    if key == 0 { fail bsqlite.Error.Constraint }
+    let args: Vec<bsqlite.OwnedVal> = [.Int(key)]
+    let _ = db.exec_params("DELETE FROM leaf_info WHERE id=?",args.view_of())?
+}
+
+priv fn store_frame(mut db: bsqlite.Database,entry: Entry) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let key = day_frame_key(entry.date)
+    if key == 0 || !frame_valid(entry.frame) { fail bsqlite.Error.Constraint }
+    if !framed(entry) { erase_frame(mut db,entry.date)?; return }
+    let args: Vec<bsqlite.OwnedVal> = [.Int(key),bsqlite.OwnedVal.text(std.json.encode(entry.frame))]
+    let _ = db.exec_params("INSERT OR REPLACE INTO leaf_info(id,data) VALUES(?,?)",args.view_of())?
+}
+
+priv fn checked_frame(data: str) -> DayFrame fails { bsqlite.Error } {
+    let .Ok { value: frame } = try std.json.decode<DayFrame>(data) else { fail bsqlite.Error.Corrupt }
+    if !frame_valid(frame) { fail bsqlite.Error.Corrupt }
+    move frame
+}
+
+priv fn read_frame(mut db: bsqlite.Database,date: str) -> DayFrame needs { std.sys.Fs } fails { bsqlite.Error } {
+    let key = day_frame_key(date)
+    if key == 0 { fail bsqlite.Error.Constraint }
+    let args: Vec<bsqlite.OwnedVal> = [.Int(key)]
+    let res = db.query_params("SELECT data FROM leaf_info WHERE id=?",args.view_of())?
+    if res.rows.is_empty() { return DayFrame {} }
+    checked_frame(res.rows[0].vals[0].as_str() ?? "")?
+}
+
+priv fn read_frames(mut db: bsqlite.Database,mut lib: Library) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let index = Map.new<i64,u64>()
+    let rows = db.prepare("SELECT id,data FROM leaf_info WHERE id>=100000000 AND id<200000000")?
+    defer { finish_statement(move rows,mut db) }
+    while rows.step(mut db)? is .Row {
+        if index.is_empty() {
+            for i in 0..lib.notes.len() { let _ = index.insert(day_frame_key(lib.notes[i].date),i) }
+        }
+        let key = rows.column(0)?.as_i64() ?? 0
+        let slot = index.get(key) ?? std.u64.MAX
+        if slot >= lib.notes.len() { fail bsqlite.Error.Corrupt }
+        lib.notes[slot].frame = checked_frame(rows.column(1)?.as_str() ?? "")?
+    }
+}
+
+test "Leaf diary keeps the entire envelope and treats raw and AI data independently" {
+    let text = "---\ndate: 2026-03-01\nraw_sha256: old\nformatted_raw_sha256: old\nupdated_at: original\nsummary: \"План\"\ntags: [\"работа\", \"дневник\"]\n---\n\n<!-- leaf:ai:start -->\n## План\n<!-- leaf:ai:end -->\n\n---\n\n<!-- leaf:raw:start -->\n  Текст 🌱\n\n<!-- leaf:raw:end -->\n"
+    let entry = read_diary_entry("2026-03-01",text)
+    assert document_text(entry) == text && entry.body == "  Текст 🌱\n"
+    assert daily_formats(entry.frame) == "## План" && daily_field(entry.frame,"summary") == "План"
+    assert day_tags(entry.frame).len() == 2 && frame_valid(entry.frame)
+    let dos = text.replace("\n","\r\n")
+    assert document_text(read_diary_entry(entry.date,dos)) == dos
+    amend_day(mut entry,"Изменено","2026-03-01T10:00:00Z")
+    assert daily_field(entry.frame,"raw_sha256") == note_hash("Изменено")
+    assert daily_field(entry.frame,"updated_at") == "2026-03-01T10:00:00Z"
+    assert daily_field(entry.frame,"formatted_raw_sha256") == "old"
+    assert daily_formats(entry.frame) == "## План"
+    let inside = "<!-- leaf:raw:start -->\n  a\n<!-- leaf:raw:end -->\nb\n<!-- leaf:raw:end -->"
+    assert read_diary_entry("2026-03-02",inside).body == "  a\n<!-- leaf:raw:end -->\nb"
+    assert day_frame_key("../day") == 0 && day_frame_key(entry.date) == 120260301
+}
+
+// Call under the same writer lock as the committed revision. For clients
+// that edited Markdown separately, leave the file alone and report pending.
+priv fn mirror_one(dir: str,edit: DayEdit,revision: u64) -> bool needs { std.sys.Fs,std.sys.Env } fails { bsqlite.Error } {
+    let path = "$dir/library.db"
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    if revision != vault_header(mut db)?.meta.revision { return false }
+    let date = edit.date
+    let .Some(entry) = vault_day(mut db,date)? else { return false }
+    if entry.body != edit.body { return false }
+    let doc = document_text(entry)
+    let target = "$dir/notes/$date.md"
+    if std.sys.Fs.exists(target) ?? true {
+        let read: Option<str> = try std.sys.Fs.read_text(target)
+        let .Some(copy) = read else { return false }
+        if copy == doc { return true }
+        let prior = edit.original.clone()
+        if framed(entry) {
+            let text = vault_text(mut db,2)?
+            let delta = std.json.decode<Inverse>(text) catch { std.json.Bad { .. } => fail bsqlite.Error.Corrupt }
+            for old in delta.old.notes {
+                if old.date == date { prior = document_text(old); break }
+            }
+        }
+        if copy != prior { return false }
+    }
+    write_day(date,doc)
+}
+
+priv fn has_frame(lib: Library,date: str) -> bool {
+    for entry in lib.notes { if entry.date == date { return framed(entry) } }
+    false
+}
+
+priv fn annotation(frame: DayFrame) -> str {
+    if frame.prefix.is_empty() { return "" }
+    let body = daily_formats(frame)
+    let summary = daily_field(frame,"summary")
+    let tags = day_tags(frame)
+    let text = ""
+    if !summary.is_empty() { text.push("> $summary\n\n") }
+    for tag in tags { text.push("#$tag   ") }
+    if !tags.is_empty() { text.push("\n\n") }
+    text.push(body)
+    move text
+}
+
+priv fn diary_search_text(entry: Entry) -> str {
+    if entry.frame.prefix.is_empty() { return entry.body.clone() }
+    let extra = annotation(entry.frame)
+    let raw = entry.body
+    "$raw\n$extra"
+}
+
+priv fn read_analysis(mut s: State,mut cmds: ui.Cmds<Msg>) {
+    if !(s.page is .Note) { return }
+    s.read_page = 0
+    if !s.saved_review.is_empty() {
+        s.saved_review = ""
+        s.review_hint = ""
+        cmds.focus(note_id())
+        return
+    }
+    for entry in s.data.notes {
+        if entry.date != s.date { continue }
+        s.saved_review = annotation(entry.frame)
+        let digest = daily_field(entry.frame,"formatted_raw_sha256")
+        let current = if digest.is_empty() { daily_field(entry.frame,"raw_sha256") } else { digest }
+        let model = short_label(daily_field(entry.frame,"ai_model"),45)
+        let label = if model.is_empty() { "Сохранённый разбор" } else { model }
+        s.review_hint = if !current.is_empty() && current != note_hash(s.note) { "$label · К предыдущей редакции" }
+            else { "$label · Только чтение" }
+        return
+    }
+}
+
+priv fn phone_frame(base: str,day: str) -> DayFrame needs { std.sys.Fs } fails { bsqlite.Error } {
+    let path = "$base/library.db"
+    if !(std.sys.Fs.exists(path) ?? true) {
+        if legacy(base) is .Some(data) {
+            for entry in data.notes { if entry.date == day { return entry.frame.clone() } }
+        }
+        return DayFrame {}
+    }
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    read_frame(mut db,day)?
+}

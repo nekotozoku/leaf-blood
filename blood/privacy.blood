@@ -1,0 +1,58 @@
+namespace leaf
+
+// Conservative local heuristics complement explicit review. They do not
+// attempt to identify every identifying detail (for instance names).
+priv fn private_line(line: str) -> bool {
+    let v = std.text.lower(line)
+    if !clean(v) { return true }
+    for key in ["password","passwd","парол","secret","секрет","private key","api_key","api-key","apikey","токен","access key","bearer ","authorization","token","-----begin","-----end","sk-","ghp_","github_pat_","xoxb-","xoxp-","cookie","sessionid","otp:","код входа","номер карты","логин:","@","mailto:","www.","://",":\\","\\\\","/home/","/users/","/private/","/appdata/","/documents/","[link](",".local/","ssh-rsa","ssh-ed25519","eyjh"] {
+        if v.contains(key) { return true }
+    }
+    let digits: u64 = 0
+    let word: u64 = 0
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        if c >= 48 && c <= 57 { digits += 1 }
+        else if c != 32 && c != 45 && c != 40 && c != 41 && c != 43 && c != 46 { digits = 0 }
+        if digits >= 10 { return true }
+        if c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95 || c == 45 || c == 61 || c == 43 || c == 47 {
+            word += 1
+            if word >= 32 { return true }
+        } else { word = 0 }
+        if i >= 1 && c == 58 && i+1 < v.len() && v.byte(i+1) == 47 { return true }
+        if i >= 1 && c == 46 && i+2 < v.len() {
+            let prev = v.byte(i-1)
+            let a = v.byte(i+1)
+            let b = v.byte(i+2)
+            if (prev >= 97 && prev <= 122 || prev >= 48 && prev <= 57) && a >= 97 && a <= 122 && b >= 97 && b <= 122 { return true }
+        }
+    }
+    false
+}
+
+priv fn go_safe_text(input: str,limit: u64) -> str {
+    let line = input.trim()
+    if line.is_empty() || line.len() > 1024 || private_line(line) { return "" }
+    for bad in ["\\","/","@","<",">","[","]","{","}","=","`","$$","~","|","?","#"] {
+        if line.contains(bad) { return "" }
+    }
+    clip(line,limit).trim()
+}
+
+priv fn go_snippet(raw: str) -> str {
+    let text = raw.trim()
+    if text.len() < 24 || text.len() > 4096 { return "" }
+    for row in text.split("\n") {
+        let piece = go_safe_text(row,std.num.min(180,text.len()*2/3))
+        if piece.len() >= 12 { return piece }
+    }
+    ""
+}
+
+test "only plain fragments are eligible for Go grouping" {
+    let sample = "Цвета и размеры карточки библиотеки"
+    assert !go_snippet(sample).is_empty() && go_snippet(sample).len() < sample.len()
+    for bad in ["https://example.net/page", "a@example.org", "E:\\Notes\\sample.md", "/home/user", "password=mock", "[[ref]]", "Bearer mock", "token: sample", "123456789012345", "ghp_sample"] {
+        assert go_safe_text(bad,150).is_empty()
+    }
+}

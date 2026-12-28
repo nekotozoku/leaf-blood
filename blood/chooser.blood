@@ -1,0 +1,61 @@
+namespace leaf
+
+@derive(Copy,Eq)
+pub enum ChoosePath { File, Folder, Books }
+
+priv struct ChosenPath { path: str = "",failed: bool = false }
+
+priv fn choose_caption(target: ChoosePath) -> str {
+    match target {
+        .File => "Выберите файл для импорта в Leaf"
+        .Folder => "Выберите архив или папку дневника"
+        .Books => "Выберите папку Markdown или Obsidian"
+    }
+}
+
+priv fn choose_result(mut s: State,target: ChoosePath,move result: ChosenPath) needs { std.sys.Fs } {
+    if result.failed { s.status = "Не удалось открыть системный диалог"; return }
+    if result.path.is_empty() { return }
+    if !clean(result.path) || result.path.len() > 8192 { s.status = "Выберите другой путь"; return }
+    if target is .Books {
+        if s.books.stem.is_empty() {
+            s.books.path = result.path.replace("\\","/")
+            s.books.confirm = false
+            s.books.warning = ""
+        }
+    } else if !scanning(s) {
+        if s.source != result.path { forget_scan(mut s) }
+        s.source = result.path.clone()
+    }
+    s.status = ""
+}
+
+priv fn apple_chooser(kind: ChoosePath) -> ChosenPath needs { Cocoa,std.Unsafe } {
+    let pool = Cocoa.push()
+    defer Cocoa.pop(pool)
+    let panel = ns(Cocoa.cls(c_name("NSOpenPanel")),"openPanel")
+    if panel == 0 { return ChosenPath { failed: true } }
+    let _ = ns_arg(panel,"setTitle:",ns_string(choose_caption(kind)))
+    let _ = ns_arg(panel,"setPrompt:",ns_string("Выбрать"))
+    let _ = ns_arg(panel,"setCanChooseFiles:",if kind is .File { 1 } else { 0 })
+    let _ = ns_arg(panel,"setCanChooseDirectories:",if kind is .File { 0 } else { 1 })
+    let _ = ns_arg(panel,"setCanCreateDirectories:",0)
+    let _ = ns_arg(panel,"setAllowsMultipleSelection:",0)
+    if ns(panel,"runModal") != 1 { return ChosenPath {} }
+    let url = ns(panel,"URL")
+    if url == 0 || ns(url,"isFileURL") & 255 == 0 { return ChosenPath { failed: true } }
+    let bytes = ns(ns(url,"path"),"UTF8String")
+    if bytes == 0 { return ChosenPath { failed: true } }
+    let p = std.ffi.Ptr.from_raw<u8>(bytes)
+    let buf = std.bytes.Bytes.new()
+    for i in 0..8193 {
+        let c = p.read_at(i)
+        if c == 0 {
+            let path = buf.to_str() ?? ""
+            if !path.starts_with("/") { return ChosenPath { failed: true } }
+            return ChosenPath { path: move path }
+        }
+        buf.push_byte(c)
+    }
+    ChosenPath { failed: true }
+}

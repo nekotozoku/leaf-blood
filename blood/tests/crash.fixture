@@ -1,0 +1,52 @@
+namespace leaf
+
+// Compiled only by the crash harness into its own disposable project.
+// Refuse to touch anything outside of the harness-generated fixture.
+priv fn crash_fixture(op: str) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Stdio } {
+    let dir = folder()
+    let path = "$dir/library.db"
+    if dir.is_empty() || (std.sys.Fs.read_text("$dir/disposable.fixture") ?? "") != "leaf-fixture" { return 71 }
+    let count: u64 = 24000
+    let day = "1999-12-31"
+    if op == "--fixture-init" {
+        if std.sys.Fs.exists(path) ?? true { return 72 }
+        let lib = Library {}
+        for i in 0..count {
+            let id = i+1
+            let url = "https://example.org/crash/$id"
+            let text = "До перезапуска $id"
+            for j in 0..16 { text.push(" / Раздел справочника $j") }
+            lib.links.push(Link { id,url: url.clone(),original: move url,title: "До $id",description: move text,pinned: id <= 3 })
+        }
+        set_note(mut lib,day,"Первая версия")
+        if !persist(Library {},mut lib) || lib.revision != 1 { return 73 }
+        return 0
+    }
+    let .Some(snapshot) = load_library() else { return 74 }
+    if snapshot.links.len() != count || snapshot.notes.len() != 1 || snapshot.links[0].url != "https://example.org/crash/1" { return 75 }
+    if op == "--fixture-write" {
+        if snapshot.revision != 1 { return 76 }
+        let updated = snapshot.clone()
+        for i in 0..count {
+            let id = i+1
+            updated.links[i].title = "После $id"
+        }
+        set_note(mut updated,day,"Вторая версия")
+        if !persist(snapshot,mut updated) { return 77 }
+        return 0
+    }
+    let rev = snapshot.revision
+    if rev != 1 && rev != 2 { return 78 }
+    if daily(snapshot,day) != (if rev == 1 { "Первая версия" } else { "Вторая версия" }) { return 79 }
+    for i in 0..count {
+        let id = i+1
+        let label = if rev == 1 { "До $id" } else { "После $id" }
+        if snapshot.links[i].title != label || snapshot.links[i].url != "https://example.org/crash/$id" { return 80 }
+    }
+    let change = ChangeOne { revision: rev,id: 4,action: .Pin }
+    if save_item(change) != rev+1 { return 81 }
+    let .Some(check_after) = load_library() else { return 82 }
+    if check_after.links.len() != count || !check_after.links[3].pinned || check_after.revision != rev+1 { return 83 }
+    if (try std.sys.Stdio.write_out("recovered=$rev rows=$count consistent=ok rewrite=ok\n")).is_err() { return 84 }
+    0
+}

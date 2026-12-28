@@ -1,0 +1,56 @@
+namespace leaf
+
+priv fn month_start(d: std.time.Date) -> std.time.Date {
+    std.time.add_days(d,1-d.day.to_i64())
+}
+
+priv fn shift_month(day: str,forward: bool) -> str {
+    let d = std.time.parse_date(day) catch { std.Malformed { .. } => return day.clone() }
+    let start = month_start(d)
+    if (start.year == 9999 && start.month == 12 && forward) || (start.year == 1 && start.month == 1 && !forward) { return day.clone() }
+    let adjacent = std.time.add_days(start,if forward { 32 } else { -1 })
+    std.time.format_date(month_start(adjacent))
+}
+
+priv fn calendar(s: State,mut v: ui.View<Msg>,ink: ui.StyleId,normal: ui.StyleId,primary: ui.StyleId,red: ui.StyleId) {
+    let d = std.time.parse_date(s.month) catch { std.Malformed { .. } => return }
+    let start = month_start(d)
+    let offset: u64 = match std.time.weekday(start) { .Mon => 0,.Tue => 1,.Wed => 2,.Thu => 3,.Fri => 4,.Sat => 5,.Sun => 6 }
+    let months = [tx(s.english,"Январь","January"),tx(s.english,"Февраль","February"),tx(s.english,"Март","March"),tx(s.english,"Апрель","April"),tx(s.english,"Май","May"),tx(s.english,"Июнь","June"),tx(s.english,"Июль","July"),tx(s.english,"Август","August"),tx(s.english,"Сентябрь","September"),tx(s.english,"Октябрь","October"),tx(s.english,"Ноябрь","November"),tx(s.english,"Декабрь","December")]
+    let month = months[d.month.to_u64()-1].clone()
+    let year = d.year
+    let dates: Set<str> = Set.new<str>()
+    for entry in s.data.notes { if !entry.body.is_empty() { let _ = dates.insert(entry.date.clone()) } }
+    v.row("month",ui.Box { align: .Center,gap: 8.0 }) { mut v =>
+        v.text_box("name","$month  $year",.Fill,.Fixed(34.0),ink)
+        v.button_styled("prev",tx(s.english,"Назад","Back"),normal,.Month { forward: false })
+        v.button_styled("now",tx(s.english,"Сегодня","Today"),normal,.Today)
+        v.button_styled("next",tx(s.english,"Далее","Next"),normal,.Month { forward: true })
+    }
+    let labels = [tx(s.english,"Пн","Mo"),tx(s.english,"Вт","Tu"),tx(s.english,"Ср","We"),tx(s.english,"Чт","Th"),tx(s.english,"Пт","Fr"),tx(s.english,"Сб","Sa"),tx(s.english,"Вс","Su")]
+    v.row("week",ui.Box { gap: 6.0 }) { mut v =>
+        for k in 0..7 {
+            v.col_ix(k,ui.Box { w: .Fill,align: .Center }) { mut v => v.text("label",labels[k],ink) }
+        }
+    }
+    for i in 0..6 {
+        v.row_ix(i,ui.Box { gap: 6.0 }) { mut v =>
+            for k in 0..7 {
+                let current = std.time.add_days(start,(i*7+k).to_i64()-offset.to_i64())
+                v.col_ix(k,ui.Box { w: .Fill,h: .Fixed(39.0),align: .Center }) { mut v =>
+                    if current.month == start.month {
+                        let stamp = std.time.format_date(current)
+                        let day = current.day.to_u64()
+                        v.button_box("day","$day",.Fill,.Fixed(36.0),if stamp == s.now { primary } else if dates.contains(stamp) { red } else { normal },.Date { date: stamp.clone() })
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "calendar navigation spans leap days and year boundaries" {
+    assert shift_month("2024-01-31",true) == "2024-02-01"
+    assert shift_month("2024-02-29",true) == "2024-03-01"
+    assert shift_month("2027-01-04",false) == "2026-12-01"
+}

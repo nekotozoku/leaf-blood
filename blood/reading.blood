@@ -1,0 +1,137 @@
+namespace leaf
+
+@derive(Copy,Eq)
+priv enum TextArt { Plain, Strong, Em, Mono, Strike }
+@derive(Copy)
+priv struct Segment { from: u64,to: u64,art: TextArt }
+
+priv fn segment_line(text: str) -> Vec<Segment> {
+    let chunks: Vec<Segment> = []
+    let pos: u64 = 0
+    let from: u64 = 0
+    while pos < text.len() && chunks.len() < 80 {
+        let c = text.byte(pos)
+        if c != 42 && c != 96 && c != 126 && c != 95 { pos += 1; continue }
+        let line = text[pos..text.len()]
+        let mark = if line.starts_with("**") { "**" } else if line.starts_with("__") { "__" }
+            else if line.starts_with("~~") { "~~" } else if c == 42 { "*" } else if c == 96 { "`" } else { "" }
+        if mark.is_empty() || line.len() <= mark.len() { pos += 1; continue }
+        let after = pos+mark.len()
+        let end = text[after..text.len()].find(mark) ?? 0
+        if end == 0 || (mark == "*" && text.byte(after) == 32) { pos += 1; continue }
+        if pos > from { chunks.push(Segment { from,to: pos,art: .Plain }) }
+        let art: TextArt = match mark { "`" => .Mono, "~~" => .Strike,"*" => .Em,_ => .Strong }
+        chunks.push(Segment { from: after,to: after+end,art })
+        pos = after+end+mark.len()
+        from = pos
+    }
+    if from < text.len() { chunks.push(Segment { from,to: text.len(),art: .Plain }) }
+    chunks
+}
+
+priv fn draw_prose(mut v: ui.View<Msg>,line: str,italic: u8,weak: bool,code: bool,title: u32,tone: Tints) {
+    let fg = if weak { color_of(tone.dim) } else { color_of(tone.ink) }
+    let accent = color_of(tone.accent_hover)
+    let pieces: Vec<Segment> = if code { [Segment { from: 0,to: line.len(),art: .Mono }] } else { segment_line(line) }
+    let size: f32 = match title { 1 => 22.0,2 => 19.0,3 => 17.0,4 => 16.0,_ => 15.0 }
+    let height = if title > 0 { 35.0 } else { 25.0 }
+    let x = 0.0
+    for part in pieces {
+        let face = match part.art {
+            .Em => italic,.Strong => 17,.Mono => 16
+            _ => if title > 0 { 17 } else { 16 }
+        }
+        let font = ui.Font.sized(if part.art is .Mono { 14.0 } else { size },face)
+        let text = line[part.from..part.to]
+        let w = v.measure_text(text,font)
+        if part.art is .Mono {
+            fill_mark(mut v,ui.Rect.new(x,1.0,w+10.0,height-2.0),color_of(tone.selected),5.0)
+            x += 5.0
+        }
+        let color = if part.art is .Mono || title == 2 { accent } else { fg }
+        paint_word(mut v,text,ui.Rect.new(x,0.0,w*1.25+32.0,height),font,color)
+        if part.art is .Strike { fill_mark(mut v,ui.Rect.new(x,0.5*height,w,1.0),fg,0.4) }
+        x += w
+        if part.art is .Mono { x += 5.0 }
+    }
+}
+
+priv fn heading_level(line: str) -> u32 {
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) == 35 && n < 6 { n += 1 }
+    if n > 0 && n < line.len() && line.byte(n) == 32 { n.to_u32() } else { 0 }
+}
+
+priv fn fence_line(text: str) -> bool { text.trim().starts_with("```") || text.trim().starts_with("~~~") }
+
+priv fn code_before(text: str,at: u64) -> bool {
+    let flag = false
+    for s in text[0..at].clone().split("\n") { if fence_line(s) { flag = !flag } }
+    flag
+}
+
+test "inline Markdown markers leave multibyte words and unmatched characters intact" {
+    let text = "Заголовок **жирный** + *наклон* `код` ~~старое~~ незакрытая *"
+    let runs = segment_line(text)
+    assert runs.len() == 9
+    assert text[runs[1].from..runs[1].to] == "жирный" && runs[1].art is .Strong
+    assert runs[3].art is .Em && runs[5].art is .Mono && runs[7].art is .Strike
+    assert text[runs[8].from..runs[8].to].ends_with("*")
+    assert code_before("a\n```\n- [ ] x",6)
+}
+
+
+priv fn markdown_read(mut v: ui.View<Msg>,text: str,page: u64,grid: Paper,italic: u8,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,card: ui.StyleId,tone: Tints,interactive: bool) {
+    let rows = wrap_note(text,std.num.max(8,grid.cols-8))
+    let start = if page < rows.len() { page } else { 0 }
+    let end = std.num.min(start+48,rows.len())
+    let _ink = ink
+    let initial = code_before(text,rows[start].start)
+    pane(mut v,"preview",ui.Box { h: .Fill,pad: ui.Insets.all(15.0),gap: 5.0,style: card },|input| .Pane { input }) { mut v =>
+        if text.is_empty() { v.text("empty",tx(tone.english,"Пока нет текста","No text yet"),dim) }
+        let fenced = initial
+        for i in start..end {
+            let item = rows[i]
+            let line = text[item.start..item.end]
+            if !item.continued && fence_line(line) { fenced = !fenced; continue }
+            let check: Option<u64> = if item.continued || fenced { .None } else { checkbox(line) }
+            let code = fenced
+            let title = if code || item.continued { 0u32 } else { heading_level(line) }
+            let quote = !code && line.starts_with("> ")
+            let bullet = !code && (line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ "))
+            let height = if title != 0 { 35.0 } else if line.is_empty() { 10.0 } else { 25.0 }
+            v.row_ix(i,ui.Box { align: .Center,gap: 9.0 }) { mut v =>
+                let skip: u64 = 0
+                let weak = quote
+                if check is .Some(pos) {
+                    let done = line.byte(pos) != 32
+                    weak = done
+                    if interactive {
+                        v.button_box("task",if done { tx(tone.english,"Да","Yes") } else { " " },.Fixed(29.0),.Fixed(29.0),if done { active } else { normal },.Write { action: .Toggle { start: item.start },grid })
+                    } else { v.text("task",if done { "☑" } else { "☐" },dim) }
+                    skip = std.num.min(pos+3,line.len())
+                } else if title != 0 { skip = title.to_u64()+1 }
+                else if quote || bullet {
+                    v.text("prefix",if quote { "│" } else { "•" },dim)
+                    skip = 2
+                }
+                let content = line[skip..line.len()]
+                v.col("words",ui.Box { w: .Fill,h: .Fixed(height) }) { mut v =>
+                    draw_prose(mut v,content,italic,weak,code,title,tone)
+                }
+                if !content.is_empty() { v.describe(0,content) }
+            }
+        }
+    }
+    if rows.len() > 48 {
+        let n = 1+start/48
+        let total = 1+(rows.len()-1)/48
+        let colors = icon_colors(mut v,false,tone)
+        v.row("pages",ui.Box { gap: 12.0,align: .Center }) { mut v =>
+            if start != 0 { note_action(mut v,21,0,colors,.ReadPage { start: start-std.num.min(start,48) }) }
+            v.text("page","$n / $total",dim)
+            v.spacer("air",.Fill,.Fixed(1.0))
+            if end < rows.len() { note_action(mut v,22,0,colors,.ReadPage { start: end }) }
+        }
+    }
+}

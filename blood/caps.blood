@@ -1,0 +1,131 @@
+namespace leaf
+
+// Win64 GUITHREADINFO. A text input can run on a different UI thread from
+// its top-level window. Only the focus handle is needed to address the layout.
+@repr(C)
+pub struct LayoutFocus {
+    size: u32 = 72
+    flags: u32 = 0
+    active: u64 = 0
+    focus: u64 = 0
+    capture: u64 = 0
+    menu: u64 = 0
+    move_size: u64 = 0
+    caret: u64 = 0
+    area: Bounds = Bounds {}
+}
+
+@derive(Copy)
+priv struct InputTarget {
+    window: u64 = 0
+    focus: u64 = 0
+    owner: u32 = 0
+    thread: u32 = 0
+    owner_hkl: u64 = 0
+    hkl: u64 = 0
+}
+
+@derive(Copy)
+priv struct LayoutSwitch {
+    before: InputTarget = InputTarget {}
+    started: u64 = 0
+    fallback: bool = false
+    updated: bool = false
+    failed: bool = false
+}
+
+priv fn input_target() -> InputTarget needs { Desk } {
+    let hwnd = Desk.front()
+    if hwnd == 0 { return InputTarget {} }
+    let thread = Desk.thread(hwnd,0)
+    if thread == 0 { return InputTarget {} }
+    let info = LayoutFocus {}
+    let focused = Desk.focus_info(thread,mut info) != 0
+    let focus = if focused && info.focus != 0 { info.focus } else { hwnd }
+    let input = if focus == hwnd { thread } else { Desk.thread(focus,0) }
+    if input == 0 || Desk.front() != hwnd { return InputTarget {} }
+    let owner_hkl = Desk.language(thread)
+    let hkl = if input == thread { owner_hkl } else { Desk.language(input) }
+    InputTarget { window: hwnd,focus,owner: thread,thread: input,owner_hkl,hkl }
+}
+
+priv fn focused_layout() -> u64 needs { Desk } {
+    let target = input_target()
+    if target.hkl != 0 { target.hkl } else { target.owner_hkl }
+}
+
+priv fn following_layout(current: u64) -> u64 needs { Desk } {
+    if current == 0 { return 0 }
+    let items = Vec.filled<u64>(128,0)
+    let n = Desk.layouts(128,mut items.items.slice_mut(0,128))
+    if n < 2 || n > 128 { return 0 }
+    let count = n.to_u64()
+    for i in 0..count {
+        if items[i] != current { continue }
+        return items[(i+1)%count]
+    }
+    0
+}
+
+// Only send a complete OS chord after an explicit language switch and while
+// the same app is active. Never release modifiers held by the user.
+priv fn layout_chord(target: InputTarget) -> bool needs { Desk } {
+    if target.window == 0 || Desk.front() != target.window || Desk.thread(target.window,0) != target.owner { return false }
+    // Desk.drag_escape is the existing GetAsyncKeyState binding.
+    for mod_key in [16i32,17,18,91,92] { if Desk.drag_escape(mod_key) < 0 { return false } }
+    // Send Win+Space only. Caps Lock never needs a compensating keystroke.
+    let up = 2u64 << 32
+    let modifier = 91u64 | (91u64 << 16) | (1u64 << 32)
+    let key = 32u64 | (57u64 << 16)
+    let events = [1u64,modifier,0,0x4c454146,0,1,key,0,0,0,1,key|up,0,0,0,1,modifier|up,0,0x4c454146,0]
+    let sent = Desk.shortcut(4,events,40)
+    if sent == 2 { let _ = Desk.shortcut(1,[1u64,key|up,0,0,0],40) }
+    if sent > 0 && sent < 4 { let _ = Desk.shortcut(1,[1u64,modifier|up,0,0,0],40) }
+    sent == 4
+}
+
+priv fn switch_layout(hwnd: u64,mut state: LayoutSwitch) needs { Desk,Win } {
+    let target = input_target()
+    if target.window == 0 { state.failed = true; return }
+    let hkl = following_layout(target.hkl)
+    if Desk.front() != target.window || Desk.thread(target.focus,0) != target.thread { return }
+    // WM_INPUTLANGCHANGEREQUEST needs the actual HKL in lParam. A null
+    // handle can be silently ignored even if PostMessage itself succeeds.
+    let queued = hkl != 0 && hkl != target.hkl && Win.post(target.focus,0x50,0,hkl) != 0
+    state = LayoutSwitch { before: target,started: Desk.uptime_ms(),fallback: queued }
+    if !queued { let _sent = layout_chord(target) }
+    if Win.timer(hwnd,0x519,25,0) == 0 { state = LayoutSwitch { failed: true } }
+}
+
+// Handle this before the general WM_TIMER path. Let through one timer tick
+// when the actual HKL changes so the bar redraws the language immediately.
+// The keyboard thread sends one notification per bare Caps press.
+priv fn layout_event(mut state: LayoutSwitch,e: Event,enabled: bool) -> bool needs { Desk,Win } {
+    if e.message == 0x80b4 {
+        if enabled { switch_layout(e.hwnd,mut state) }
+        return true
+    }
+    if e.message != 0x113 || e.wp != 0x519 { return false }
+    let was = state.before
+    let now = input_target()
+    if was.window == 0 || was.window != now.window || was.owner != now.owner || was.thread != now.thread || was.focus != now.focus {
+        let _ = Desk.stop_timer(e.hwnd,0x519)
+        state = LayoutSwitch {}
+        return false
+    }
+    let elapsed = Desk.uptime_ms()-state.started
+    let changed = (now.hkl != 0 && now.hkl != was.hkl) || (now.owner_hkl != 0 && now.owner_hkl != was.owner_hkl)
+    let redraw = changed && !state.updated
+    if changed { state.updated = true; state.fallback = false }
+    // Some applications implement text input through TSF and ignore the
+    // posted request. Give the app time, then fall back to Win+Space once.
+    if state.fallback && elapsed >= 150 {
+        state.fallback = false
+        if elapsed < 400 { let _sent = layout_chord(now) }
+    }
+    if state.updated || elapsed >= 400 {
+        let _ = Desk.stop_timer(e.hwnd,0x519)
+        state = LayoutSwitch { failed: !state.updated }
+    }
+    !redraw
+}

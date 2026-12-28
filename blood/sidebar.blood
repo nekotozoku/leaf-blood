@@ -1,0 +1,196 @@
+namespace leaf
+
+priv fn side_width(width: f32) -> f32 {
+    if width < 670.0 { 142.0 } else if width < 910.0 { 181.0 } else { 224.0 }
+}
+
+priv fn workspace_width(width: f32) -> f32 { std.num.max(260.0,width-side_width(width)-1.0) }
+
+priv fn side_link(mut v: ui.View<Msg>,s: State,id: u64,title: str,icon: u64,on: bool,move msg: Msg) {
+    let t = tints(s.data.theme)
+    let emphasis = icon < 20
+    let over = v.is_hovered(v.id_at("item",id))
+    let small = v.width() < 670.0
+    let type = v.style(ui.Style {
+        font: ui.Font.sized(if emphasis { 14.0 } else { 13.0 },if on || emphasis { 17 } else { 16 })
+        color: .Some(color_of(if on || over || emphasis { t.ink } else { t.dim }))
+    })
+    let tile = v.style(ui.Style {
+        bg: if on { .Some(color_of(t.selected)) } else { .None },
+        hover_bg: .Some(color_of(if on { t.mark } else { t.hover })),
+        pressed_bg: .Some(color_of(t.mark)),radius: 9.0,transition: fast_transition(use_motion(s))
+    })
+    let counter = ""
+    if id >= 10 && id <= 15 {
+        let n = s.tally.totals[id-10]
+        counter = "$n"
+    } else if s.page is .Knowledge && id == 30 {
+        let n = s.books.rows.len()
+        counter = "$n"
+    } else if s.page is .Knowledge && id >= 10000 && id-10000 < s.books.branches.len() {
+        let n = s.books.branches[id-10000].count
+        counter = "$n"
+    } else if s.page is .Knowledge && id >= 40 && id-40 < s.books.view.folders.len() {
+        let n = s.books.view.folders[id-40].files
+        counter = "$n"
+    }
+    let width = std.num.max(50.0,side_width(v.width())-(if small { 34.0 } else { 80.0 })-(if counter.is_empty() { 0.0 } else { 13.0+counter.len().to_f32()*7.0 }))
+    let rows = fit_rows(mut v,title,width,ui.Font.sized(if emphasis { 14.0 } else { 13.0 },17))
+    let height = std.num.max(if emphasis { 42.0 } else { 36.0 },rows.len().to_f32()*20.0+8.0)
+    v.row_at("item",id,ui.Box { h: .Fixed(height),
+        gap: if small { 6.0 } else { 11.0 },align: .Center,pad: ui.Insets.xy(if small { 7.0 } else { 13.0 },0.0),style: tile }) { mut v =>
+        if emphasis { symbol(mut v,icon,on || over,t) }
+        else if !small {
+            let mark = v.style(ui.Style { bg: .Some(color_of(if on { t.accent } else if over { t.dim } else { t.line })),radius: 3.0 })
+            v.rect("dot",ui.Box { w: .Fixed(6.0),h: .Fixed(6.0),style: mark })
+        }
+        v.col("name",ui.Box { w: .Fill }) { mut v =>
+            for k in 0..rows.len() {
+                let r = rows[k]
+                v.text_box("line$k",title[r.start..r.end],.Fill,.Fixed(20.0),type)
+            }
+        }
+        if !counter.is_empty() {
+            let count = v.style(ui.Style { color: .Some(color_of(if on { t.ink } else { t.dim })),font: ui.Font.sized(12.0,17) })
+            v.text("count",counter,count)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_click_label(title)
+}
+
+priv fn pref_names(english: bool) -> Vec<str> {
+    [tx(english,"Оформление","Appearance"),tx(english,"Панель","Bar"),tx(english,"Обои","Wallpaper"),tx(english,"Данные","Data"),"OpenCode Go",tx(english,"Устройства","Devices")]
+}
+
+// Five-bit rows for B L O D E I T N. The two I glyphs occupy three columns.
+// Keep the wordmark independent of installed fonts and the user's locale.
+priv fn edition_chip(mut v: ui.View<Msg>,scale: f32) {
+    let glyphs = [
+        [30u32,17,17,30,17,17,30],
+        [16u32,16,16,16,16,16,31],
+        [14u32,17,17,17,17,17,14],
+        [30u32,17,17,17,17,17,30],
+        [31u32,16,16,30,16,16,31],
+        [7u32,2,2,2,2,2,7],
+        [31u32,4,4,4,4,4,4],
+        [17u32,25,25,21,19,19,17]
+    ]
+    let letters = [0u64,1,2,2,3,4,3,5,6,5,2,7]
+    let red = color_of(blood_red())
+    let ink = color_of(0xffffff)
+    v.col("edition",ui.Box { w: .Fixed(80.0*scale),h: .Fixed(15.0*scale) }) { mut v =>
+        for k in 0..3 {
+            let edge = (4.0-2.0*k.to_f32())*scale
+            let top = 2.0*k.to_f32()*scale
+            fill_mark(mut v,ui.Rect.new(edge,top,80.0*scale-edge*2.0,15.0*scale-top*2.0),red,0.0)
+        }
+        let x = 5u64
+        for n in 0..letters.len() {
+            if n == 5 { x += 3 }
+            let letter = letters[n]
+            let width = if letter == 5 { 3u64 } else { 5u64 }
+            for y in 0..7 {
+                let row = glyphs[letter][y]
+                let run = 0u64
+                for j in 0..width+1 {
+                    if j < width && ((row >> (width-1-j).to_u32()) & 1) != 0 { run += 1 }
+                    else if run != 0 {
+                        fill_mark(mut v,ui.Rect.new((x+j-run).to_f32()*scale,(y+4).to_f32()*scale,run.to_f32()*scale,scale),ink,0.0)
+                        run = 0
+                    }
+                }
+            }
+            x += width+1
+        }
+        v.decorative()
+    }
+}
+
+priv fn sidebar(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId) {
+    let t = tints(s.data.theme)
+    let w = side_width(v.width())
+    let en = s.english
+    let diary = s.page is .Note || s.page is .Calendar || s.page is .History
+    let prefs = s.page is .Settings || s.page is .GoSettings || s.page is .Phone || s.page is .Remote || s.page is .Backups
+    let books = s.page is .Library || s.page is .Pins
+    let side = v.style(ui.Style { bg: .Some(color_of(t.side)) })
+    let rule = v.style(ui.Style { bg: .Some(color_of(t.line)) })
+    let pad = if w > 180.0 { 12.0 } else { 6.0 }
+    v.col("sidebar",ui.Box { w: .Fixed(w),h: .Fill,style: side,gap: 5.0,pad: ui.Insets.xy(pad,14.0) }) { mut v =>
+        let stacked = w < 220.0
+        v.row("identity",ui.Box { align: .Center,h: .Fixed(46.0),gap: if stacked { 5.0 } else { 7.0 },pad: ui.Insets.xy(if stacked { 3.0 } else { 5.0 },0.0) }) { mut v =>
+            v.canvas_static("mark",ui.Size { w: 32.0,h: 32.0 },leaf_mark)
+            let word = v.style(ui.Style { font: ui.Font.sized(if stacked { 19.0 } else { 22.0 },17),color: .Some(color_of(t.ink)) })
+            if stacked {
+                v.col("brand",ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("word","Leaf",word)
+                    edition_chip(mut v,1.0)
+                }
+            } else {
+                v.text("word","Leaf",word)
+                edition_chip(mut v,1.2)
+            }
+        }
+        v.on_click(.Search)
+        v.describe_click_label(tx(en,"Поиск по закладкам","Search bookmarks"))
+        side_link(mut v,s,0,tx(en,"Закладки","Bookmarks"),0,books || s.page is .Add,.Go { page: .Library })
+        side_link(mut v,s,1,tx(en,"Дневник","Diary"),6,diary,.Go { page: .Note })
+        side_link(mut v,s,2,tx(en,"Записи","Records"),2,s.page is .Knowledge,.Go { page: .Knowledge })
+        side_link(mut v,s,3,tx(en,"Настройки","Settings"),10,prefs || s.page is .Import,.Go { page: .Settings })
+        let phase = if use_motion(s) && s.wave_start != 0 { s.wave_ms.to_f32()/420.0 } else { 1.0 }
+        let length = w-2.0*pad
+        v.row_at("pulse",s.wave_ms,ui.Box { h: .Fixed(16.0) }) { mut v =>
+            v.canvas_static("signal",ui.Size { w: length,h: 16.0 }) { mut c =>
+                for j in 0..35 {
+                    let x = 4.0+(length-8.0)*j.to_f32()/34.0
+                    let a = std.num.max(0.0,1.0-(j.to_f32()-phase*48.0).abs()/10.0)
+                    stroke(mut c,x,8.0,x+0.25,8.0,ui.canvas.StrokeStyle { width: 1.5+a,ink: blood_ink(0.24+a*0.76),caps: 1 })
+                }
+            }
+        }
+        if s.page is .Note {
+            diary_index(mut v,s,ink,dim,normal)
+        }
+        else {
+            pane(mut v,"local",ui.Box { h: .Fill,gap: 3.0 },|input| .Pane { input }) { mut v =>
+                if s.page is .Settings {
+                    let labels = pref_names(en)
+                    let ids = [1u64,5,2,3,6,4]
+                    for i in 0..ids.len() {
+                        let section = ids[i]
+                        side_link(mut v,s,20+i,labels[i],20,s.settings_section == section,.Pref { section })
+                    }
+                } else if books {
+                    let labels = [tx(en,"Все закладки","All bookmarks"),tx(en,"На панели","On bar"),"GitHub",tx(en,"Архив","Archive"),tx(en,"Корзина","Trash"),tx(en,"Из записей","From Records")]
+                    for k in [0u64,1,5,2,3,4] {
+                        side_link(mut v,s,10+k,labels[k],20,books && s.filter == k && s.scope.is_empty() && !s.query.starts_with("Записи/"),.Filter { kind: k })
+                    }
+                } else if s.page is .Knowledge {
+                    let b = s.books
+                    if b.ready {
+                        if b.tree < b.options.roots.len() { side_link(mut v,s,32,tx(en,"Настроить папку","Folder settings"),20,b.manage,.Book { what: .Manage,index: 0 }) }
+                        side_link(mut v,s,30,tx(en,"Все записи","All records"),20,b.branch.is_empty(),.Book { what: .Open,index: std.u64.MAX })
+                        for i in 0..b.options.roots.len() {
+                            let parts = b.options.roots[i].split("/")
+                            let title = parts[parts.len()-1].clone()
+                            side_link(mut v,s,40+i,title,20,i == b.tree,.Book { what: .Open,index: i })
+                            if i == b.tree || b.options.roots.len() == 1 {
+                                if !b.branch.is_empty() && b.branch != "$title/" {
+                                    side_link(mut v,s,31,tx(en,"На уровень выше","Up one level"),20,false,.Book { what: .Branch,index: std.u64.MAX })
+                                }
+                                for j in 0..b.branches.len() {
+                                    side_link(mut v,s,10000+j,b.branches[j].name,20,false,.Book { what: .Branch,index: j })
+                                }
+                            }
+                        }
+                    }
+                } else if prefs || s.page is .Import {
+                    side_link(mut v,s,34,tx(en,"Копии","Backups"),20,s.page is .Backups,.Backups)
+                    side_link(mut v,s,35,tx(en,"Экспорт","Export"),20,false,.Export)
+                }
+            }
+        }
+    }
+    v.rect("divider",ui.Box { w: .Fixed(1.0),h: .Fill,style: rule })
+}

@@ -1,0 +1,108 @@
+namespace leaf
+
+// Context is shown only in the local source card. Never copy a URL,
+// credential-like query, or the whole paragraph into it.
+priv fn safe_context(line: str) -> str {
+    if line.len() > 1024 || sensitive(line) { return "" }
+    let text = line.replace("\t"," ").trim()
+    let prefix = text[0..lower(text).find("http") ?? text.len()].trim()
+    if prefix.len() < 3 || !clean(prefix) || prefix.contains("://") || prefix.contains("@") { return "" }
+    let folded = std.text.lower(prefix)
+    for bad in ["токен","парол","secret","password","api_key","api-key","ключ доступа","bearer ","access key"] {
+        if folded.contains(bad) { return "" }
+    }
+    short_label(prefix,110)
+}
+
+priv fn scan_lines(mut p: Plan,text: str,origin: Origin) {
+    let source = origin.source
+    let kind = origin.kind
+    let pos: u64 = 0
+    let line: u64 = 1
+    while pos < text.len() {
+        let end = text.find_from("\n",pos) ?? text.len()
+        let slice = text[pos..end]
+        if slice.contains("http") || slice.contains("HTTP") || lower(slice).contains("http") {
+            let context = if kind == "text" || kind == "markdown" { safe_context(slice) } else { "" }
+            for raw in extract(slice) {
+                candidate(mut p,raw,"",Origin { line,context: context.clone(),..origin.clone() })
+            }
+        }
+        pos = end+1
+        line += 1
+        if p.rows.len() >= 100000 && pos < text.len() { skipped(mut p,source,line,"Лимит адресов"); break }
+    }
+}
+
+priv fn pdf_field(bytes: [u8],mut doc: pdf.Doc,obj: pdf.ObjId,key: [u8]) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let field = pdf.dict_get(bytes,doc.arena,doc.objstm_pool.view_of(),obj,key)
+    let .Some(raw) = field else { return .None }
+    .Some(pdf.resolve_obj(bytes,mut doc,raw)?)
+}
+
+priv fn pdf_actions(mut p: Plan,data: [u8],mut doc: pdf.Doc,pages: [pdf.PageInfo],src: str) fails { pdf.Error } {
+    let reads: u64 = 0
+    for i in 0..pages.len() {
+        let root = pdf.get_obj(data,mut doc,pages[i].obj_num)?
+        let .Some(annotations) = pdf_field(data,mut doc,root,"Annots")? else { continue }
+        let .Array { start,len } = pdf.arena_get(doc.arena,annotations) else { continue }
+        for j in 0..len.to_u64() {
+            if reads >= 50000 { skipped(mut p,src,i+1,"Лимит аннотаций PDF"); return }
+            reads += 1
+            let raw = doc.arena.items()[start.to_u64()+j]
+            let annotation = pdf.resolve_obj(data,mut doc,raw)?
+            let .Some(action) = pdf_field(data,mut doc,annotation,"A")? else { continue }
+            let .Some(kind) = pdf_field(data,mut doc,action,"S")? else { continue }
+            if !pdf.obj_is_name(data,doc.arena,doc.objstm_pool.view_of(),kind,"URI") { continue }
+            let .Some(value) = pdf_field(data,mut doc,action,"URI")? else { continue }
+            let .Str(bytes) = pdf.arena_get(doc.arena,value) else { continue }
+            let url = pdf.span_to_str_lossy(data,doc.arena.pool(),doc.objstm_pool.view_of(),bytes)
+            candidate(mut p,url,"",Origin { group: "Архив",source: src.clone(),line: i+1,kind: "pdf-link",review: true })
+        }
+    }
+}
+
+// Read only URI actions and raw text. Do not follow links, run actions,
+// open attached documents or attempt to unlock encrypted PDFs.
+priv fn scan_pdf(mut p: Plan,data: [u8],src: str) fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let pages = pdf.collect_pages(data,mut doc)?
+    if pages.len() > 10000 { skipped(mut p,src,0,"Лимит страниц PDF"); return }
+    if (try pdf_actions(mut p,data,mut doc,pages.view_of(),src)).is_err() { skipped(mut p,src,0,"Часть аннотаций PDF недоступна") }
+    let out = std.bytes.Bytes.new()
+    let result = try pdf.extract_all_text_with_limits(data,mut doc,pages.view_of(),mut out,33554432,8388608)
+    if result.is_err() { skipped(mut p,src,0,"Текст PDF прочитан частично") }
+    let text = std.text.from_utf8_lossy(out.view_of())
+    scan_lines(mut p,text,Origin { group: "Архив",source: src.clone(),kind: "pdf-text",review: true })
+}
+
+priv fn scan_text(mut p: Plan,content: str,name: str,src: str,single: bool) {
+    let n = std.text.lower(name)
+    let brave = n == "bookmarks" || (n.ends_with(".json") && (content.contains("\"roots\"") || (single && content.contains("\"links\""))))
+    if brave { parse_backup(mut p,content); return }
+    if n.ends_with(".html") || n.ends_with(".htm") {
+        if single { parse_html(mut p,content,src) } else { parse_bookmarks_html(mut p,content,src,true) }
+        return
+    }
+    let curated = n.ends_with(".url") || n.ends_with(".webloc") || n.starts_with("закладки ") || n.starts_with("bookmarks ")
+    let group = if curated { "Закладки" } else { "Архив" }
+    let kind = if n.ends_with(".md") { "markdown" } else if n.ends_with(".json") { "json" } else { "text" }
+    let origin = Origin { group,source: src.clone(),kind,review: !curated }
+    if n.ends_with(".json") { scan_lines(mut p,content.replace("\\/","/"),origin) }
+    else { scan_lines(mut p,content,origin) }
+}
+
+priv fn supported_text(n: str) -> bool {
+    n == "bookmarks" || n.ends_with(".htm") || n.ends_with(".html") || n.ends_with(".txt") || n.ends_with(".url") ||
+    n.ends_with(".webloc") || n.ends_with(".md") || n.ends_with(".json") || n.ends_with(".markdown")
+}
+
+test "archive provenance includes bounded context, line and original case, never the secret" {
+    let p = Plan {}
+    scan_text(mut p,"# test\nКод проекта HTTPS://Example.net:443/Case\nпароль секрет https://example.com/","notes.md","docs/notes.md",true)
+    assert p.rows.len() == 2 && p.rows[0].original == "HTTPS://Example.net:443/Case"
+    assert p.rows[0].url == "https://example.net/Case" && p.rows[0].origins[0].line == 2
+    assert p.rows[0].origins[0].context == "Код проекта" && p.rows[1].origins[0].context.is_empty()
+    scan_text(mut p,r#"{"link":"https:\/\/example.org\/abc"}"#,"collection.json","collection.json",false)
+    assert p.rows.len() == 3 && p.rows[2].url == "https://example.org/abc"
+}

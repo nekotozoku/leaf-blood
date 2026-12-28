@@ -1,0 +1,299 @@
+namespace leaf
+
+// Folder IDs and bookmark IDs share a monotonic local namespace. A pin is
+// an ordered reference. Changing the panel never changes the import order.
+@derive(std.Json,Eq)
+pub struct Collection {
+    id: u64
+    name: str
+    pinned: bool = false
+    pin_batch: u64 = 0
+    batch: u64 = 0
+}
+
+@derive(std.Json,Eq,Copy)
+pub struct Member {
+    folder: u64
+    batch: u64 = 0
+}
+
+@derive(std.Json,Eq)
+pub struct SourceRef {
+    path: str
+    line: u64 = 0
+    context: str = ""
+    batch: u64 = 0
+    kind: str = ""
+}
+
+priv fn take_id(mut lib: Library) -> u64 {
+    let n = lib.next_id
+    if n == 0 || n >= 0x7fffffffffffffff { return 0 }
+    lib.next_id += 1
+    n
+}
+
+priv fn collection_name(data: Library,id: u64) -> str {
+    if id == 0 { return "" }
+    for f in data.folders { if f.id == id { return f.name.clone() } }
+    ""
+}
+
+priv fn collection_id(data: Library,name: str) -> u64 {
+    for f in data.folders { if f.name == name { return f.id } }
+    0
+}
+
+priv fn make_folder(mut lib: Library,value: str,batch: u64) -> u64 {
+    let name = value.trim()
+    if name.is_empty() || name.len() > 4096 || !clean(name) { return 0 }
+    let old = collection_id(lib,name)
+    if old > 0 { return old }
+    let id = take_id(mut lib)
+    if id > 0 { lib.folders.push(Collection { id,name: move name,batch }) }
+    id
+}
+
+priv fn member(link: Link,id: u64) -> bool {
+    for m in link.members { if m.folder == id { return true } }
+    false
+}
+
+priv fn join_folder(mut item: Link,id: u64,name: str,batch: u64) -> bool {
+    if id == 0 || name.is_empty() || member(item,id) { return false }
+    item.members.push(Member { folder: id,batch })
+    if item.group.is_empty() { item.group = name.clone() }
+    true
+}
+
+priv fn leave_folder(mut lib: Library,index: u64,id: u64) -> bool {
+    if index >= lib.links.len() || !member(lib.links[index],id) { return false }
+    let primary = lib.links[index].group == collection_name(lib,id)
+    lib.links[index].members.retain { m => m.folder != id }
+    if primary {
+        let next = if lib.links[index].members.len() == 0 { 0u64 } else { lib.links[index].members[0].folder }
+        let name = collection_name(lib,next)
+        lib.links[index].group = move name
+    }
+    true
+}
+
+priv fn place_in(mut lib: Library,index: u64,name: str,batch: u64) -> bool {
+    if index >= lib.links.len() { return false }
+    let id = make_folder(mut lib,name,batch)
+    if id == 0 { return false }
+    let folder = collection_name(lib,id)
+    join_folder(mut lib.links[index],id,folder,batch)
+}
+
+priv fn set_primary(mut lib: Library,index: u64,name: str) -> bool {
+    if index >= lib.links.len() { return false }
+    let value = name.trim()
+    let old = collection_id(lib,lib.links[index].group)
+    let id = if value.is_empty() { 0u64 } else { make_folder(mut lib,value,0) }
+    if id == 0 && !value.is_empty() { return false }
+    if old != 0 && old != id { let _removed = leave_folder(mut lib,index,old) }
+    if id != 0 {
+        let _added = join_folder(mut lib.links[index],id,value,0)
+        lib.links[index].group = value.clone()
+        for k in 0..lib.links[index].members.len() {
+            if lib.links[index].members[k].folder == id { lib.links[index].members[k].batch = 0 }
+        }
+    }
+    true
+}
+
+priv fn rename_collection(mut lib: Library,id: u64,value: str) -> bool {
+    let name = value.trim()
+    let old = collection_name(lib,id)
+    if old.is_empty() || name.is_empty() || !clean(name) || name.len() > 4096 || collection_id(lib,name) != 0 { return false }
+    for i in 0..lib.folders.len() {
+        if lib.folders[i].id != id { continue }
+        lib.folders[i].name = name.clone()
+        lib.folders[i].batch = 0
+        for j in 0..lib.links.len() {
+            if lib.links[j].group == old { lib.links[j].group = name.clone() }
+        }
+        return true
+    }
+    false
+}
+
+priv fn remove_collection(mut lib: Library,id: u64) -> bool {
+    if id == 0 || collection_name(lib,id).is_empty() { return false }
+    for i in 0..lib.links.len() { let _left = leave_folder(mut lib,i,id) }
+    lib.folders.retain { f => f.id != id }
+    lib.order.retain { pin => pin != id }
+    true
+}
+
+priv fn move_reference(mut order: Vec<u64>,id: u64,target: u64) -> bool {
+    let from = order.len()
+    let to = order.len()
+    for i in 0..order.len() {
+        if order[i] == id { from = i }
+        if order[i] == target { to = i }
+    }
+    if from == order.len() || to == order.len() || from == to { return false }
+    while from != to {
+        let j = if from < to { from+1 } else { from-1 }
+        order.swap(from,j)
+        from = j
+    }
+    true
+}
+
+priv fn step_reference(mut order: Vec<u64>,id: u64,back: bool) -> bool {
+    for i in 0..order.len() {
+        if order[i] != id { continue }
+        if (back && i == 0) || (!back && i+1 == order.len()) { return false }
+        let other = if back { i-1 } else { i+1 }
+        order.swap(i,other)
+        return true
+    }
+    false
+}
+
+priv fn record_origin(mut item: Link,origin: SourceRef) -> bool {
+    if origin.path.is_empty() || !clean(origin.path) || origin.path.len() > 8192 { return false }
+    for ref in item.origins {
+        if ref.path == origin.path && ref.kind == origin.kind && ref.line == origin.line { return false }
+    }
+    if item.origins.len() >= 256 { return false }
+    item.origins.push(origin.clone())
+    if item.source.is_empty() { item.source = origin.path.clone() }
+    else if item.source != origin.path {
+        for other in item.sources { if other == origin.path { return true } }
+        if item.sources.len() < 128 { item.sources.push(origin.path.clone()) }
+    }
+    true
+}
+
+priv fn note_source(mut lib: Library,url: str,date: str) -> bool {
+    let key = bookmark_address(url)
+    for i in 0..lib.links.len() {
+        if lib.links[i].url == key {
+            let _ok = record_origin(mut lib.links[i],SourceRef { path: "notes/$date.md",kind: "note" })
+            return true
+        }
+    }
+    false
+}
+
+priv fn normalize_order(mut lib: Library) {
+    let live: Set<u64> = Set.new<u64>()
+    let taken: Set<u64> = Set.new<u64>()
+    for f in lib.folders { if f.pinned { let _ = live.insert(f.id) } }
+    for link in lib.links { if link.pinned && !link.trashed { let _ = live.insert(link.id) } }
+    let order: Vec<u64> = []
+    for id in lib.order { if live.contains(id) && taken.insert(id) { order.push(id) } }
+    for item in lib.links {
+        if item.pinned && !item.trashed && taken.insert(item.id) { order.push(item.id) }
+    }
+    for f in lib.folders { if f.pinned && taken.insert(f.id) { order.push(f.id) } }
+    lib.order = move order
+}
+
+priv fn reconcile(mut lib: Library) -> bool {
+    if lib.schema > 2 || lib.next_id == 0 || lib.next_id > 0x7fffffffffffffff { return false }
+    let ids: Set<u64> = Set.new<u64>()
+    let names = Map.new<str,u64>()
+    let folder_ids = Map.new<u64,u64>()
+    for i in 0..lib.folders.len() {
+        let f = lib.folders[i]
+        if f.id == 0 || f.id >= 0x7fffffffffffffff || !ids.insert(f.id) || !clean(f.name) || f.name.is_empty() || f.name.len() > 4096 || (names.get(f.name) ?? 0) != 0 { return false }
+        lib.next_id = std.num.max(lib.next_id,f.id+1)
+        let _ = names.insert(f.name.clone(),f.id)
+        let _ = folder_ids.insert(f.id,i)
+    }
+    let addresses: Set<str> = Set.new<str>()
+    for item in lib.links {
+        if !addresses.insert(item.url.clone()) { return false }
+        if item.id == 0 { continue }
+        if item.id >= 0x7fffffffffffffff || !ids.insert(item.id) { return false }
+        lib.next_id = std.num.max(lib.next_id,item.id+1)
+    }
+    let dates: Set<str> = Set.new<str>()
+    for day in lib.notes {
+        if !dates.insert(day.date.clone()) || day.date.len() != 10 || (try std.time.parse_date(day.date)).is_err() { return false }
+    }
+    for i in 0..lib.links.len() {
+        if lib.links[i].id == 0 {
+            let id = take_id(mut lib)
+            if id == 0 { return false }
+            lib.links[i].id = id
+        }
+        if lib.links[i].trashed { lib.links[i].pinned = false }
+        if lib.links[i].original.is_empty() { lib.links[i].original = lib.links[i].url.clone() }
+        let name = lib.links[i].group.trim()
+        let batch = lib.links[i].batch
+        if !name.is_empty() {
+            let folder = names.get(name) ?? 0
+            if folder == 0 {
+                if !clean(name) || name.len() > 4096 { return false }
+                folder = take_id(mut lib)
+                if folder == 0 { return false }
+                let _ = names.insert(name.clone(),folder)
+                let _ = folder_ids.insert(folder,lib.folders.len())
+                lib.folders.push(Collection { id: folder,name: name.clone(),batch })
+            }
+            let _ok = join_folder(mut lib.links[i],folder,name,batch)
+            if name != lib.links[i].group { lib.links[i].group = name.clone() }
+        }
+        let count = lib.links[i].members.len()
+        if count > 0 {
+            for j in 0..count {
+                let key = lib.links[i].members[j].folder
+                if (folder_ids.get(key) ?? std.u64.MAX) == std.u64.MAX { return false }
+                if j == 0 && name.is_empty() {
+                    let index = folder_ids.get(key) ?? 0
+                    lib.links[i].group = lib.folders[index].name.clone()
+                }
+                for k in 0..j { if lib.links[i].members[k].folder == key { return false } }
+            }
+        }
+        if lib.links[i].origins.is_empty() && !lib.links[i].source.is_empty() {
+            let path = lib.links[i].source.clone()
+            lib.links[i].origins.push(SourceRef { path: move path,batch })
+            for j in 0..lib.links[i].sources.len() {
+                let other = lib.links[i].sources[j].clone()
+                lib.links[i].origins.push(SourceRef { path: move other,batch })
+            }
+        }
+    }
+    normalize_order(mut lib)
+    lib.schema = 2
+    true
+}
+
+test "migrate legacy folders, preserve empty folders and attach a bookmark to two folders" {
+    let lib = Library { links: [Link { title: "Test",url: "https://example.net/",pinned: true,group: "Projects" }] }
+    assert reconcile(mut lib)
+    let id = lib.links[0].id
+    let a = collection_id(lib,"Projects")
+    let b = make_folder(mut lib,"Работа",0)
+    assert a != 0 && b != 0 && id != a && id != b && a != b && lib.order[0] == id
+    assert place_in(mut lib,0,"Работа",0) && !place_in(mut lib,0,"Работа",0)
+    assert rename_collection(mut lib,a,"Old") && lib.links[0].group == "Old"
+    lib.folders[1].pinned = true
+    assert reconcile(mut lib)
+    assert move_reference(mut lib.order,b,id)
+    let copy = decode(std.json.encode(lib))
+    assert copy == .Some(lib.clone())
+    assert remove_collection(mut lib,a) && lib.links[0].group == "Работа"
+    assert leave_folder(mut lib,0,b) && lib.links.len() == 1
+    assert reconcile(mut lib) && lib.folders.len() == 1 && lib.order[0] == b
+    assert lib.links[0].group.is_empty() && lib.links[0].members.is_empty()
+}
+
+test "reject reused IDs and malformed relationships and keep pin order free of ghosts" {
+    let data = Library {}
+    assert add(mut data,"https://a.org","",true) && add(mut data,"https://b.org","",true)
+    data.order = [2,3,2,1,1]
+    assert reconcile(mut data) && data.order == [2u64,1]
+    data.links[1].id = data.links[0].id
+    assert !reconcile(mut data)
+    data.links[1].id = 32
+    data.links[1].members.push(Member { folder: 7 })
+    assert !reconcile(mut data)
+}

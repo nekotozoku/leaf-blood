@@ -1,0 +1,139 @@
+namespace leaf
+
+@repr(C) @derive(Copy)
+pub struct RecycleInfo {
+    size: u32 = 24
+    pad: u32 = 0
+    bytes: u64 = 0
+    count: u64 = 0
+}
+
+// This aggregate is optional. No history, message bodies, or application
+// identifiers are requested. The bell still works on unsupported builds.
+priv fn notification_total() -> Option<u32> needs { Desk } {
+    let lib = Desk.mod_handle(wide("ntdll.dll"))
+    if lib == 0 { return .None }
+    let fp = Desk.resolve(lib,c_name("NtQueryWnfStateData"))
+    if fp == 0 { return .None }
+    let key = Tick { value: 0x0d83063ea3bc5075 }
+    let stamp = Tick {}
+    let bytes = Tick { value: 64 }
+    let buf = Vec.filled<u32>(16,0)
+    if Desk.count_alerts(fp,mut key,0,0,mut stamp,mut buf.items.slice_mut(0,16),mut bytes) < 0 ||
+       bytes.value < 4 || bytes.value > 64 || buf[0] > 999999 { return .None }
+    .Some(buf[0])
+}
+
+priv fn notification_caption(total: u32) -> str {
+    if total == 0 { return "Центр уведомлений" }
+    "Центр уведомлений    $total"
+}
+
+// Explicit user actions only. INPUT occupies 40 bytes on Win64.
+priv fn windows_panel(notification: bool) -> bool needs { Desk,Win } {
+    for mods in [16i32,17,18,91,92] { if Win.key(mods) < 0 { return false } }
+    let which: u64 = if notification { 78 } else { 66 }
+    if Win.key(which.to_i32()) < 0 { return false }
+    let win = 91u64
+    let up = 2u64 << 32
+    let inputs = [1u64,win,0,0,0,1,which,0,0,0,1,which|up,0,0,0,1,win|up,0,0,0]
+    let sent = Desk.shortcut(4,inputs,40)
+    if sent == 2 { let _ = Desk.shortcut(1,[1u64,which|up,0,0,0],40) }
+    if sent > 0 && sent < 4 { let _ = Desk.shortcut(1,[1u64,win|up,0,0,0],40) }
+    sent == 4
+}
+
+priv fn layout_title(hkl: u64) -> str needs { Desk } {
+    let id = (hkl & 65535).to_u32()
+    let buf = Vec.filled<u16>(256,0)
+    if Desk.locale(id,2,mut buf.items.slice_mut(0,256),256) > 1 {
+        let name = std.sys.utf16_slice_to_utf8(buf) ?? ""
+        if !name.is_empty() { return name.replace("&","&&") }
+    }
+    "Раскладка $id"
+}
+
+priv fn keyboard_menu(hwnd: u64,x: i32,y: i32) -> u32 needs { Desk,Win } {
+    let target = Desk.front()
+    let thread = Desk.thread(target,0)
+    let current = Desk.language(thread)
+    let ids = Vec.filled<u64>(128,0)
+    let count = Desk.layouts(128,mut ids.items.slice_mut(0,128))
+    if count <= 0 || count > 128 { return 14 }
+    let menu = Win.menu()
+    if menu == 0 { return 14 }
+    defer { let _ = Win.free_menu(menu) }
+    for i in 0..count.to_u64() {
+        let title = layout_title(ids[i])
+        let hint = if (ids[i] >> 16) & 65535 != ids[i] & 65535 { let code = (ids[i] >> 16) & 65535; "  ·  $code" } else { "" }
+        let _ = Win.append(menu,if ids[i] == current { 8 } else { 0 },i+100,wide("$title$hint"))
+    }
+    let _ = Win.append(menu,0x800,0,wide(""))
+    let _ = Win.append(menu,0,14,wide("Параметры языка"))
+    let _ = Win.focus(hwnd)
+    let action = anchored_menu(menu,hwnd,x,y)
+    if action == 14 { return 14 }
+    if action >= 100 && action < 100+count.to_u32() && thread != 0 && Desk.thread(target,0) == thread {
+        let _ = Win.post(target,0x50,0,ids[action.to_u64()-100])
+    }
+    0
+}
+
+priv fn bin_caption(info: RecycleInfo) -> str {
+    if info.count == 0 { return "Корзина Windows   ·   пуста" }
+    let n = info.count
+    let mb = info.bytes/1048576
+    let human = if mb > 0 { "$mb МиБ" } else { "< 1 МиБ" }
+    "Корзина Windows   ·   $n   ·   $human"
+}
+
+priv fn launcher_items(menu: u64) needs { Desk,Win } {
+    let sub = Win.menu()
+    if sub == 0 { return }
+    let _ = Win.append(sub,0,43,wide("Главная Проводника"))
+    let _ = Win.append(sub,0,10,wide("Этот компьютер"))
+    let _ = Win.append(sub,0,18,wide("Все приложения"))
+    let _ = Win.append(sub,0x800,0,wide(""))
+    let _ = Win.append(sub,0,19,wide("Терминал"))
+    let _ = Win.append(sub,0,40,wide("PowerShell от имени администратора…"))
+    let _ = Win.append(sub,0x800,0,wide(""))
+    let bin = RecycleInfo {}
+    let ok = Desk.bin_status(0,mut bin) >= 0
+    let _ = Win.append(sub,0,15,wide(if ok { bin_caption(bin) } else { "Корзина Windows" }))
+    let _ = Win.append(sub,if ok && bin.count > 0 { 0 } else { 1 },41,wide("Очистить корзину Windows…"))
+    if Win.append(menu,16,sub,wide("Файлы и приложения")) == 0 { let _ = Win.free_menu(sub) }
+}
+
+priv fn launch_terminal(hwnd: u64,elevated: bool) -> bool needs { Desk,Win } {
+    let path = Vec.filled<u16>(1024,0)
+    let count = Desk.system_dir(mut path.items.slice_mut(0,1024),1024)
+    if count == 0 || count >= 1024 { return false }
+    let dir = std.sys.utf16_slice_to_utf8(path) ?? ""
+    if dir.is_empty() { return false }
+    Desk.terminal(hwnd,wide(if elevated { "runas" } else { "open" }),wide("$dir\\WindowsPowerShell\\v1.0\\powershell.exe"),wide("-NoProfile"),0,1) > 32
+}
+
+priv fn check_utilities() -> u8 needs { Desk,Win,Ole,std.Unsafe,std.sys.Stdio } {
+    let m = Win.menu()
+    if m == 0 { return 86 }
+    defer { let _ = Win.free_menu(m) }
+    launcher_items(m)
+    let count = notification_total().is_some()
+    let ids = Vec.filled<u64>(128,0)
+    let n = Desk.layouts(128,mut ids.items.slice_mut(0,128))
+    let titles = true
+    if n > 0 && n <= 128 {
+        for i in 0..n.to_u64() { if layout_title(ids[i]).is_empty() { titles = false } }
+    }
+    let info = RecycleInfo {}
+    let bin = Desk.bin_status(0,mut info) >= 0
+    let adapters = connected_adapters().len()
+    if (try std.sys.Stdio.write_out("notification_api=$count keyboard_layouts=$n titles=$titles bin_api=$bin active_adapters=$adapters\n")).is_err() { return 82 }
+    0
+}
+
+test "bin captions distinguish zero and small non-empty bins" {
+    assert bin_caption(RecycleInfo {}).ends_with("пуста")
+    assert bin_caption(RecycleInfo { count: 6,bytes: 4 }).ends_with("< 1 МиБ")
+    assert bin_caption(RecycleInfo { count: 6,bytes: 4194304 }).ends_with("4 МиБ")
+}

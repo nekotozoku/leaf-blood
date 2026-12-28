@@ -1,0 +1,22 @@
+namespace leaf
+
+priv fn font_file(weight: str) -> str needs { std.sys.Process } {
+    let dir = enclosing_path((std.sys.Process.self_path() ?? "").replace("\\","/"))
+    let base = if std.os.target() is .MacOs { let parent = enclosing_path(dir); "$parent/Resources" } else { "$dir/assets" }
+    "$base/LeafSans-$weight.ttf"
+}
+
+// GDI registration is process-private. Blood's text renderer loads the files
+// directly into each window's face slots, without changing system fonts.
+priv fn desktop_faces() needs { std.sys.Process,Win } {
+    for name in ["Regular","SemiBold"] {
+        let path = font_file(name).replace("/","\\")
+        let _ = Win.private_font(wide(path),16,0)
+    }
+}
+
+priv fn window_faces(host: u64) needs { std.sys.Process,ui.WindowHost } {
+    if host == 0 { return }
+    let _ = ui.WindowHost.font(host,16,font_file("Regular"),0)
+    let _ = ui.WindowHost.font(host,17,font_file("SemiBold"),2)
+}

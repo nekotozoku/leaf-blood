@@ -1,0 +1,336 @@
+namespace leaf
+
+// Wire types shared with the previous Leaf client. The path fields are opaque
+// references. Serving an arbitrary path supplied by a client is never allowed.
+@derive(std.Json)
+priv struct PhoneNote {
+    date: str
+    file_path: str
+    raw_content: str
+    raw_hash: str
+    formatted_content: Option<str> = .None
+    formatted_raw_hash: Option<str> = .None
+    summary: Option<str> = .None
+    tags: Vec<str> = []
+    ai_model: Option<str> = .None
+    ai_status: str = "idle"
+    ai_error: Option<str> = .None
+    created_at: i64 = 0
+    updated_at: i64 = 0
+    formatted_at: Option<i64> = .None
+}
+
+@derive(std.Json)
+priv struct PhoneWrite {
+    raw_content: Option<str> = .None
+    raw_hash: Option<str> = .None
+    force: bool = false
+}
+
+@derive(std.Json)
+priv struct PhoneDoc {
+    path: str
+    title: str
+    rel_path: str
+    folder: str = "Leaf"
+    content: str
+    mtime: i64
+}
+
+@derive(std.Json)
+priv struct PhoneHit {
+    kind: str
+    title: str
+    subtitle: str
+    path: str
+    date: Option<str> = .None
+    snippet: str
+    tags: Vec<str> = []
+    score: f64
+    match_kind: str
+    updated_at: i64 = 0
+}
+
+@derive(std.Json,Copy)
+priv struct PhoneStats { daily_notes: u64,vault_docs: u64 }
+
+priv fn json_reply(status: str,body: str,extra: str) -> str {
+    mobile_response(status,body,extra,true)
+}
+
+priv fn api_reply(body: str) -> str { json_reply("200 OK",body,"") }
+
+priv fn api_missing() -> str { json_reply("404 Not Found",r#"{"error":"not found"}"#,"") }
+
+priv fn api_invalid() -> str { json_reply("400 Bad Request",r#"{"error":"invalid request"}"#,"") }
+
+priv fn api_busy() -> str { json_reply("503 Unavailable",r#"{"error":"storage unavailable"}"#,"") }
+
+priv fn api_conflict() -> str { json_reply("409 Conflict",r#"{"error":"reload note before writing"}"#,"") }
+
+priv fn normalize_note(raw: str) -> str {
+    if !raw.contains("\r") { return raw.clone() }
+    raw.replace("\r\n","\n").replace("\r","\n")
+}
+
+priv fn note_hash(body: str) -> str {
+    let buf = normalize_note(body).into_bytes()
+    std.enc.hex_32(std.crypto.sha256(buf.view_of()))
+}
+
+priv fn file_millis(path: str) -> i64 needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return 0 }
+    stat.modified.ns/1000000
+}
+
+priv fn phone_note(base: str,day: str,body: str,formatted: bool,frame: DayFrame) -> PhoneNote needs { std.sys.Fs } {
+    let path = "notes/$day.md"
+    let updated = file_millis("$base/$path")
+    let d = PhoneNote { date: day.clone(),file_path: path.clone(),raw_content: body.clone(),raw_hash: note_hash(body),created_at: updated,updated_at: updated }
+    if !frame.prefix.is_empty() {
+        let summary = daily_field(frame,"summary")
+        if !summary.is_empty() { d.summary = .Some(move summary) }
+        d.tags = day_tags(frame)
+        let analysis = daily_formats(frame)
+        if !analysis.is_empty() {
+            d.formatted_content = .Some(move analysis)
+            let previous = daily_field(frame,"formatted_raw_sha256")
+            let model = daily_field(frame,"ai_model")
+            if !model.is_empty() { d.ai_model = .Some(move model) }
+            d.ai_status = if previous == d.raw_hash { "done" } else { "stale" }
+            if !previous.is_empty() { d.formatted_raw_hash = .Some(move previous) }
+        }
+    }
+    if formatted && !body.trim().is_empty() {
+        d.formatted_content = .Some(local_outline(body))
+        d.formatted_raw_hash = .Some(d.raw_hash.clone())
+        d.ai_status = "done"
+        d.ai_model = .Some("Leaf · локально")
+        d.formatted_at = .Some(updated)
+    }
+    move d
+}
+
+priv fn api_snapshot(base: str) -> Option<Library> needs { std.sys.Fs } {
+    if base.is_empty() { return .None }
+    let data = Library {}
+    if std.sys.Fs.exists("$base/library.db") ?? true {
+        if (try read_search_days("$base/library.db",mut data)).is_err() { return .None }
+    } else {
+        let .Some(lib) = legacy(base) else { return .None }
+        data.revision = lib.revision
+        data.note = lib.note.clone()
+        data.notes = lib.notes.clone()
+        data.notes.sort_by_key { d => d.date.clone() }
+    }
+    .Some(move data)
+}
+
+priv fn phone_doc_key(generation: u64,id: u64) -> str { "ref-$generation-$id" }
+
+priv fn phone_doc_id(key: str,generation: u64) -> u64 {
+    let parts = key.split("-")
+    if generation == 0 || parts.len() != 3 { return 0 }
+    let id = std.num.parse_u64(parts[2]) ?? 0
+    if id == 0 || id > 0x7fffffffffffffff || key != phone_doc_key(generation,id) { return 0 }
+    id
+}
+
+priv fn phone_title(label: str) -> str {
+    let path = label.replace("\\","/").split("/")
+    if path.is_empty() { return "Leaf" }
+    path[path.len()-1].clone()
+}
+
+priv fn phone_document(base: str,key: str,view: ReferenceIndex) -> str needs { std.sys.Fs } {
+    let id = phone_doc_id(key,view.generation)
+    if id == 0 || view.settings.roots.is_empty() { return api_missing() }
+    let .Ok { value: db } = (try bsqlite.Database.open(index_file(base,view.generation))) else { return api_busy() }
+    defer bsqlite.Database.close(move db)
+    let .Ok { value: pair } = (try read_reference(mut db,id)) else { return api_missing() }
+    let (label,content) = pair
+    let title = phone_title(label)
+    let doc = PhoneDoc { path: key.clone(),title: title.clone(),rel_path: title.clone(),content: move content,mtime: view.stats.time/1000000 }
+    api_reply(std.json.encode(doc))
+}
+
+priv fn phone_search(base: str,view: ReferenceIndex,query: str,limit: u64,books: bool) -> str needs { std.sys.Fs } {
+    if query.trim().is_empty() || query.len() > 2000 { return api_invalid() }
+    let hits: Vec<ReferenceHit> = []
+    if books {
+        let result = search_references(base,view.generation,query.trim())
+        if !result.ok { return api_busy() }
+        hits = move result.hits
+    } else {
+        let .Some(lib) = api_snapshot(base) else { return api_busy() }
+        daily_hits(lib,query,mut hits)
+        let _context = ranked_context(mut hits)
+    }
+    let rows: Vec<PhoneHit> = []
+    for i in 0..std.num.min(limit,hits.len()) {
+        let hit = hits[i]
+        let title = phone_title(hit.label)
+        let day = hit.day
+        let paper = day.is_empty()
+        let key = if paper { phone_doc_key(view.generation,hit.id) } else { "notes/$day.md" }
+        let kind = if paper { "vault" } else { "daily" }
+        let date: Option<str> = if paper { .None } else { .Some(day.clone()) }
+        rows.push(PhoneHit { kind,title,subtitle: if paper { "Документ" } else { "Дневник" },path: key,date,
+            snippet: hit.piece.clone(),score: hit.score.to_f64(),match_kind: if hit.similar { "semantic" } else { "exact" },
+            updated_at: if paper { view.stats.time/1000000 } else { file_millis("$base/$key") } })
+    }
+    api_reply(std.json.encode(rows))
+}
+
+priv fn phone_stats(base: str,view: ReferenceIndex,sync: bool,books: bool) -> str needs { std.sys.Fs } {
+    let .Some(lib) = api_snapshot(base) else { return api_busy() }
+    let count = if books { view.stats.total } else { 0u64 }
+    // Remote clients may refresh the published snapshot, never trigger file access or online analysis.
+    if sync && books { count = reference_index(base).stats.total }
+    api_reply(std.json.encode(PhoneStats { daily_notes: lib.notes.len(),vault_docs: count }))
+}
+
+priv fn phone_timeline(base: str,query: str,access: Access) -> str needs { std.sys.Fs } {
+    let limit = std.num.clamp(std.num.parse_u64(form_field(query,"limit")) ?? 90,1,365)
+    let skip = std.num.parse_u64(form_field(query,"offset")) ?? 0
+    let .Some(lib) = api_snapshot(base) else { return api_busy() }
+    let n = lib.notes.len()
+    let rows: Vec<PhoneNote> = []
+    let bytes: u64 = 0
+    for i in std.num.min(skip,n)..n {
+        if rows.len() == limit { break }
+        let d = lib.notes[n-1-i]
+        let weight = d.body.len()+d.frame.prefix.len()+d.frame.suffix.len()
+        if bytes+weight > 4194304 && !rows.is_empty() { break }
+        bytes += weight
+        let formatted = access.formatted.get(d.date) ?? ""
+        rows.push(phone_note(base,d.date,d.body,!formatted.is_empty() && formatted == note_hash(d.body),d.frame))
+    }
+    api_reply(std.json.encode(rows))
+}
+
+priv fn phone_precondition(head: str,hash: Option<str>,baseline: str,now: str) -> bool {
+    let etag = header(head,"if-match")
+    if !etag.is_empty() && etag != "\"$now\"" { return false }
+    if hash is .Some(value) { return value == now }
+    !etag.is_empty() || baseline == now
+}
+
+// Cookie-aware clients keep independent read baselines. Older native
+// transports do not retain cookies, so keep a separate fallback per user agent.
+priv fn legacy_view(head: str) -> str {
+    for pair in header(head,"cookie").split(";") {
+        let marker = form_field(pair.trim(),"leaf_view")
+        if marker.len() == 40 && std.enc.is_lower_hex(marker) { return marker }
+    }
+    ""
+}
+
+priv fn phone_day(mut access: Access,base: str,day: str,method: str,format: bool,head: str,body: str) -> str
+    needs { std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Random } {
+    if !valid_day(day) { return api_invalid() }
+    if format && method != "POST" || !format && method != "PUT" && method != "GET" { return api_missing() }
+    let .Some(saved) = open_note(day) else { return api_busy() }
+    let raw = normalize_note(saved)
+    let hash = note_hash(raw)
+    let browser = legacy_view(head)
+    let agent = note_hash(header(head,"user-agent"))
+    let scope = if browser.is_empty() { "$agent-$day" } else { "$browser-$day" }
+    let previous = access.reads.get(scope) ?? ""
+    let extra = ""
+    if method != "GET" {
+        let input = std.json.decode<PhoneWrite>(body) catch { std.json.Bad { .. } => return api_invalid() }
+        if input.raw_content is .Some(text) {
+            let next = normalize_note(text)
+            if raw != next {
+                if !phone_precondition(head,input.raw_hash,previous,hash) || next.trim().is_empty() { return api_conflict() }
+                let result = save_one(DayEdit { date: day.clone(),original: saved.clone(),body: next.clone() })
+                if result.revision == 0 { return api_conflict() }
+                if !result.markdown { extra = "X-Leaf-Markdown: pending\r\n" }
+                raw = move next
+                hash = note_hash(raw)
+            }
+        } else if !format { return api_invalid() }
+    }
+    if access.reads.len() >= 512 { access.reads = Map.new<str,str>() }
+    let _ = access.reads.insert(scope.clone(),hash.clone())
+    if browser.is_empty() && method == "GET" {
+        let ticket = mobile_key()
+        if !ticket.is_empty() {
+            let security = if private_host(lower(header(head,"host"))) { "; Secure" } else { "" }
+            extra.push("Set-Cookie: leaf_view=$ticket; SameSite=Strict; Path=/api; HttpOnly$security\r\n")
+            let _ = access.reads.insert("$ticket-$day",hash.clone())
+        }
+    }
+    if format {
+        if raw.trim().is_empty() { return api_reply(r#"{"started":false}"#) }
+        if access.formatted.len() >= 512 { access.formatted = Map.new<str,str>() }
+        let _ = access.formatted.insert(day.clone(),hash.clone())
+        return json_reply("200 OK",r#"{"started":true}"#,extra)
+    }
+    let formatted = access.formatted.get(day) ?? ""
+    let .Ok { value: frame } = try phone_frame(base,day) else { return api_busy() }
+    let daily_note = phone_note(base,day,raw,formatted == hash,frame)
+    extra.push("ETag: \"$hash\"\r\n")
+    json_reply("200 OK",std.json.encode(daily_note),extra)
+}
+
+priv fn api_key(head: str,key: str) -> bool {
+    let auth = header(head,"authorization")
+    let alternate = header(head,"x-leaf-token")
+    if auth.is_empty() { return equal_key(alternate,key) }
+    if !auth.starts_with("Bearer ") || !alternate.is_empty() { return false }
+    equal_key(auth[7..auth.len()],key)
+}
+
+priv fn phone_api(mut access: Access,line: Vec<str>,head: str,body: str) -> str
+    needs { std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Random } {
+    let method = line[0]
+    let path = line[1]
+    if !api_key(head,access.key) { return json_reply("401 Unauthorized",r#"{"error":"unauthorized"}"#,"") }
+    if !body.is_empty() && lower(header(head,"content-type")).split(";")[0].trim() != "application/json" { return api_invalid() }
+    let end = path.find("?") ?? path.len()
+    let query = if end < path.len() { path[end+1..path.len()].clone() } else { "" }
+    let site = path[0..end].clone()
+    let base = folder()
+    if base.is_empty() { return api_busy() }
+    if site.starts_with("/api/notes/") {
+        let format = site.ends_with("/format")
+        let tail = if format { site.len()-7 } else { site.len() }
+        if tail <= 11 { return api_missing() }
+        return phone_day(mut access,base,site[11..tail].clone(),method,format,head,body)
+    }
+    if method == "GET" {
+        if site == "/api/ping" { return api_reply(r#"{"ok":true,"host":"Leaf","version":"0.9.5"}"#) }
+        if site == "/api/today" { return phone_day(mut access,base,today(),method,false,head,body) }
+        if site == "/api/timeline" { return phone_timeline(base,query,access) }
+        if site == "/api/stats" { return phone_stats(base,reference_index(base),false,access.books) }
+        if site == "/api/vault/doc" && access.books { return phone_document(base,form_field(query,"path"),reference_index(base)) }
+        if site == "/api/search" {
+            let limit = std.num.clamp(std.num.parse_u64(form_field(query,"limit")) ?? 16,1,100)
+            return phone_search(base,reference_index(base),form_field(query,"q"),limit,access.books)
+        }
+    }
+    if method == "POST" {
+        if site == "/api/sync" { return phone_stats(base,reference_index(base),true,access.books) }
+    }
+    api_missing()
+}
+
+test "mobile API exposes opaque document references, never accepts a path" {
+    assert phone_doc_id("ref-44-13",44) == 13 && phone_doc_id("ref-44-13",45) == 0
+    assert phone_doc_id("../notes/anything.md",44) == 0 && phone_doc_id("ref-44-013",44) == 0
+    assert phone_title("private/sub/Guide.md") == "Guide.md"
+    assert note_hash("a\r\nb\rc") == note_hash("a\nb\nc")
+    assert note_hash("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "old clients may update a read note, explicit conditions take priority" {
+    assert phone_precondition("",.None,"a","a")
+    assert !phone_precondition("",.None,"a","b")
+    assert !phone_precondition("If-Match: \"old\"",.Some("b"),"b","b")
+    assert phone_precondition("If-Match: \"b\"",.None,"a","b")
+    assert !phone_precondition("",.Some("a"),"b","b")
+    let obj = std.json.decode<PhoneWrite>(r#"{"raw_content":"привет"}"#)?
+    assert (obj.raw_content ?? "") == "привет"
+}

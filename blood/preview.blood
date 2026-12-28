@@ -1,0 +1,129 @@
+namespace leaf
+
+priv fn preview_count(p: Plan,tab: u64) -> u64 {
+    match tab {
+        1 => p.groups.len()
+        2 => p.issues.len()
+        3 => p.days.len()
+        4 => p.read.len()
+        5 => p.related.len()
+        _ => plan_count(p)
+    }
+}
+
+priv fn preview_screen(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,primary: ui.StyleId) {
+    let count = plan_count(s.plan)
+    let folders = s.plan.groups.len()
+    let days = s.plan.days.len()
+    let reports = s.plan.issues.len()
+    let read = s.plan.read.len()
+    let near = s.plan.related.len()
+    if count+days+folders+reports+read == 0 {
+        v.text_box("policy",tx(s.english,"«Проверить» ищет ссылки. «Дневник» переносит записи YYYY-MM-DD.md без замены.","Scan for links or import YYYY-MM-DD.md entries without replacing existing notes."),.Fill,.Fixed(24.0),dim)
+        if s.plan.files+s.plan.unreadable+s.plan.skipped != 0 { v.text("summary",summary(s.plan),ink) }
+        return
+    }
+    let tab = if s.preview == 0 && count == 0 { if days > 0 { 3u64 } else if folders > 0 { 1u64 } else { 2u64 } } else { s.preview }
+    let n = preview_count(s.plan,tab)
+    let start = if s.start < n { s.start } else { 0 }
+    let end = std.num.min(start+40,n)
+    v.text_box("summary",summary(s.plan),.Fill,.Fixed(22.0),ink)
+    v.row("tabs",ui.Box { align: .Center,gap: 5.0 }) { mut v =>
+        if count > 0 { v.button_styled("links",tx(s.english,"Ссылки  $count","Links  $count"),if tab == 0 { active } else { normal },.Preview { tab: 0 }) }
+        if folders > 0 { v.button_styled("groups",tx(s.english,"Папки  $folders","Folders  $folders"),if tab == 1 { active } else { normal },.Preview { tab: 1 }) }
+        if days > 0 { v.button_styled("days",tx(s.english,"Листочки  $days","Days  $days"),if tab == 3 { active } else { normal },.Preview { tab: 3 }) }
+        if reports > 0 { v.button_styled("issues",tx(s.english,"Пропуски  $reports","Skipped  $reports"),if tab == 2 { active } else { normal },.Preview { tab: 2 }) }
+        if read > 0 { v.button_styled("read",tx(s.english,"Файлы  $read","Files  $read"),if tab == 4 { active } else { normal },.Preview { tab: 4 }) }
+        if near > 0 { v.button_styled("similar",tx(s.english,"Похожие  $near","Similar  $near"),if tab == 5 { active } else { normal },.Preview { tab: 5 }) }
+        v.spacer("grow",.Fill,.Fixed(1.0))
+        if start >= 40 { v.button_styled("back",tx(s.english,"Назад","Back"),normal,.Turn { start: start-40 }) }
+        if n > 40 { let first = start+1; v.text("page","$first–$end",dim) }
+        if end < n { v.button_styled("next",tx(s.english,"Далее","Next"),normal,.Turn { start: end }) }
+    }
+    if tab == 0 {
+        let chosen = s.plan.chosen
+        v.row("bulk",ui.Box { gap: 6.0,align: .Center }) { mut v =>
+            v.button_styled("all",tx(s.english,"Все","All"),normal,.Bulk { kind: 1 })
+            v.button_styled("none",tx(s.english,"Снять","Unpin"),normal,.Bulk { kind: 0 })
+            v.button_styled("curated",tx(s.english,"Только закладки","Bookmarks only"),normal,.Bulk { kind: 2 })
+            v.button_styled("repos","GitHub",normal,.Bulk { kind: 3 })
+            v.text_box("total",tx(s.english,"Выбрано  $chosen / $count","Selected  $chosen / $count"),.Fill,.Fixed(24.0),dim)
+        }
+    } else if tab == 3 {
+        let chosen = count_days(s.plan)
+        v.row("bulk",ui.Box { gap: 6.0,align: .Center }) { mut v =>
+            v.button_styled("all",tx(s.english,"Все","All"),normal,.StageDay { index: std.u64.MAX,on: true })
+            v.button_styled("none",tx(s.english,"Снять","Unpin"),normal,.StageDay { index: std.u64.MAX,on: false })
+            v.text_box("total",tx(s.english,"Выбрано  $chosen / $days    ·    Сохранённые листочки останутся без изменений","Selected  $chosen / $days   ·   Existing notes will stay unchanged"),.Fill,.Fixed(24.0),dim)
+        }
+    } else if tab == 1 {
+        v.text_box("hint",tx(s.english,"Снятие папки исключает её связи. Ссылки из других выбранных папок сохранятся.","Unchecking a folder keeps links from other selected folders."),.Fill,.Fixed(22.0),dim)
+    } else if tab == 5 {
+        v.text_box("hint",tx(s.english,"Проверьте варианты с рекламными метками. Галочка сохраняет ещё один адрес.","Review tracking parameters. Select to keep another URL."),.Fill,.Fixed(22.0),dim)
+    } else if tab == 2 {
+        v.text_box("hint",tx(s.english,"Пропуски и ошибки чтения. Адреса с признаками секретов в отчёт не записываются.","Skipped items and read errors. Suspected secrets are omitted."),.Fill,.Fixed(22.0),dim)
+    }
+    pane(mut v,"preview",ui.Box { h: .Fill,gap: 5.0 },|input| .Pane { input }) { mut v =>
+        for i in start..end {
+            v.row_ix(i,ui.Box { gap: 9.0,align: .Center }) { mut v =>
+                if tab == 1 {
+                    let f = s.plan.groups[i]
+                    let on = enabled_folder(s.plan,i)
+                    v.button_box("select",if on { tx(s.english,"Да","Yes") } else { tx(s.english,"Нет","No") },.Hug,.Fixed(36.0),if on { active } else { normal },.StageGroup { index: i })
+                    symbol(mut v,2,f.pinned,tints(s.data.theme))
+                    v.text_box("folder",short_label(f.name,55),.Fill,.Fixed(26.0),if on { ink } else { dim })
+                    v.on_click(.StageGroup { index: i })
+                } else if tab == 2 {
+                    let entry = s.plan.issues[i]
+                    let how = entry.count
+                    let line = entry.line
+                    let reason = entry.reason
+                    let suffix = if how > 1 { "   ($how)" } else if line != 0 { "   ·   $line" } else { "" }
+                    v.col("report",ui.Box { w: .Fill }) { mut v =>
+                        v.text_box("reason","$reason$suffix",.Fill,.Fixed(23.0),ink)
+                        v.text_box("path",short_label(entry.file,94),.Fill,.Fixed(19.0),dim)
+                    }
+                } else if tab == 4 {
+                    let file = s.plan.read[i]
+                    let format = file.format
+                    let added = file.found
+                    let repeated = file.duplicates
+                    let skipped = file.skipped
+                    let errors = file.errors
+                    v.col("entry",ui.Box { w: .Fill }) { mut v =>
+                        v.text_box("path",short_label(file.file,92),.Fill,.Fixed(22.0),ink)
+                        v.text_box("stats",tx(s.english,"$format   ·   новых $added   ·   дублей $repeated   ·   пропусков $skipped   ·   ошибок $errors","$format   ·   $added new   ·   $repeated duplicates   ·   $skipped skipped   ·   $errors errors"),.Fill,.Fixed(20.0),dim)
+                    }
+                } else if tab == 5 {
+                    let pair = s.plan.related[i]
+                    let on = selected(s.plan,pair.index)
+                    v.button_box("select",if on { tx(s.english,"Да","Yes") } else { tx(s.english,"Нет","No") },.Hug,.Fixed(36.0),if on { active } else { normal },.Pick { index: pair.index })
+                    v.col("compare",ui.Box { w: .Fill }) { mut v =>
+                        v.text_box("other",short_label(pair.other,86),.Fill,.Fixed(22.0),if on { ink } else { dim })
+                        v.text_box("first",short_label(pair.first,86),.Fill,.Fixed(20.0),dim)
+                    }
+                    v.on_click(.Pick { index: pair.index })
+                } else if tab == 3 {
+                    let on = include_day(s.plan,i)
+                    v.button_box("select",if on { tx(s.english,"Да","Yes") } else { tx(s.english,"Нет","No") },.Hug,.Fixed(36.0),if on { active } else { normal },.StageDay { index: i,on: !on })
+                    v.text_box("day",s.plan.days[i].date,.Fixed(118.0),.Fixed(28.0),if on { ink } else { dim })
+                    v.on_click(.StageDay { index: i,on: !on })
+                    v.text_box("text",short_label(s.plan.days[i].body.replace("\n"," "),65),.Fill,.Fixed(28.0),dim)
+                    v.on_click(.StageDay { index: i,on: !on })
+                } else {
+                    let row = s.plan.rows[i-s.plan.slice_start]
+                    let on = selected(s.plan,i)
+                    let existing = stage_flag(s.plan,i,8)
+                    let title = short_label(link_caption(row),52)
+                    let address = short_label(row.url,76)
+                    v.button_box("select",if on { tx(s.english,"Да","Yes") } else { tx(s.english,"Нет","No") },.Hug,.Fixed(36.0),if on { active } else { normal },.Pick { index: i })
+                    v.col("row",ui.Box { w: .Fill }) { mut v =>
+                        v.text_box("link",if existing { tx(s.english,"Объединить  ·  $title","Merge  ·  $title") } else { title.clone() },.Fill,.Fixed(22.0),if on { ink } else { dim })
+                        v.text_box("url",address,.Fill,.Fixed(19.0),dim)
+                    }
+                    v.on_click(.Pick { index: i })
+                }
+            }
+        }
+    }
+}

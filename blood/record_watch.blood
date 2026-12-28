@@ -1,0 +1,128 @@
+namespace leaf
+
+// The Windows bar owns the directory handles. It does not open the index
+// or traverse the user's documents on the UI thread.
+priv struct RecordWatch {
+    base: str
+    stamp: i64 = -1
+    generation: u64 = 0
+    handles: Vec<u64> = []
+    roots: Vec<str> = []
+    due: u64 = 0
+    first: u64 = 0
+    restart: u64 = 0
+    next_allowed: u64 = 0
+    job: str = ""
+    deadline: u64 = 0
+}
+
+priv fn close_trees(mut w: RecordWatch) needs { Desk } {
+    for h in w.handles { let _ = Desk.close_watch(h) }
+    w.handles = []
+    w.roots = []
+    w.restart = 0
+}
+
+priv fn stop_watching(mut w: RecordWatch) needs { Desk,std.sys.Fs } {
+    close_trees(mut w)
+    clear_book(w.job)
+    w.job = ""
+}
+
+priv fn notify_records(mut w: RecordWatch,now: u64) {
+    if w.first == 0 { w.first = now }
+    w.due = std.num.min(now+1600,w.first+9000)
+}
+
+priv fn records_stamp(base: str) -> i64 needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat("$base/knowledge.json") catch { std.sys.IoError { .. } => return 0 }
+    info.modified.ns
+}
+
+priv fn arm_records(mut w: RecordWatch,now: u64,stamp: i64) needs { Desk,std.sys.Fs } {
+    let initial = w.stamp == -1
+    let retry = w.restart > 0
+    w.stamp = stamp
+    let view = reference_index(w.base)
+    let cfg = view.settings
+    if view.edition != 2 || !cfg.automatic || cfg.roots.is_empty() || cfg.roots.len() > 16 {
+        close_trees(mut w)
+        w.due = 0
+        w.first = 0
+        w.generation = 0
+        return
+    }
+    let previous = w.generation
+    w.generation = view.generation
+    // Retain signalled handles when a worker publishes a new generation
+    // of the same roots. Changes during that scan need a second pass.
+    if !retry && w.roots == cfg.roots && !w.handles.is_empty() { return }
+    close_trees(mut w)
+    w.roots = cfg.roots.clone()
+    let confirmed = ReferenceSettings {}
+    for path in cfg.roots {
+        if !connect_root(mut confirmed,path,w.base) { continue }
+        // File name, directory name, size and last write. Never last access.
+        let h = Desk.watch_tree(wide(path.replace("/","\\")),1,0x1b)
+        if h == 0 || h == std.u64.MAX { w.restart = now+60000 }
+        else { w.handles.push(h) }
+    }
+    // Catch changes made while Leaf was not running, including a reattached
+    // drive. Publishing a new index must not trigger an endless re-scan.
+    if initial || retry || previous == 0 { notify_records(mut w,now) }
+}
+
+priv fn watch_records(mut w: RecordWatch) needs { Desk,std.sys.Fs,std.sys.Clock,std.sys.Process } {
+    if w.base.is_empty() { return }
+    let now = Desk.uptime_ms()
+    if !w.job.is_empty() {
+        let job = w.job.clone()
+        let finished = std.sys.Fs.exists("$job.reply") ?? false
+        if finished || now >= w.deadline {
+            let raw = std.sys.Fs.read_text("$job.reply") ?? ""
+            let reply = std.json.decode<BookReply>(raw) ?? BookReply { message: "" }
+            clear_book(job)
+            w.job = ""
+            if !reply.ok && w.generation > 0 && w.due == 0 { w.due = now+60000 }
+        }
+    }
+    let stamp = records_stamp(w.base)
+    if stamp != w.stamp || (w.restart > 0 && now >= w.restart) { arm_records(mut w,now,stamp) }
+    if w.generation == 0 { return }
+    let bad = false
+    let touched = false
+    for h in w.handles {
+        let signalled = Desk.wait_event(h,0)
+        if signalled == 258 { continue }
+        if signalled != 0 || Desk.reset_watch(h) == 0 { bad = true }
+        else { touched = true }
+    }
+    if bad { close_trees(mut w); w.restart = now+15000 }
+    if touched { notify_records(mut w,now) }
+    if !w.job.is_empty() || w.due == 0 || now < w.due || now < w.next_allowed { return }
+    let view = reference_index(w.base)
+    if !view.settings.automatic || view.edition != 2 || view.generation != w.generation { w.stamp = -1; return }
+    let id = std.perf.now_ns()
+    let stem = book_stem(w.base,id)
+    let exe = std.sys.Process.self_path() ?? ""
+    w.next_allowed = now+15000
+    w.first = 0
+    w.due = now+60000
+    let base = w.base
+    if stem.is_empty() || exe.is_empty() || (try std.sys.Fs.make_dir_all("$base/jobs")).is_err() { return }
+    let job = BookRequest { created: std.sys.Clock.wall().ns,generation: view.generation,settings: view.settings.clone(),follow: true }
+    if !launch_book(exe,id,stem,job) { return }
+    w.job = move stem
+    w.deadline = now+1200000
+    w.due = 0
+}
+
+test "bursts of folder changes coalesce and cannot postpone indexing indefinitely" {
+    let w = RecordWatch { base: "" }
+    notify_records(mut w,1000)
+    assert w.due == 2600
+    notify_records(mut w,2100)
+    assert w.due == 3700
+    notify_records(mut w,9600)
+    assert w.due == 10000
+}

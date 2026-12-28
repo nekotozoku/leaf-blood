@@ -1,0 +1,376 @@
+namespace leaf
+
+// Read-only, compact search projection. Never reconstruct editable rows
+// from this table. It can be rebuilt from leaf_links in one transaction.
+priv struct SearchRow { id: u64,key: str }
+
+priv struct Catalog {
+    active: bool = false
+    loaded: bool = false
+    count: u64 = 0
+    inbox: u64 = 0
+    head: Vec<u64> = []
+    has_head: bool = false
+    rows: Vec<SearchRow> = []
+    matches: Vec<u64> = []
+    position: u64 = std.u64.MAX
+}
+
+priv fn search_text(link: Link) -> str {
+    let value = link.title.clone()
+    value.push("\n")
+    value.push(link.url)
+    value.push("\n")
+    if !link.group.is_empty() { value.push(link.group); value.push("\n") }
+    if !link.tags.is_empty() { value.push(link.tags); value.push("\n") }
+    if !link.description.is_empty() { value.push(link.description); value.push("\n") }
+    if !link.source.is_empty() { value.push(link.source); value.push("\n") }
+    for other in link.sources { value.push(other); value.push("\n") }
+    for ref in link.origins { if ref.kind == "records" { value.push(ref.path); value.push("\n") }; if !ref.context.is_empty() { value.push(ref.context); value.push("\n") } }
+    if value.contains("\t") { value = value.replace("\t"," ") }
+    std.text.lower(value)
+}
+
+priv fn packed_key(link: Link) -> str {
+    let flags: u8 = 64
+    if link.pinned { flags += 1 }
+    if link.trashed { flags += 2 }
+    if link.candidate { flags += 4 }
+    if !repo(link.url).is_empty() { flags += 8 }
+    if !link.sources.is_empty() { flags += 16 }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(flags)
+    bytes.push_str(search_text(link))
+    if !link.members.is_empty() {
+        bytes.push_byte(9)
+        for ref in link.members { let id = ref.folder; bytes.push_str("$id\t") }
+    }
+    bytes.to_str() ?? ""
+}
+
+priv fn write_index(mut db: bsqlite.Database,data: Library,indices: Vec<u64>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let start: u64 = 0
+    while start < indices.len() {
+        let n = std.num.min(indices.len()-start,80)
+        let sql = "INSERT OR REPLACE INTO leaf_search(id,terms) VALUES(?,?)"
+        for _i in 1..n { sql.push(",(?,?)") }
+        let stmt = db.prepare(sql)?
+        defer { finish_statement(move stmt,mut db) }
+        while start+n <= indices.len() {
+            for j in 0..n {
+                let item = data.links[indices[start+j]]
+                stmt.bind(j.to_u32()*2+1,.Int(item.id.to_i64()))?
+                stmt.bind(j.to_u32()*2+2,bsqlite.OwnedVal.text(packed_key(item)))?
+            }
+            let _ = stmt.step(mut db)?
+            stmt.reset(mut db)?
+            start += n
+        }
+    }
+}
+
+priv fn compact_library(path: str,mut data: Library,mut catalog: Catalog) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let hdr = vault_header(mut db)?
+    if hdr.links < 1500 || !hdr.indexed { return false }
+    let ready = hdr.has_head && hdr.inbox <= hdr.links && hdr.links <= 5000000 && hdr.head.len() == std.num.min(hdr.inbox,50)
+    catalog = Catalog { active: true,count: hdr.links,inbox: hdr.inbox,head: move hdr.head,has_head: ready }
+    let meta = move hdr.meta
+    read_days(mut db,mut meta)?
+    if hdr.days != meta.notes.len() { fail bsqlite.Error.Corrupt }
+    data = move meta
+    true
+}
+
+priv fn load_index(path: str,rev: u64,mut catalog: Catalog) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    if vault_header(mut db)?.meta.revision != rev { fail bsqlite.Error.Busy }
+    let sel = db.prepare("SELECT id,terms FROM leaf_search ORDER BY id")?
+    defer { finish_statement(move sel,mut db) }
+    let rows = Vec.with_capacity<SearchRow>(std.num.min(catalog.count,100000))
+    while sel.step(mut db)? is .Row {
+        let id = sel.column(0)?.as_i64() ?? -1
+        let key = sel.column(1)?.as_str() ?? ""
+        if id <= 0 || key.is_empty() || key.byte(0) < 64 || key.byte(0) > 95 { fail bsqlite.Error.Corrupt }
+        rows.push(SearchRow { id: id.to_u64(),key: move key })
+    }
+    if rows.len() != catalog.count { fail bsqlite.Error.Corrupt }
+    catalog.rows = move rows
+    catalog.loaded = true
+}
+
+priv fn row_position(rows: Vec<SearchRow>,id: u64) -> u64 {
+    let l: u64 = 0
+    let r = rows.len()
+    while l < r {
+        let m = (r+l)/2
+        if rows[m].id < id { l = m+1 } else { r = m }
+    }
+    if l < rows.len() && rows[l].id == id { l } else { std.u64.MAX }
+}
+
+priv fn search_grouped(catalog: Catalog,indices: Vec<u64>) -> Vec<u64> {
+    let heads = Map.new<str,u64>()
+    let next = Vec.filled<u64>(indices.len(),std.u64.MAX)
+    let names: Vec<str> = []
+    for i in indices {
+        let key = catalog.rows[i].key
+        let start = (key.find("\n") ?? key.len())+1
+        if start >= key.len() { names.push(""); continue }
+        let end = key.find_from("\n",start) ?? key.len()
+        names.push(repo(key[start..end].clone()))
+    }
+    for j in 0..indices.len() {
+        let i = indices.len()-1-j
+        next[i] = heads.get(names[i]) ?? std.u64.MAX
+        let _ = heads.insert(names[i].clone(),i)
+    }
+    let out: Vec<u64> = []
+    for i in 0..indices.len() {
+        if (heads.get(names[i]) ?? std.u64.MAX) != i { continue }
+        let j = i
+        while j < indices.len() { out.push(catalog.rows[indices[j]].id); j = next[j] }
+    }
+    out
+}
+
+priv fn catalog_query(data: Library,catalog: Catalog,page: Page,filter: u64,q: str,scope: str) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    let promoted: Vec<u64> = []
+    let rest: Vec<u64> = []
+    let named = matching_folders(data,q)
+    let selected = collection_id(data,scope)
+    if !scope.is_empty() && selected == 0 { return rows }
+    let marker = "\t$selected\t"
+    let exact = "$q\n"
+    if !(page is .History) {
+        let pinned = filter == 1
+        let count = if pinned { data.order.len() } else { catalog.rows.len() }
+        for j in 0..count {
+            let i = if pinned { row_position(catalog.rows,data.order[j]) } else { j }
+            if i >= catalog.rows.len() { continue }
+            let key = catalog.rows[i].key
+            let flags = key.byte(0)
+            if ((flags & 2) != 0) != (filter == 4) { continue }
+            if filter == 1 && (flags & 1) == 0 { continue }
+            if filter == 2 && (flags & 8) == 0 { continue }
+            if filter == 5 && !key.contains("\nзаписи/") { continue }
+            if filter == 3 && (flags & 4) == 0 { continue }
+            if filter != 3 && filter != 4 && (flags & 4) != 0 { continue }
+            if selected != 0 && !key.contains(marker) { continue }
+            if !q.is_empty() && !in_catalog(key,q,named) { continue }
+            let value = if filter == 2 { i } else { catalog.rows[i].id }
+            if q.is_empty() {
+                if filter == 3 && (flags & 16) == 0 { rest.push(value) }
+                else { rows.push(value) }
+            } else {
+                let offset = std.num.min(key.len(),(key.find("\n") ?? 0)+1)
+                if key[1..key.len()].starts_with(exact) || key[offset..key.len()].starts_with(exact) { rows.push(value) }
+                else if (flags & 1) != 0 { promoted.push(value) }
+                else { rest.push(value) }
+            }
+        }
+        for v in promoted { rows.push(v) }
+        for v in rest { rows.push(v) }
+        if filter == 2 { return search_grouped(catalog,rows) }
+    }
+    if page is .History {
+        for j in 0..data.notes.len() {
+            let i = data.notes.len()-1-j
+            if q.is_empty() || data.notes[i].date.contains(q) || std.text.lower(diary_search_text(data.notes[i])).contains(q) {
+                rows.push(std.u64.MAX-i)
+            }
+        }
+    }
+    rows
+}
+
+priv fn link_by_id(mut db: bsqlite.Database,id: u64) -> Link needs { std.sys.Fs } fails { bsqlite.Error } {
+    let stmt = db.prepare("SELECT id,url,data FROM leaf_links WHERE id=?")?
+    defer { finish_statement(move stmt,mut db) }
+    stmt.bind(1,.Int(id.to_i64()))?
+    if !(stmt.step(mut db)? is .Row) { fail bsqlite.Error.NotFound }
+    read_link(stmt)?
+}
+
+priv fn fill_page(path: str,mut data: Library,ids: Vec<u64>,start: u64,mut cache: SearchCache) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let results = Vec.filled<u64>(ids.len(),std.u64.MAX)
+    let visible: Vec<Link> = []
+    let end = std.num.min(start+50,ids.len())
+    if end > start {
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        if vault_header(mut db)?.meta.revision != data.revision { fail bsqlite.Error.Busy }
+        let stmt = db.prepare("SELECT id,url,data FROM leaf_links WHERE id=?")?
+        defer { finish_statement(move stmt,mut db) }
+        for i in start..end {
+            if ids[i] > 0x7fffffffffffffff { continue }
+            stmt.bind(1,.Int(ids[i].to_i64()))?
+            if !(stmt.step(mut db)? is .Row) { fail bsqlite.Error.Corrupt }
+            results[i] = visible.len()
+            visible.push(read_link(stmt)?)
+            stmt.reset(mut db)?
+        }
+        for i in start..end {
+            if ids[i] <= 0x7fffffffffffffff { continue }
+            let index = std.u64.MAX-ids[i]
+            if index >= data.notes.len() { fail bsqlite.Error.Corrupt }
+            results[i] = visible.len()+index
+        }
+    }
+    data.links = move visible
+    cache.results = move results
+}
+
+// A partial library may only be used to display the requested rows.
+// All whole-library writes require the exact matching revision and count.
+priv fn materialize(mut s: State) -> bool needs { std.sys.Env,std.sys.Fs } {
+    if !s.catalog.active { return true }
+    let dir = folder()
+    let result = try open_vault("$dir/library.db")
+    let .Ok { value: fresh } = move result else { s.status = "Не удалось прочитать все закладки"; return false }
+    if fresh.revision != s.data.revision {
+        s.status = "Данные изменились. Обновите библиотеку."
+        return false
+    }
+    s.data = move fresh
+    s.catalog = Catalog {}
+    s.cache = SearchCache {}
+    s.detail = std.u64.MAX
+    true
+}
+
+// Only the first 50 links are needed to draw the initial library.
+// Placeholder slots are never read from disk. Paging, searching or
+// filtering upgrades this projection to the full search index on demand.
+priv fn first_matches(catalog: Catalog) -> Vec<u64> {
+    let ids = Vec.filled<u64>(catalog.inbox,0)
+    for i in 0..catalog.head.len() { ids[i] = catalog.head[i] }
+    ids
+}
+
+// Load only the requested visible IDs. Previous pages remain useful as
+// cursors, including when deleted items and unreviewed candidates leave gaps.
+priv fn project_inbox(path: str,revision: u64,mut ids: Vec<u64>,start: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if start >= ids.len() { return }
+    let end = std.num.min(start+50,ids.len())
+    let first = start
+    while first < end && ids[first] != 0 { first += 1 }
+    if first == end { return }
+    while first > 0 && ids[first-1] == 0 { first -= 1 }
+    let cursor = if first == 0 { 0u64 } else { ids[first-1] }
+    if cursor > 0x7fffffffffffffff { fail bsqlite.Error.Corrupt }
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let hdr = vault_header(mut db)?
+    if hdr.meta.revision != revision || !hdr.has_head || hdr.inbox != ids.len() { fail bsqlite.Error.Busy }
+    let sel = db.prepare("SELECT id,substr(terms,1,1) FROM leaf_search WHERE id>? ORDER BY id")?
+    defer { finish_statement(move sel,mut db) }
+    sel.bind(1,.Int(cursor.to_i64()))?
+    while first < end {
+        if !(sel.step(mut db)? is .Row) { fail bsqlite.Error.Corrupt }
+        let id = sel.column(0)?.as_i64() ?? -1
+        let key = sel.column(1)?.as_str() ?? ""
+        if id <= 0 || key.is_empty() || key.byte(0) < 64 || key.byte(0) > 95 { fail bsqlite.Error.Corrupt }
+        if (key.byte(0) & 6) != 0 { continue }
+        ids[first] = id.to_u64()
+        first += 1
+    }
+}
+
+priv fn pinned_matches(data: Library) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    let folders = Set.new<u64>()
+    for f in data.folders { let _ = folders.insert(f.id) }
+    for id in data.order { if !folders.contains(id) { ids.push(id) } }
+    ids
+}
+
+priv fn compact_results(mut s: State) -> bool needs { std.sys.Env,std.sys.Fs } {
+    if !s.visible || s.capture || !(s.page is .Library || s.page is .Pins || s.page is .History) { return true }
+    let same = s.cache.ready && s.cache.page == s.page && s.cache.filter == s.filter && s.cache.q == s.query && s.cache.scope == s.scope
+    if same && s.catalog.position == s.start { return true }
+    let dir = folder()
+    let path = "$dir/library.db"
+    let simple = s.scope.is_empty() && s.query.trim().is_empty() && !(s.page is .History)
+    let front = s.list_order == 0 && simple && s.filter == 0 && s.catalog.has_head
+    let pins = s.list_order == 0 && simple && s.filter == 1
+    let upgrade = !s.catalog.loaded && !front && !pins && !(s.page is .History)
+    if !same || upgrade {
+        if upgrade && (try load_index(path,s.data.revision,mut s.catalog)).is_err() { return false }
+        s.catalog.matches = if front && !s.catalog.loaded { first_matches(s.catalog) }
+            else if pins { pinned_matches(s.data) }
+            else { catalog_query(s.data,s.catalog,s.page,s.filter,std.text.lower(s.query.trim()),s.scope) }
+        if !(s.page is .History) && s.list_order == 1 {
+            let names = Map.new<u64,str>()
+            for row in s.catalog.rows {
+                let end = row.key.find("\n") ?? row.key.len()
+                if end > 1 { let _ = names.insert(row.id,row.key[1..end].clone()) }
+            }
+            s.catalog.matches.sort_by_key { id => names.get(id) ?? "" }
+        } else if !(s.page is .History) && s.list_order == 2 { s.catalog.matches.sort_by_key { id => std.u64.MAX-id } }
+        s.cache.page = s.page
+        s.cache.filter = s.filter
+        s.cache.q = s.query.clone()
+        s.cache.scope = s.scope.clone()
+        s.cache.ready = true
+    }
+    if s.start >= s.catalog.matches.len() { s.start = 0 }
+    if front && !s.catalog.loaded && (try project_inbox(path,s.data.revision,mut s.catalog.matches,s.start)).is_err() { return false }
+    if (try fill_page(path,mut s.data,s.catalog.matches,s.start,mut s.cache)).is_err() { return false }
+    s.detail = std.u64.MAX
+    s.catalog.position = s.start
+    true
+}
+
+priv fn update_results(mut s: State) needs { std.sys.Env,std.sys.Fs } {
+    update_counts(mut s)
+    if s.catalog.active {
+        if compact_results(mut s) { return }
+        if !materialize(mut s) {
+            s.cache = SearchCache {}
+            s.locked = true
+            return
+        }
+    }
+    refresh_results(mut s)
+}
+
+priv fn full_index(data: Library,id: u64) -> u64 {
+    for i in 0..data.links.len() { if data.links[i].id == id { return i } }
+    std.u64.MAX
+}
+
+priv fn affected_index(msg: Msg) -> u64 {
+    match msg {
+        .Pin { index } => index
+        .Trash { index } => index
+        .Order { index,.. } => index
+        _ => std.u64.MAX
+    }
+}
+
+priv fn prepare_action(mut s: State,mut msg: Msg) -> bool needs { std.sys.Fs,std.sys.Env } {
+    if !s.catalog.active { return true }
+    let visible = affected_index(msg)
+    if visible != std.u64.MAX {
+        if visible >= s.data.links.len() { return false }
+        let id = s.data.links[visible].id
+        if !materialize(mut s) { return false }
+        let index = full_index(s.data,id)
+        if index >= s.data.links.len() { return false }
+        msg = match msg {
+            .Pin { .. } => .Pin { index }
+            .Trash { .. } => .Trash { index }
+            .Order { up,.. } => .Order { index,up }
+            _ => return false
+        }
+        return true
+    }
+    match msg {
+        .Rollback => materialize(mut s)
+        _ => true
+    }
+}

@@ -1,0 +1,171 @@
+namespace leaf
+
+// Broadcasts sent to the window procedure never reach GetMessageW.
+// Re-enter the owning loop for state changes and for orderly shutdown.
+@target(os: "windows")
+@c_fn("leaf_PanelWindow")
+pub fn panel_message(hwnd: u64,msg: u32,wp: u64,lp: u64,binding: u64,restart: u64) -> u64 {
+    provide { std.Unsafe } { provide { Win,Desk } {
+        // The workspace subclass handles only a shell file drop. Its own
+        // close, focus and layout messages remain owned by the UI toolkit.
+        if binding == 3 {
+            // Blood consumes F11 before the application key map. Keep the
+            // native frame, and make F11 a reliable route back to display 1.
+            if msg == 0x100 && wp == 122 {
+                if (lp & 0x40000000) != 0 { return 0 }
+                if (Win.get_attr(hwnd,-16) & 0xc00000) == 0 {
+                    let _ = Desk.next_proc(hwnd,msg,wp,lp)
+                }
+                let _ = Win.show(hwnd,9)
+                let area = screen_at(display_point()).work
+                let dpi = std.num.clamp(Desk.dpi_window(hwnd).to_i32(),96,384)
+                let box = center_rect(area,std.num.min(1152*dpi/96,(area.right-area.left)*9/10),std.num.min(720*dpi/96,(area.bottom-area.top)*9/10))
+                let _ = Win.move_bar(hwnd,0,box.left,box.top,box.right-box.left,box.bottom-box.top,0x14)
+                return 0
+            }
+            if msg == 0x233 || msg == 0x82 {
+                // WM_NCDESTROY runs inside a zero-allocation Blood UI callback.
+                // NUL-terminated UTF-16 for LeafBlood.FolderDrop, on the stack.
+                let key: [u16; 21] = [76,101,97,102,66,108,111,111,100,46,70,111,108,100,101,114,68,114,111,112,0]
+                let old = Win.take_request(hwnd,key)
+                if old != 0 { Desk.finish_folder(old) }
+                if msg == 0x233 {
+                    if wp == 0 { return 0 }
+                    if Win.set_request(hwnd,key,wp) == 0 {
+                        Desk.finish_folder(wp)
+                    } else if Win.post(hwnd,0x100,120,1) == 0 {
+                        let _ = Win.take_request(hwnd,key)
+                        Desk.finish_folder(wp)
+                    } else { let _ = Win.post(hwnd,0x101,120,0xc0000001) }
+                    return 0
+                }
+            }
+            return Desk.next_proc(hwnd,msg,wp,lp)
+        }
+        if binding == 1 && msg == 0x21 { return 3 } // MA_NOACTIVATE preserves the active application.
+        if msg == 16 {
+            if Win.post(hwnd,16,0,0) != 0 { return 0 }
+        }
+        if restart != 0 && msg.to_u64() == restart {
+            let _ = Win.post(hwnd,0x8067,0,0)
+        } else if msg == 0x7e || msg == 0x2e0 || msg == 0x1a || (msg == 0x8065 && wp == 1) {
+            let _ = Win.post(hwnd,0x8065,0,0)
+        } else if msg == 0x215 || msg == 0x1f || msg == 8 {
+            let _ = Win.post(hwnd,0x8068,msg.to_u64(),0)
+        }
+        Desk.next_proc(hwnd,msg,wp,lp)
+    } }
+}
+
+priv fn step_pin(from: u64,total: u64,key: u64,back: bool) -> u64 {
+    if total == 0 { return std.u64.MAX }
+    if key == 36 { return 0 }
+    if key == 35 { return total-1 }
+    let previous = key == 37 || (key == 9 && back)
+    if from >= total { return if previous { total-1 } else { 0 } }
+    if previous { if from == 0 { total-1 } else { from-1 } } else { (from+1)%total }
+}
+
+priv fn highlight_drop(pins: Vec<Link>,undo: UndoDrop,folder: u64) -> u64 {
+    if folder > 0 {
+        for i in 0..pins.len() { if pins[i].id == folder { return i } }
+    }
+    for i in 0..pins.len() {
+        for url in undo.added { if pins[i].url == url { return i } }
+        for item in undo.before { if pins[i].id == item.id { return i } }
+    }
+    std.u64.MAX
+}
+
+priv fn pulse_at(mut hover: Hover,hwnd: u64,at: u64) needs { Win,Desk } {
+    hover.anchor = at
+    hover.pulse = hover.motion
+    hover.flash = Desk.uptime_ms()
+    if hover.motion { let _ = Win.timer(hwnd,5,16,0) }
+}
+
+priv fn move_over(mut hover: Hover,hwnd: u64,on: bool) needs { Win,Desk } {
+    hover.entered = if on && hover.motion { Desk.uptime_ms() } else { 0 }
+    if hover.entered != 0 { let _ = Win.timer(hwnd,5,16,0) }
+}
+
+priv fn panel_gap(h: Hover,count: u64) -> u64 {
+    if h.into { return std.u64.MAX }
+    if h.outside { return std.u64.MAX }
+    if h.drag >= count || h.slot >= count || h.drag == h.slot { return std.u64.MAX }
+    if h.drag < h.slot { h.slot+1 } else { h.slot }
+}
+
+// Ease out from the time of the pointer event, independent of missed WM_TIMER ticks.
+priv fn eased_pixels(elapsed: u64,ms: u64,amount: u64) -> i32 {
+    if elapsed >= ms { return amount.to_i32() }
+    let left = ms-elapsed
+    (amount-(amount*left*left+ms*ms/2)/(ms*ms)).to_i32()
+}
+
+priv fn drag_mark(dc: u64,at: i32,elapsed: u64,motion: bool) needs { Win,Desk } {
+    let edge = if motion { 10-eased_pixels(elapsed,130,10) } else { 0 }
+    round_box(dc,at-2,10+edge,4,36-edge*2,4,bgr(Tints {}.accent))
+    if edge > 0 {
+        for side in [-1i32,1] {
+            block(dc,at+side*(4+edge)-1,7,2,2,bgr(Tints {}.accent))
+            block(dc,at+side*(7+edge*2)-1,5,2,2,bgr(blood_red()))
+            block(dc,at+side*(4+edge)-1,47,2,2,bgr(Tints {}.accent))
+            block(dc,at+side*(7+edge*2)-1,49,2,2,bgr(blood_red()))
+        }
+    }
+}
+
+priv fn tool_glyph(dc: u64,text: str,cx: i32,hot: bool,lift: i32,color: u32) needs { Win } {
+    let up = if hot || color == 0x090708 { lift } else { 0 }
+    let r = Bounds { left: cx-23,top: 0-up,right: cx+23,bottom: 56-up }
+    let _ = Win.ink(dc,if hot { bgr(Tints {}.accent_hover) } else { color })
+    let _ = Win.text(dc,wide(text),-1,mut r,0x825)
+}
+
+priv fn bar_tip(dc: u64,x: i32,title: str,detail: str) needs { Win } {
+    let caption = Win.font(-14,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans SemiBold"))
+    let info = Win.font(-12,0,0,0,450,0,0,0,1,0,0,5,0,wide("Leaf Sans"))
+    let prev = Win.select(dc,caption)
+    let upper = Bounds { left: x+2,top: 6,right: x+202,bottom: 29 }
+    let lower = Bounds { left: x+2,top: 28,right: x+202,bottom: 48 }
+    let _ = Win.ink(dc,0xf5f3f7)
+    let _ = Win.text(dc,wide(title),-1,mut upper,0x8825)
+    let _ = Win.select(dc,info)
+    let _ = Win.ink(dc,0xa59da6)
+    let _ = Win.text(dc,wide(detail),-1,mut lower,0x8825)
+    let _ = Win.select(dc,prev)
+    let _ = Win.delete(caption)
+    let _ = Win.delete(info)
+}
+
+priv fn rail_pulse(dc: u64,hover: Hover,total: u64,edge: i32) needs { Win,Desk } {
+    if !hover.motion || !hover.pulse { return }
+    let center = if hover.anchor < total { 138+46*hover.anchor.to_i32() } else { edge+23 }
+    let frame = ((Desk.uptime_ms()-hover.flash)/16).to_i32()
+    if frame >= 15 { return }
+    for i in 0..6 {
+        let age = frame-i.to_i32()
+        if age < 0 { continue }
+        let x = 3+age*4
+        let y = if i%2 == 0 { 48 } else { 50 }
+        let size = if i < 2 { 3 } else { 2 }
+        let tint = bgr(blood_red())
+        block(dc,center-x,y,size,size,tint)
+        block(dc,center+x-1,y,size,size,tint)
+    }
+}
+
+test "keyboard navigation wraps and highlights an existing or newly dropped site" {
+    assert step_pin(std.u64.MAX,3,39,false) == 0
+    assert step_pin(0,3,9,true) == 2 && step_pin(2,3,9,false) == 0
+    assert step_pin(1,3,35,false) == 2 && step_pin(2,3,36,false) == 0
+    assert step_pin(0,0,37,false) == std.u64.MAX
+    let lib = Library {}
+    assert add(mut lib,"https://a.org","A",true)
+    assert add(mut lib,"https://b.org","B",true)
+    let before = remember_batch(lib,["https://b.org"])
+    assert highlight_drop(lib.links,before,0) == 1
+    assert highlight_drop(lib.links,before,1) == 0
+    assert highlight_drop(lib.links,UndoDrop { added: ["https://a.org/"] },0) == 0
+}

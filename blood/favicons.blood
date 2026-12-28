@@ -1,0 +1,293 @@
+namespace leaf
+
+priv fn safe_png(bytes: [u8]) -> bool {
+    if bytes.len() < 45 || bytes.len() > 262144 { return false }
+    let sig = [137u8,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82]
+    for i in 0..16 { if bytes[i] != sig[i] { return false } }
+    for i in [16u64,20] {
+        if bytes[i] != 0 || bytes[i+1] != 0 { return false }
+        let edge = bytes[i+2].to_u64()*256+bytes[i+3].to_u64()
+        if edge < 8 || edge > 512 { return false }
+    }
+    let mut_pos: u64 = 8
+    while mut_pos+12 <= bytes.len() {
+        let n = (bytes[mut_pos].to_u64()<<24) | (bytes[mut_pos+1].to_u64()<<16) | (bytes[mut_pos+2].to_u64()<<8) | bytes[mut_pos+3].to_u64()
+        let end = mut_pos+8+n
+        if end+4 > bytes.len() { return false }
+        let crc = std.hash.crc32(bytes[mut_pos+4..end])
+        if bytes[end] != (crc>>24).to_u8() || bytes[end+1] != ((crc>>16) & 255).to_u8() || bytes[end+2] != ((crc>>8) & 255).to_u8() || bytes[end+3] != (crc & 255).to_u8() { return false }
+        let i = mut_pos+4
+        if bytes[i] == 73 && bytes[i+1] == 69 && bytes[i+2] == 78 && bytes[i+3] == 68 { return n == 0 && end+4 == bytes.len() }
+        mut_pos = end+4
+    }
+    false
+}
+
+// Cache one sanitized, straight-alpha RGBA tile per origin. Neither the
+// library view nor the bar decodes network files on its paint path.
+priv fn favicon_origin(url: str) -> str {
+    let parts = url.split("/")
+    if parts.len() < 3 || !(parts[0] == "https:" || parts[0] == "http:") || parts[2].is_empty() { return "" }
+    let scheme = parts[0]
+    let host = parts[2]
+    "$scheme//$host"
+}
+
+priv fn favicon_hint(html: str,raw: str,end: u64) -> str {
+    let pos: u64 = 0
+    let fallback = ""
+    for _i in 0..96 {
+        let start = raw.find_from("<link",pos) ?? end
+        if start >= end { break }
+        let stop = raw.find_from(">",start+5) ?? end
+        if stop >= end { break }
+        pos = stop+1
+        if stop-start > 2048 { continue }
+        let tag = html[start..stop]
+        let rel = lower(meta_value(tag,"rel"))
+        if rel != "icon" && rel != "shortcut icon" && rel != "apple-touch-icon" { continue }
+        let href = meta_value(tag,"href").split("?")[0].clone()
+        if href.is_empty() || href.len() > 1024 || href.contains("#") || href.contains("..") || href.contains("\\") { continue }
+        let name = lower(href)
+        if name.ends_with(".png") || name.ends_with(".ico") {
+            if rel != "apple-touch-icon" { return href.clone() }
+            fallback = href.clone()
+        }
+    }
+    fallback
+}
+
+priv fn icon_word(data: [u8],pos: u64) -> u64 {
+    data[pos].to_u64() | (data[pos+1].to_u64()<<8) | (data[pos+2].to_u64()<<16) | (data[pos+3].to_u64()<<24)
+}
+
+// Accept small PNGs and ICO containers with bounded, uncompressed bitmap
+// or PNG entries. Ignore vector files, HTML error pages and broken headers.
+priv fn favicon_file(data: [u8]) -> bool {
+    if safe_png(data) { return true }
+    if data.len() < 22 || data.len() > 262144 || icon_word(data,0) != 65536 || data[5] != 0 { return false }
+    let n = data[4].to_u64()
+    if n == 0 || n > 48 || 6+n*16 > data.len() { return false }
+    for i in 0..n {
+        let entry = 6+16*i
+        let len = icon_word(data,entry+8)
+        let at = icon_word(data,entry+12)
+        if len < 40 || at < 6+n*16 || at+len > data.len() { return false }
+        if data[at] == 137 {
+            if !safe_png(data[at..at+len]) { return false }
+        } else {
+            let w = icon_word(data,at+4)
+            let h = icon_word(data,at+8)
+            if icon_word(data,at) != 40 || w == 0 || w > 256 || h == 0 || h > 512 || icon_word(data,at+16) != 0 { return false }
+        }
+    }
+    true
+}
+
+priv fn favicon_pixels(path: str) -> Vec<u8> needs { Desk,std.sys.Fs } {
+    let raw = std.sys.Fs.read(path) ?? []
+    if !favicon_file(raw) { return [] }
+    let token = Tick {}
+    if Desk.start_png(mut token,[1,0,0],0) != 0 { return [] }
+    defer Desk.stop_png(token.value)
+    let image = Tick {}
+    if Desk.open_png(wide(path),mut image) != 0 || image.value == 0 { return [] }
+    defer { let _ = Desk.free_png(image.value) }
+    let tile = Tick {}
+    if Desk.icon_thumbnail(image.value,32,32,mut tile,0,0) != 0 || tile.value == 0 { return [] }
+    defer { let _ = Desk.free_png(tile.value) }
+    let out = Vec.filled<u8>(4096,0)
+    let visible = false
+    for i in 0..1024 {
+        let p = Tick {}
+        if Desk.icon_pixel(tile.value,(i%32).to_i32(),(i/32).to_i32(),mut p) != 0 { return [] }
+        let c = p.value
+        out[i*4] = ((c>>16)&255).to_u8()
+        out[i*4+1] = ((c>>8)&255).to_u8()
+        out[i*4+2] = (c&255).to_u8()
+        out[i*4+3] = ((c>>24)&255).to_u8()
+        if out[i*4+3] > 16 { visible = true }
+    }
+    if !visible { return [] }
+    out
+}
+
+priv fn favicon_url(root: str,hint: str) -> str {
+    if hint.is_empty() || hint.starts_with("//") { return "" }
+    let url = if hint.starts_with("/") { "$root$hint" } else if hint.contains("://") { hint.clone() } else { "$root/$hint" }
+    if favicon_origin(url) != root || !preview_allowed(url) { return "" }
+    url
+}
+
+priv fn favicon_fetch(root: str,hint: str,temp: str) -> Vec<u8> needs { Desk,std.sys.Process,std.sys.Env,std.sys.Fs,SiteNet,std.Unsafe } {
+    let host = root.split("/")[2]
+    let tls = root.starts_with("https://")
+    let ip = public_v4(host,tls)
+    let bin = system_curl()
+    if ip.is_empty() || bin.is_empty() { return [] }
+    let port = if tls { "443" } else { "80" }
+    let first = favicon_url(root,hint)
+    let standard = "$root/favicon.ico"
+    for url in [first.clone(),standard.clone()] {
+        if url.is_empty() { continue }
+        let cmd = std.sys.command(bin)
+        cmd.timeout_ns = 6000000000
+        cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","262144","--max-time","4","--connect-timeout","3","--output",temp.clone(),"--write-out","%{response_code}","--config","-"]
+        let .Some(child) = pipe_config(cmd,"resolve = \"$host:$port:$ip\"\nurl = \"$url\"\n") else { return [] }
+        let reply = child.close() catch { std.sys.IoError { .. } => return [] }
+        if !reply.timed_out && reply.status is .Code { code: 0 } && reply.stdout == "200" {
+            let pixels = favicon_pixels(temp)
+            if pixels.len() == 4096 { return pixels }
+        }
+        if url == standard { break }
+    }
+    []
+}
+
+priv fn favicon_path(dir: str,url: str) -> str {
+    let key = site_key(favicon_origin(url))
+    "$dir/sites/icon-$key"
+}
+
+priv fn cache_favicon(dir: str,url: str,info: SiteInfo) -> bool needs { Desk,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,SiteNet,std.Unsafe } {
+    if !(std.os.target() is .Windows) || info.code < 200 || info.code >= 400 || !preview_allowed(url) { return false }
+    let root = favicon_origin(url)
+    let path = favicon_path(dir,url)
+    let now = std.sys.Clock.wall().ns/1000000
+    let last = std.num.parse_i64(std.sys.Fs.read_text("$path.time") ?? "") ?? 0
+    if last > 0 && last <= now && now-last < (if std.sys.Fs.exists("$path.rgba") ?? false { 604800000 } else { 21600000 }) { return false }
+    let guard = std.sys.Fs.open("$path.lock",.ReadWriteCreate) catch { std.sys.IoError { .. } => return false }
+    defer { let _ = try std.sys.Fs.close(move guard) }
+    if (try std.sys.Fs.lock(guard,.ExclusiveNonBlocking)).is_err() { return false }
+    let temp = "$path.part"
+    defer { let _ = try std.sys.Fs.remove(temp) }
+    let pixels = favicon_fetch(root,info.icon,temp)
+    if pixels.len() == 4096 && (try std.sys.Fs.write_atomic("$path.rgba",pixels)).is_err() { return true }
+    let _time = try replace_text("$path.time","$now")
+    let _mark = try replace_text("$dir/sites/updated","icon-$now")
+    true
+}
+
+priv struct SitePicture {
+    stamp: i64
+    root: str
+    id: u64
+}
+
+priv fn icon_bytes(dir: str,url: str) -> Vec<u8> needs { std.sys.Fs } {
+    let path = favicon_path(dir,url)
+    let .Ok { value: st } = (try std.sys.Fs.stat("$path.rgba")) else { return [] }
+    if st.len != 4096 { return [] }
+    let data = std.sys.Fs.read("$path.rgba") ?? []
+    if data.len() != 4096 { return [] }
+    // A black silhouette with transparent surroundings (e.g. GitHub)
+    // needs contrast on Blood glass. Keep the cached original untouched.
+    let ink: u64 = 0
+    let weight: u64 = 0
+    for i in 0..1024 {
+        let p = i*4
+        let a = data[p+3].to_u64()
+        weight += a
+        ink += a*(data[p].to_u64()+2*data[p+1].to_u64()+data[p+2].to_u64())
+    }
+    if weight > 0 && weight < 245000 && ink < weight*4*89 {
+        for i in 0..1024 {
+            let p = i*4
+            let x = std.num.min(i%32,31-i%32)
+            let y = std.num.min(i/32,31-i/32)
+            if x < 6 && y < 6 && (6-x)*(6-x)+(6-y)*(6-y) > 40 { continue }
+            let a = data[p+3].to_u64()
+            for j in 0..3 {
+                data[p+j] = ((data[p+j].to_u64()*a+238*(255-a)+127)/255).to_u8()
+            }
+            data[p+3] = 255
+        }
+    }
+    data
+}
+
+priv fn site_image(s: State,url: str) -> u64 {
+    s.sites.art.get(url) ?? 0
+}
+
+// Diff the visible page, sharing a single texture between rows on one origin.
+// A changed host owns a different descriptor table. Never release its old IDs
+// through the new host.
+priv fn page_images(mut s: State,dir: str,start: u64,end: u64) needs { std.sys.Fs,ui.WindowHost } {
+    if s.host == 0 { return }
+    let same = s.sites.owner == s.host
+    let next: Vec<SitePicture> = []
+    let ids = Map.new<str,u64>()
+    for k in start..end {
+        let i = s.cache.results[k]
+        if i >= s.data.links.len() { continue }
+        let url = s.data.links[i].url
+        let info = s.sites.cards.get(url) ?? SiteInfo {}
+        if info.checked == 0 { continue }
+        let root = favicon_origin(url)
+        let id: u64 = 0
+        for item in next { if item.root == root { id = item.id; break } }
+        if id == 0 {
+            let path = favicon_path(dir,url)
+            let stat = try std.sys.Fs.stat("$path.rgba")
+            let stamp = if stat is .Ok { value: entry } && entry.len == 4096 { entry.modified.ns } else { continue }
+            if same {
+                for item in s.sites.tiles { if item.root == root && item.stamp == stamp { id = item.id; break } }
+            }
+            if id == 0 {
+                let px = icon_bytes(dir,url)
+                if px.len() == 4096 { id = ui.WindowHost.image(s.host,0,px,32,32) }
+            }
+            if id != 0 { next.push(SitePicture { root: root.clone(),id,stamp }) }
+        }
+        if id != 0 { let _ = ids.insert(url.clone(),id) }
+    }
+    if same {
+        for old in s.sites.tiles {
+            let keep = false
+            for item in next { if item.id == old.id { keep = true; break } }
+            if !keep { let _ = ui.WindowHost.release_image(s.host,old.id) }
+        }
+    }
+    s.sites.owner = s.host
+    s.sites.tiles = move next
+    s.sites.art = move ids
+}
+
+priv fn rail_favicon(dir: str,url: str) -> u64 needs { Desk,std.sys.Fs } {
+    if url.is_empty() { return 0 }
+    let info = site_cached(dir,url)
+    if info.checked <= 0 { return 0 }
+    let px = icon_bytes(dir,url)
+    if px.len() != 4096 { return 0 }
+    // Win32 icon DIBs are bottom-up BGRA followed by a 1-bit AND mask.
+    let dib = Vec.filled<u8>(4264,0)
+    dib[0] = 40
+    dib[4] = 32
+    dib[8] = 64
+    dib[12] = 1
+    dib[14] = 32
+    for i in 0..1024 {
+        let p = i*4
+        let target = 40+((31-i/32)*32+i%32)*4
+        dib[target] = px[p+2]
+        dib[target+1] = px[p+1]
+        dib[target+2] = px[p]
+        dib[target+3] = px[p+3]
+    }
+    Desk.png_icon(dib,4264,1,0x30000,32,32,0)
+}
+
+priv fn clear_rail_icons(mut h: Hover) needs { Desk } {
+    for icon in h.icons { if icon != 0 { let _ = Desk.destroy_icon(icon) } }
+    h.icons = []
+}
+
+priv fn win_pins(slots: u64,mut h: Hover) -> Vec<Link> needs { Desk,std.sys.Fs,std.sys.Env } {
+    let pins = current_pins(slots,mut h)
+    clear_rail_icons(mut h)
+    let dir = folder()
+    h.icon_stamp = std.sys.Fs.read_text("$dir/sites/updated") ?? ""
+    for item in pins { h.icons.push(rail_favicon(dir,item.url)) }
+    pins
+}

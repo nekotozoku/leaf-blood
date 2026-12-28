@@ -1,0 +1,521 @@
+namespace leaf
+
+// Network previews are derived data. Only a confirmed missing page changes archive membership.
+@derive(std.Json)
+priv struct SiteInfo {
+    key: str = ""
+    checked: i64 = 0
+    code: u64 = 0
+    title: str = ""
+    summary: str = ""
+    en: str = ""
+    ru: str = ""
+    redirect: str = ""
+    icon: str = ""
+}
+
+pub extern service SiteNet {
+    fn start(ver: u32,mut data: [u64]) -> i32 = "WSAStartup"
+    fn stop() -> i32 = "WSACleanup"
+    fn lookup(@ptr host: [u8],service: u64,hints: u64,mut result: Tick) -> i32 = "getaddrinfo"
+    fn release(result: u64) = "freeaddrinfo"
+}
+
+// Resolve once, reject private and special-use ranges, and pin the IP for
+// this request. A redirect goes through the same checks from scratch.
+priv fn public_v4(host: str,tls: bool) -> str needs { SiteNet,std.Unsafe } {
+    let win = std.os.target() is .Windows
+    let storage = Vec.filled<u64>(70,0)
+    if win && SiteNet.start(514,mut storage.items.slice_mut(0,70)) != 0 { return "" }
+    defer { if win { let _ = SiteNet.stop() } }
+    let h = host.clone()
+    let bytes = h.into_bytes()
+    bytes.push_byte(0)
+    let out = Tick {}
+    if SiteNet.lookup(bytes.view_of(),0,0,mut out) != 0 || out.value == 0 { return "" }
+    defer SiteNet.release(out.value)
+    let p = out.value
+    for _i in 0..64 {
+        if p == 0 { break }
+        let family = dword(p,4)
+        let ip = word(p,if win { 4u64 } else { 3u64 })
+        p = word(p,5)
+        if family != 2 || ip == 0 { continue }
+        let address = dword(ip,4)
+        let a = address & 255
+        let b = (address>>8) & 255
+        let c = (address>>16) & 255
+        let d = address>>24
+        let text = "$a.$b.$c.$d"
+        // TUN-based resolvers may return a synthetic 198.18/15 address.
+        // Permit those only for named HTTPS targets with normal TLS checks.
+        if a >= 224 || local_destination(text) || (a == 192 && (b == 0 || b == 88)) ||
+           (a == 198 && ((!tls && (b == 18 || b == 19)) || (b == 51 && c == 100))) || (a == 203 && b == 0 && c == 113) { return "" }
+        return text
+    }
+    ""
+}
+
+priv fn preview_allowed(url: str) -> bool {
+    if url.is_empty() || url.len() > 4096 || address(url) != url || sensitive(url) || url.contains("?") { return false }
+    let host = url.split("/")[2]
+    if !host.contains(".") || host.ends_with(".") || host.contains(":") { return false }
+    let names = host.split(".")
+    for ch in names[names.len()-1].chars() { if ch < 97 || ch > 122 { return false } }
+    for ext in [".lan",".home",".internal",".corp",".invalid",".test",".onion",".localdomain",".arpa"] {
+        if host.ends_with(ext) { return false }
+    }
+    for c in host.chars() { if c > 127 { return false } }
+    let path = lower(url)
+    for part in ["/logout","/signout","/unsubscribe","/auth/","/confirm/","/delete/","/reset/","/activate/","/callback/","/webhook","/private/","/magic/"] {
+        if path.contains(part) { return false }
+    }
+    true
+}
+
+priv fn site_words(raw: str) -> str {
+    let text = html_label(raw).replace("&#39;","'").replace("&#x27;","'").replace("&apos;","'").replace("&nbsp;"," ").replace("\n"," ").replace("\r"," ").replace("\t"," ").trim()
+    if !clean(text) || text.len() > 8192 { return "" }
+    text
+}
+
+priv fn meta_value(tag: str,key: str) -> str {
+    let raw = lower(tag)
+    let pos: u64 = 5
+    while pos < raw.len() {
+        while pos < raw.len() && raw.byte(pos) <= 32 { pos += 1 }
+        let name = pos
+        while pos < raw.len() && raw.byte(pos) > 32 && raw.byte(pos) != 61 { pos += 1 }
+        let match_key = raw[name..pos] == key
+        while pos < raw.len() && raw.byte(pos) <= 32 { pos += 1 }
+        if pos >= raw.len() { break }
+        if raw.byte(pos) != 61 { continue }
+        pos += 1
+        while pos < raw.len() && raw.byte(pos) <= 32 { pos += 1 }
+        if pos >= raw.len() { break }
+        let end = raw.byte(pos)
+        let quoted = end == 34 || end == 39
+        if quoted { pos += 1 }
+        let start = pos
+        while pos < raw.len() && (if quoted { raw.byte(pos) != end } else { raw.byte(pos) > 32 }) { pos += 1 }
+        if match_key { return site_words(tag[start..pos]) }
+        if pos < raw.len() { pos += 1 }
+    }
+    ""
+}
+
+priv fn site_html(mut info: SiteInfo,html: str) {
+    let raw = lower(html)
+    let end = std.num.min(raw.find("</head") ?? raw.len(),262144u64)
+    info.icon = favicon_hint(html,raw,end)
+    let i = raw.find("<title") ?? end
+    let start = if i < end { raw.find_from(">",i) ?? end } else { end }
+    let stop = if start < end { raw.find_from("</title",start+1) ?? end } else { end }
+    if stop < end {
+        info.title = site_words(html[start+1..stop])
+    }
+    let at: u64 = 0
+    let rank: u64 = 0
+    while at < end {
+        let start = raw.find_from("<meta",at) ?? end
+        if start >= end { break }
+        let last = start+5
+        let quote: u8 = 0
+        while last < end && last-start < 16384 {
+            let c = raw.byte(last)
+            if quote != 0 { if c == quote { quote = 0 } }
+            else if c == 34 || c == 39 { quote = c }
+            else if c == 62 { break }
+            last += 1
+        }
+        if last >= end { break }
+        if raw.byte(last) != 62 { at = last; continue }
+        at = last+1
+        if last-start > 16384 { continue }
+        let tag = html[start..last].clone().replace("\n"," ").replace("\r"," ").replace("\t"," ")
+        let prop = lower(meta_value(tag,"property"))
+        let name = lower(meta_value(tag,"name"))
+        let value = meta_value(tag,"content")
+        if value.is_empty() { continue }
+        if prop == "og:title" { info.title = value.clone() }
+        let priority: u64 = if name == "description" || prop == "description" { 3 }
+            else if prop == "og:description" || name == "og:description" { 2 }
+            else if name == "twitter:description" || prop == "twitter:description" { 1 } else { 0 }
+        if priority > rank { info.summary = value.clone(); rank = priority }
+    }
+}
+
+priv fn fetch_site(url: str,mut info: SiteInfo) -> str needs { std.sys.Process,std.sys.Env,SiteNet,std.Unsafe } {
+    if !preview_allowed(url) { return "" }
+    let host = url.split("/")[2]
+    let ip = public_v4(host,url.starts_with("https://"))
+    let binary = system_curl()
+    if ip.is_empty() || binary.is_empty() { return "" }
+    let port = if url.starts_with("https://") { "443" } else { "80" }
+    let cmd = std.sys.command(binary)
+    cmd.timeout_ns = 9000000000
+    cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","2097152","--max-time","7","--connect-timeout","4","--user-agent","LeafBlood/0.9.5","--write-out","\nLEAF_HTTP:%{response_code}\n%{redirect_url}","--config","-"]
+    let .Some(child) = pipe_config(cmd,"resolve = \"$host:$port:$ip\"\nurl = \"$url\"\n") else { return "" }
+    let reply = child.close() catch { std.sys.IoError { .. } => return "" }
+    if reply.timed_out || reply.stdout.len() > 2113536 { return "" }
+    let out = reply.stdout
+    let start = out.len()-std.num.min(out.len(),16384)
+    while start < out.len() && !out.is_char_boundary(start) { start += 1 }
+    start = out.find_from("\nLEAF_HTTP:",start) ?? out.len()
+    if start+15 > out.len() { return "" }
+    let status = out[start+11..out.len()].clone().split("\n")
+    let code = std.num.parse_u64(status[0]) ?? 0
+    if code == 0 || code > 599 { return "" }
+    info.code = code
+    if code >= 300 && code < 400 && status.len() == 2 { return address(status[1]) }
+    if code >= 200 && code < 300 {
+        let body = out[0..start]
+        if host == "api.github.com" {
+            let data = std.json.Cursor.new(body)
+            info.title = data.str_or("full_name","") ?? ""
+            info.summary = data.str_or("description","") ?? ""
+        } else { site_html(mut info,body) }
+    }
+    ""
+}
+
+priv fn site_key(url: str) -> str {
+    let raw = url.clone().into_bytes()
+    std.enc.hex_32(std.crypto.sha256(raw.view_of()))
+}
+
+priv fn site_probe(id: u64) -> u8 needs { Desk,std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Env,SiteNet,std.Unsafe } {
+    if id == 0 { return 1 }
+    let .Some(link) = find_item("",id) else { return 1 }
+    let dir = folder()
+    let url = link.url.split("#")[0].clone()
+    if dir.is_empty() || !front_visible(link) || !preview_allowed(url) { return 1 }
+    let key = site_key(link.url)
+    if (try std.sys.Fs.make_dir_all("$dir/sites")).is_err() { return 1 }
+    let slot = id%64
+    let guard = std.sys.Fs.open("$dir/sites/slot-$slot",.ReadWriteCreate) catch { std.sys.IoError { .. } => return 1 }
+    defer { let _ = try std.sys.Fs.close(move guard) }
+    if (try std.sys.Fs.lock(guard,.ExclusiveNonBlocking)).is_err() { return 0 }
+    let previous = site_cached(dir,link.url)
+    let info = SiteInfo { key: key.clone() }
+    let project = repo(url)
+    let api = !project.is_empty() && !project.contains("%") && !project.contains("..") && (lower(url) == "https://github.com/$project" || lower(url) == "https://github.com/$project/" || lower(url) == "https://github.com/$project.git")
+    let request = if api { "https://api.github.com/repos/$project" } else { url.clone() }
+    for _i in 0..3 {
+        let next = fetch_site(request,mut info)
+        if next.is_empty() || next == request || !preview_allowed(next) || (request.starts_with("https:") && !next.starts_with("https:")) { break }
+        request = next.clone()
+        info.redirect = request.clone()
+    }
+    if api && (info.summary.is_empty() || info.code == 0 || info.code == 403 || info.code == 429 || info.code == 404 || info.code == 410) {
+        info = SiteInfo { key: key.clone() }
+        let _fallback = fetch_site(url,mut info)
+    }
+    let missing = false
+    if info.code == 404 || info.code == 410 {
+        // Confirm against the page itself. An API error, a login redirect
+        // or a broken intermediary is not sufficient to archive a bookmark.
+        let confirm = SiteInfo { key: key.clone() }
+        let _retry = fetch_site(url,mut confirm)
+        missing = confirm.code == 404 || confirm.code == 410
+        if !missing { info = move confirm }
+    }
+    if info.code == 0 || info.code >= 400 {
+        info.title = previous.title.clone()
+        info.summary = previous.summary.clone()
+    }
+    if previous.summary == info.summary {
+        info.en = previous.en.clone()
+        info.ru = previous.ru.clone()
+    }
+    if !missing { localize_summary(dir,mut info) }
+    info.checked = std.sys.Clock.wall().ns/1000000
+    if (try replace_text("$dir/sites/$key.json",std.json.encode(info))).is_err() { return 1 }
+    if missing && (checks_enabled(dir) || scan_pending(dir)) && !(std.sys.Fs.exists("$dir/sites/$key.keep") ?? true) {
+        let _archived = save_item(ChangeOne { id,original: link.url.clone(),action: .ArchiveMissing { changed: link.changed } })
+    }
+    let stamp = info.checked
+    let _mark = try replace_text("$dir/sites/updated","$stamp")
+    let _icon = cache_favicon(dir,url,info)
+    0
+}
+
+// Only interpret the entire capture as a link. Prose containing an address
+// always remains a note. Keep the strict URL parser used for stored data.
+priv fn capture_site(raw: str) -> str {
+    let v = raw.trim()
+    if v.is_empty() || v.len() > 8192 { return "" }
+    if v.starts_with("<") && v.ends_with(">") { v = v[1..v.len()-1].trim() }
+    if v.starts_with("[") && v.ends_with(")") {
+        let split = v.find("](") ?? v.len()
+        if split+2 < v.len() { v = v[split+2..v.len()-1].trim() }
+    }
+    if v.starts_with("git@github.com:") { v = v[4..v.len()].clone().replace("github.com:","github.com/") }
+    if !v.contains("://") {
+        let host = lower(v.split("/")[0].split("?")[0].split("#")[0])
+        let parts = host.split(".")
+        if parts.len() < 2 { return "" }
+        let ext = parts[parts.len()-1]
+        if ext.len() < 2 || ext.len() > 24 { return "" }
+        for c in ext.chars() { if (c < 97 || c > 122) && c < 128 { return "" } }
+        for suffix in ["md","txt","doc","docx","png","jpeg","jpg","gif","pdf","exe","json","dll","js","ts","html","css","xls","xlsx","csv","xml","mov","mp4","ps1","bat","py","log","toml","svg","zip"] {
+            if ext == suffix { return "" }
+        }
+        v = "https://$v"
+    }
+    bookmark_address(v)
+}
+
+priv struct SiteLine {
+    id: u64
+    title: str
+    summary: str
+    meta: str
+    code: u64
+}
+
+priv struct SiteShelf {
+    owner: u64 = 0
+    art: Map<str,u64> = Map.new<str,u64>()
+    tiles: Vec<SitePicture> = []
+    lines: Vec<SiteLine> = []
+    shown_waiting: str = ""
+    shown_auto: bool = false
+    shown_en: bool = false
+    cards: Map<str,SiteInfo> = Map.new<str,SiteInfo>()
+    revision: u64 = std.u64.MAX
+    waiting: str = ""
+    since: i64 = 0
+    stamp: str = ""
+    automatic: bool = true
+    translate: bool = false
+    scanning: bool = false
+    progress: str = ""
+}
+
+priv fn site_cached(dir: str,url: str) -> SiteInfo needs { std.sys.Fs } {
+    let key = site_key(url)
+    let raw = std.sys.Fs.read_text("$dir/sites/$key.json") ?? ""
+    if !raw.is_empty() && raw.len() <= 65536 && (try std.json.decode<SiteInfo>(raw)) is .Ok { value: data } && data.key == key { return data.clone() }
+    SiteInfo {}
+}
+
+priv fn inspect_saved(raw: str,force: bool) -> bool needs { std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let url = bookmark_address(raw)
+    if !preview_allowed(url.split("#")[0]) { return false }
+    let dir = folder()
+    let exe = std.sys.Process.self_path() ?? ""
+    if dir.is_empty() || exe.is_empty() { return false }
+    let last = site_cached(dir,url)
+    let now = std.sys.Clock.wall().ns/1000000
+    if !force && last.checked > 0 && last.code != 404 && last.code != 410 && now-last.checked < (if last.code == 0 { 1800000 } else { 86400000 }) { return false }
+    let id = saved_id(url)
+    if id == 0 { return false }
+    let cmd = std.sys.command(exe)
+    cmd.args = ["--inspect-site=$id"]
+    detached(cmd)
+}
+
+priv fn begin_inspect(mut s: State,url: str,force: bool) needs { std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    if s.sites.waiting == url { return }
+    let since = std.sys.Clock.wall().ns/1000000
+    if inspect_saved(url,force) { s.sites.since = since; s.sites.waiting = url.clone() }
+}
+
+priv fn visible_sites(mut s: State) needs { std.sys.Fs,std.sys.Env,ui.WindowHost } {
+    if !(s.page is .Library || s.page is .Pins) || !s.visible || s.capture { return }
+    let count = s.cache.results.len()
+    let start = if s.start < count { s.start } else { 0u64 }
+    let end = std.num.min(start+50,count)
+    let same = s.sites.revision == s.data.revision && s.sites.lines.len() == end-start
+    if same {
+        for k in start..end {
+            let i = s.cache.results[k]
+            if i >= s.data.links.len() || s.data.links[i].id != s.sites.lines[k-start].id { same = false; break }
+        }
+    }
+    if same && s.sites.owner != s.host { page_images(mut s,folder(),start,end) }
+    if same && s.sites.shown_auto == s.sites.automatic && s.sites.shown_en == s.english && s.sites.shown_waiting == s.sites.waiting { return }
+    // Only the visible page owns presentation strings. Hover and animation
+    // frames do not parse URLs, run privacy checks or read site metadata.
+    if !same {
+        let base = folder()
+        let known = Map.new<str,SiteInfo>()
+        if !base.is_empty() && (std.sys.Fs.exists("$base/sites") ?? false) {
+            s.sites.stamp = std.sys.Fs.read_text("$base/sites/updated") ?? ""
+            for k in start..end {
+                let i = s.cache.results[k]
+                if i >= s.data.links.len() { continue }
+                let url = s.data.links[i].url
+                let info = site_cached(base,url)
+                if info.checked > 0 { let _ = known.insert(url.clone(),move info) }
+            }
+        }
+        s.sites.cards = move known
+        page_images(mut s,base,start,end)
+        s.sites.revision = s.data.revision
+    }
+    let seen = Set.new<str>()
+    let repeated = Set.new<str>()
+    let lines: Vec<SiteLine> = []
+    for k in start..end {
+        let i = s.cache.results[k]
+        if i >= s.data.links.len() { lines.push(SiteLine { id: 0,title: "",summary: "",meta: "",code: 0 }); continue }
+        let row = s.data.links[i]
+        let info = s.sites.cards.get(row.url) ?? SiteInfo {}
+        let title = site_title(row,info)
+        if !seen.insert(title.clone()) { let _ = repeated.insert(title.clone()) }
+        lines.push(SiteLine { id: row.id,title: move title,summary: site_summary(row,info,s.english),meta: site_status(s,row,info),code: info.code })
+    }
+    for k in start..end {
+        let i = s.cache.results[k]
+        if i >= s.data.links.len() { continue }
+        let pos = k-start
+        let host = site_label(s.data.links[i].url,repeated.contains(lines[pos].title))
+        let status = lines[pos].meta.clone()
+        lines[pos].meta = "$host   ·   $status"
+    }
+    s.sites.lines = move lines
+    s.sites.shown_auto = s.sites.automatic
+    s.sites.shown_en = s.english
+    s.sites.shown_waiting = s.sites.waiting.clone()
+}
+
+priv fn site_status(s: State,item: Link,info: SiteInfo) -> str {
+    let en = s.english
+    let code = info.code
+    if s.sites.waiting == item.url { return tx(en,"Проверяю","Checking") }
+    if info.checked == 0 {
+        if !preview_allowed(item.url.split("#")[0]) { return tx(en,"Без сетевой проверки","Check skipped") }
+        if item.candidate || item.trashed || !s.sites.automatic { return tx(en,"Не проверено","Unchecked") }
+        return tx(en,"В очереди","Queued")
+    }
+    if code == 0 { return tx(en,"Нет ответа","No response") }
+    if code >= 200 && code < 300 { return tx(en,"Доступен","Online") }
+    if code == 404 || code == 410 { return tx(en,"Не найден · $code","Not found · $code") }
+    if code == 401 || code == 403 || code == 451 { return tx(en,"Ограничен · $code","Restricted · $code") }
+    if code == 429 { return tx(en,"Лимит запросов","Rate limited") }
+    if code >= 300 && code < 400 { return tx(en,"Переадресация","Redirect") }
+    "HTTP $code"
+}
+
+priv fn site_title(item: Link,info: SiteInfo) -> str {
+    if !item.title.is_empty() && item.title != item.url && item.title != url_title(item.url) { return item.title.clone() }
+    if !info.title.is_empty() { return info.title.clone() }
+    let project = repo(item.url)
+    if !project.is_empty() { return project }
+    if item.url.contains("?") || item.url.contains("#") { return item.url.clone() }
+    let start = if item.url.starts_with("https://") { 8u64 } else { 7u64 }
+    if item.url.len() <= start { return item.url.clone() }
+    item.url[start..item.url.len()].clone()
+}
+
+priv fn site_summary(item: Link,info: SiteInfo,en: bool) -> str {
+    if info.summary.is_empty() { return item.description.clone() }
+    if en && !info.en.is_empty() { return info.en.clone() }
+    if !en && !info.ru.is_empty() { return info.ru.clone() }
+    info.summary.clone()
+}
+
+// Prefer one complete sentence. Keep the unabridged metadata in Details.
+priv fn brief_text(mut v: ui.View<Msg>,value: str,width: f32,rows: u64) -> str {
+    let text = clip(value,1152).replace("\n"," ").replace("\r"," ").trim()
+    if text.is_empty() { return "" }
+    let lines = fit_first(mut v,text,std.num.max(64.0,width),ui.Font.sized(14.0,17),rows)
+    if lines.is_empty() { return "" }
+    let stop = lines[std.num.min(rows,lines.len())-1].end
+    let last: u64 = 0
+    for i in 0..stop {
+        if i >= 32 && i+1 < text.len() && text.byte(i+1) == 32 {
+            let c = text.byte(i)
+            if c == 46 || c == 33 || c == 63 { return text[0..i+1].trim() }
+            if c == 44 || c == 59 { last = i }
+        }
+    }
+    if stop < text.len() && last > stop/3 { stop = last }
+    let out = text[0..stop].trim()
+    while out.ends_with("...") { out = out[0..out.len()-3].trim() }
+    if out.ends_with("…") { out = out[0..out.len()-3].trim() }
+    out
+}
+
+priv fn site_lines(mut v: ui.View<Msg>,value: str,width: f32,style: ui.StyleId,size: f32) {
+    let rows = fit_rows(mut v,value,std.num.max(width,64.0),ui.Font.sized(size,17))
+    for k in 0..rows.len() {
+        let r = rows[k]
+        v.row_ix(k,ui.Box { h: .Fixed(size+6.0) }) { mut v =>
+            v.text_box("text",value[r.start..r.end],.Fill,.Fill,style)
+        }
+    }
+}
+
+priv fn refresh_sites(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
+    if !s.visible || !(s.page is .Library || s.page is .Pins) || s.capture { return }
+    let dir = folder()
+    if dir.is_empty() { return }
+    let stamp = std.sys.Fs.read_text("$dir/sites/updated") ?? ""
+    if stamp != s.sites.stamp { s.sites.stamp = stamp.clone(); s.sites.revision = std.u64.MAX }
+    if !s.sites.automatic || !s.sites.waiting.is_empty() || s.filter == 3 || s.filter == 4 { return }
+    let now = std.sys.Clock.wall().ns/1000000
+    if s.start >= s.cache.results.len() { return }
+    // At most one background request at a time, only on the current page.
+    for k in s.start..std.num.min(s.cache.results.len(),s.start+50) {
+        let i = s.cache.results[k]
+        if i >= s.data.links.len() || !front_visible(s.data.links[i]) { continue }
+        let url = s.data.links[i].url.clone()
+        let cached = s.sites.cards.get(url) ?? SiteInfo {}
+        if !preview_allowed(url.split("#")[0]) || ((cached.code != 404 && cached.code != 410) && now-cached.checked < (if cached.code == 0 { 1800000 } else { 86400000 })) { continue }
+        if cached.code == 404 || cached.code == 410 {
+            let key = site_key(url)
+            if std.sys.Fs.exists("$dir/sites/$key.keep") ?? false { continue }
+        }
+        begin_inspect(mut s,url,false)
+        if !s.sites.waiting.is_empty() { break }
+    }
+}
+
+priv fn site_label(url: str,distinguish: bool) -> str {
+    let host = url.split("/")[2].clone()
+    if !distinguish || sensitive(url) { return if !repo(url).is_empty() { "GitHub" } else { host.clone() } }
+    let label = url_title(url)
+    let query = url.find("?") ?? url.len()
+    let hash = url.find("#") ?? url.len()
+    if query < hash {
+        for field in url[query+1..hash].clone().split("&") {
+            let pair = field.split("=")
+            if pair.len() != 2 || pair[1].len() > 32 { continue }
+            if pair[0] == "id" && (std.num.parse_u64(pair[1]) ?? 0) > 0 ||
+                (pair[0] == "v" && (host == "www.youtube.com" || host == "youtube.com" || host == "m.youtube.com")) {
+                label.push(" · $field")
+            }
+        }
+    }
+    if hash < url.len() && url.len()-hash <= 48 { label.push(url[hash..url.len()]) }
+    move label
+}
+
+// Reserve room for site excerpts without shaping text below the viewport.
+// The title is never clipped, including long unbroken URLs.
+priv fn list_offsets(mut v: ui.View<Msg>,s: State,start: u64,end: u64,width: f32) -> Vec<f32> {
+    let offsets: Vec<f32> = [0.0f32]
+    let font = ui.Font.sized(14.0,17)
+    for k in start..end {
+        let i = s.cache.results[k]
+        let h = 36.0f32
+        if i < s.data.links.len() && k-start < s.sites.lines.len() {
+            let line = s.sites.lines[k-start]
+            let title = line.title
+            h = fit_rows(mut v,title,width,font).len().to_f32()*20.0
+            if !s.data.compact {
+                let text = line.summary
+                if !text.is_empty() && text != title {
+                    h += if text.len() < 150 && v.measure_text(text,font) <= std.num.min(520.0,width) && !text.contains("\n") { 22.0 } else { 42.0 }
+                }
+                h += 2.0+fit_rows(mut v,line.meta,width,ui.Font.sized(12.0,17)).len().to_f32()*18.0
+            }
+        }
+        let next = offsets[k-start]+std.num.max(36.0,h)+(if s.data.compact { 11.0 } else { 23.0 })
+        offsets.push(next)
+    }
+    offsets
+}

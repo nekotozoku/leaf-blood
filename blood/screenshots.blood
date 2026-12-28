@@ -1,0 +1,131 @@
+namespace leaf
+
+// Only a Leaf-generated basename is persisted. File URIs are produced on
+// demand and never enter the web bookmark index, backup or mobile server.
+priv fn shot_uri(raw: str) -> str {
+    let path = raw.replace("\\","/")
+    let drive = path.len() > 2 && path.byte(1) == 58 && path.byte(2) == 47 &&
+        ((path.byte(0) >= 65 && path.byte(0) <= 90) || (path.byte(0) >= 97 && path.byte(0) <= 122))
+    if !clean(path) || path.starts_with("//") || (!drive && !path.starts_with("/")) { return "" }
+    let hex = "0123456789ABCDEF"
+    let b = std.bytes.Bytes.new()
+    b.push_str(if drive { "file:///" } else { "file://" })
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+           (drive && i == 1) || c == 45 || c == 46 || c == 47 || c == 95 || c == 126 {
+            b.push_byte(c)
+        } else {
+            b.push_byte(37)
+            b.push_byte(hex.byte(c.to_u64()/16))
+            b.push_byte(hex.byte(c.to_u64()%16))
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn shot_dir() -> str needs { std.sys.Env } {
+    let root = folder()
+    if root.is_empty() || shot_uri(root).is_empty() { return "" }
+    "$root/screenshots"
+}
+
+priv fn shot_name(value: str) -> bool {
+    if !value.starts_with("Leaf-") || !value.ends_with(".png") || value.len() < 30 || value.len() > 64 { return false }
+    for i in 5..value.len()-4 {
+        let c = value.byte(i)
+        if i == 9 || i == 12 || i == 18 || i == 21 || i == 24 {
+            if c != 45 { return false }
+        } else if i == 15 {
+            if c != 95 { return false }
+        } else if c < 48 || c > 57 { return false }
+    }
+    true
+}
+
+priv fn next_shot() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let time = std.time.local(now) ?? std.time.utc(now)
+    let iso = std.time.format_datetime_utc(time)
+    let day = iso[0..10].clone()
+    let hour = iso[11..19].clone().replace(":","-")
+    let tick = std.perf.now_ns()
+    "Leaf-${day}_$hour-$tick.png"
+}
+
+priv fn latest_shot() -> str needs { std.sys.Fs,std.sys.Env } {
+    let dir = shot_dir()
+    if dir.is_empty() { return "" }
+    let info = std.sys.Fs.stat("$dir/latest") catch { std.sys.IoError { .. } => return "" }
+    if !(info.kind is .File) || info.len > 64 { return "" }
+    let name = std.sys.Fs.read_text("$dir/latest") ?? ""
+    if !shot_name(name) { return "" }
+    let path = "$dir/$name"
+    let file = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return "" }
+    if !(file.kind is .File) || file.len < 45 || file.len > 268435456 { return "" }
+    path
+}
+
+priv fn finish_shot(dir: str,name: str) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() || !shot_name(name) { return false }
+    let temp = "$dir/.$name"
+    let target = "$dir/$name"
+    let info = std.sys.Fs.stat(temp) catch { std.sys.IoError { .. } => return false }
+    if !(info.kind is .File) || info.len < 45 || info.len > 268435456 { return false }
+    if (std.sys.Fs.exists(target) ?? true) || (try std.sys.Fs.rename(temp,target)).is_err() { return false }
+    (try replace_text("$dir/latest",name)).is_ok()
+}
+
+priv fn run_shot(all: bool) -> bool needs { std.sys.Process } {
+    let exe = std.sys.Process.self_path() ?? ""
+    if exe.is_empty() { return false }
+    let cmd = std.sys.command(exe)
+    cmd.args = [if all { "--screenshot-display" } else { "--screenshot" }]
+    detached(cmd)
+}
+
+priv fn apple_shot(all: bool) -> u8 needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
+    let dir = shot_dir()
+    let name = next_shot()
+    if dir.is_empty() || !shot_name(name) || (try std.sys.Fs.make_dir_all(dir)).is_err() { return 1 }
+    let temp = "$dir/.$name"
+    if std.sys.Fs.exists(temp) ?? true { return 2 }
+    defer delete_derived(temp)
+    let cmd = std.sys.command("/usr/sbin/screencapture")
+    cmd.args = [if all { "-m" } else { "-i" },"-x","-t","png",temp.clone()]
+    let done: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(result) = done else { return 3 }
+    if !(result.status is .Code { code: 0 }) || result.timed_out { return 4 }
+    if finish_shot(dir,name) { 0 } else { 5 }
+}
+
+test "Leaf screenshot names stay inside the local directory" {
+    assert shot_name("Leaf-2026-01-02_03-04-05-10.png")
+    assert !shot_name("Leaf-2026-01-02_03-04-05-10.PNG.exe")
+    assert !shot_name("Leaf-2026-01-02_03-04-05-../X.png")
+    assert !shot_name("Leaf-2026-01-02_03-04-05-10:ads.png")
+    assert !shot_name("")
+}
+
+test "Screenshot links use local UTF-8 file URLs, never a network share or web bookmark" {
+    assert shot_uri("D:\\Test Name\\A#1 %.png") == "file:///D:/Test%20Name/A%231%20%25.png"
+    assert shot_uri("/tmp/Я/1.png") == "file:///tmp/%D0%AF/1.png"
+    assert shot_uri("../../bad").is_empty() && shot_uri("//example.org/test").is_empty()
+    assert shot_uri("https://example.org/a.png").is_empty()
+    assert address(shot_uri("/tmp/test.png")).is_empty()
+}
+
+priv fn picture_feedback(action: u32,window: u64) -> str needs { ui.WindowHost,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    if action == 47 || action == 48 {
+        return if run_shot(action == 48) { "" } else { "Захват недоступен" }
+    }
+    let file = latest_shot()
+    if file.is_empty() { return "Снимков пока нет" }
+    if action == 52 {
+        let cmd = std.sys.command(if std.os.target() is .MacOs { "/usr/bin/open" } else { "explorer.exe" })
+        cmd.args = [file.clone()]
+        return if detached(cmd) { "" } else { "Не удалось открыть PNG" }
+    }
+    let uri = shot_uri(file)
+    if !uri.is_empty() && window != 0 && ui.engine.host_clipboard_write(window,uri) { "Ссылка на PNG скопирована" } else { "Буфер обмена занят" }
+}

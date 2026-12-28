@@ -1,0 +1,42 @@
+namespace leaf
+
+priv fn valid_external(url: str) -> bool {
+    !url.is_empty() && address(url) == url
+}
+
+priv fn open_default_mac(url: str) -> bool needs { std.sys.Process } {
+    if !valid_external(url) || !(std.os.target() is .MacOs) { return false }
+    let command = std.sys.command("/usr/bin/open")
+    command.args = [url.clone()]
+    let opened: Option<std.sys.Output> = try std.sys.Process.run(command)
+    let .Some(result) = opened else { return false }
+    result.status is .Code { code: 0 } && !result.timed_out
+}
+
+priv fn open_address(mut s: State,index: u64) needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    if index >= s.data.links.len() || s.data.links[index].trashed { return }
+    let url = s.data.links[index].url.clone()
+    if !valid_external(url) { s.status = "Некорректный адрес"; return }
+    s.fallback = ""
+    if launch(url) { s.status = "Передано браузеру"; return }
+    s.fallback = move url
+    s.status = if std.os.target() is .Windows { "Не удалось открыть Brave" } else { "Не удалось открыть Safari" }
+}
+
+priv fn browser_options(english: bool,mut v: ui.View<Msg>,url: str,normal: ui.StyleId,active: ui.StyleId) {
+    if url.is_empty() { return }
+    let domain = url.split("/")[2].clone()
+    v.row("openOptions",ui.Box { gap: 5.0,align: .Center }) { mut v =>
+        if v.width() > 610.0 { v.text_box("which",short_label(domain,28),.Fill,.Fixed(21.0),normal) }
+        v.button_styled("default",tx(english,"По умолчанию","Default"),active,.UseDefault)
+        v.button_styled("copy",tx(english,"Копировать","Copy"),normal,.CopyAddress)
+        v.button_styled("dismiss",tx(english,"Отмена","Cancel"),normal,.DismissOpen)
+    }
+}
+
+test "browser fallback accepts the same normalized http URLs as the primary launch" {
+    assert valid_external("https://example.net/docs?part=2#link")
+    for value in ["","javascript:document","file:///tmp/test","--flag","https://user@example.com/"] {
+        assert !valid_external(value)
+    }
+}

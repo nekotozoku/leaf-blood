@@ -1,0 +1,209 @@
+namespace leaf
+
+// Normalize only known tracking fields and repository roots. Keep fragments,
+// case-sensitive paths, deep links, unknown query parameters and their order.
+priv fn bookmark_address(raw: str) -> str { normalized_bookmark(raw,false) }
+
+priv fn record_icon(url: str) -> bool {
+    url.starts_with("https://www.google.com/s2/favicons?") || url.starts_with("https://google.com/s2/favicons?")
+}
+
+priv fn video_key(path: str) -> str {
+    let code = ""
+    if path.starts_with("https://youtu.be/") || path.starts_with("http://youtu.be/") {
+        code = path.split("/")[3].split("?")[0].clone()
+        if path.contains("?") || path.split("/").len() != 4 { return "" }
+    } else {
+        let parts = path.split("/")
+        if parts.len() != 4 || !(parts[2] == "youtube.com" || parts[2] == "www.youtube.com" || parts[2] == "m.youtube.com") || !parts[3].starts_with("watch?v=") { return "" }
+        code = path.split("?v=")[1].clone()
+        if path.contains("&") || path.split("?").len() != 2 { return "" }
+    }
+    if code.len() != 11 { return "" }
+    for c in code.chars() { if c > 127 || (!std.text.is_alphanumeric(c) && c != 45 && c != 95) { return "" } }
+    "https://www.youtube.com/watch?v=$code"
+}
+
+// Keep v1 for validating stored originals while upgrading the index.
+priv fn normalized_bookmark(raw: str,legacy: bool) -> str {
+    let url = address(raw)
+    if url.is_empty() { return "" }
+    if !legacy {
+        if url.ends_with("#") && (url.find("#") ?? 0) == url.len()-1 { url = url[0..url.len()-1].clone() }
+        if url.ends_with("?") && !url.contains("#") && (url.find("?") ?? 0) == url.len()-1 { url = url[0..url.len()-1].clone() }
+    }
+    let hash = url.find("#") ?? url.len()
+    let query = url.find("?") ?? url.len()
+    if query < hash {
+        if sensitive(url) { return url }
+        let host = url.split("/")[2].clone()
+        let youtube = host == "youtube.com" || host == "www.youtube.com" || host == "m.youtube.com" || host == "youtu.be"
+        let github = host == "github.com" || host == "www.github.com"
+        let fields = url[query+1..hash].clone()
+        let kept = ""
+        let changed = false
+        for field in fields.split("&") {
+            if field.is_empty() { return url }
+            let name = lower(field.split("=")[0])
+            if !legacy && (name.starts_with("utm_") || name == "ysclid" || name == "msclkid" || name == "igshid" || name == "mc_cid" || name == "mc_eid" ||
+                (github && name == "ref" && url[0..query].clone().split("/").len() == 5 && !repo(url).is_empty()) ||
+                (youtube && (name == "si" || name == "feature"))) {
+                changed = true
+                continue
+            }
+            if name == "utm_source" || name == "utm_medium" || name == "utm_campaign" || name == "utm_term" || name == "utm_content" || name == "fbclid" || name == "gclid" || name == "yclid" {
+                changed = true
+                continue
+            }
+            kept.push(if kept.is_empty() { "?" } else { "&" })
+            kept.push(field)
+        }
+        if changed {
+            let base = url[0..query].clone()
+            base.push(kept)
+            base.push(url[hash..url.len()])
+            url = move base
+        }
+    }
+    if !legacy && !url.contains("#") {
+        let video = video_key(url)
+        if !video.is_empty() { return video }
+    }
+    if url.contains("?") || url.contains("#") { return url }
+    let parts = url.split("/")
+    if (parts.len() == 5 || (parts.len() == 6 && parts[5].is_empty())) && (parts[2] == "github.com" || parts[2] == "www.github.com") {
+        let project = repo(url.replace("://www.github.com/","://github.com/"))
+        if !project.is_empty() {
+            for c in project.chars() {
+                if c > 127 || (!std.text.is_alphanumeric(c) && c != 45 && c != 46 && c != 47 && c != 95) { return url }
+            }
+            return "https://github.com/$project"
+        }
+    }
+    url
+}
+
+priv fn merge_bookmark(mut keep: Link,item: Link) -> bool {
+    for raw in item.tags.split(",") {
+        let tag = raw.trim()
+        if tag.is_empty() { continue }
+        if !(keep.tags.split(",").any { value => value.trim() == tag }) {
+            if !keep.tags.is_empty() { keep.tags.push(", ") }
+            keep.tags.push(tag)
+        }
+    }
+    if keep.description.is_empty() { keep.description = item.description.clone() }
+    else if !item.description.is_empty() && item.description != keep.description {
+        keep.description.push(" · ")
+        keep.description.push(item.description)
+    }
+    if keep.description.len() > 1024 || keep.tags.len() > 320 { return false }
+    if (keep.trashed && !item.trashed) || (!keep.pinned && item.pinned) || keep.title == keep.url { keep.title = item.title.clone() }
+    if item.pinned { keep.pinned = true; keep.pin_batch = item.pin_batch }
+    let visible = front_visible(keep) || front_visible(item)
+    keep.trashed = keep.trashed && item.trashed
+    keep.candidate = !keep.pinned && !visible && !keep.trashed
+    for ref in item.members { if !member(keep,ref.folder) { keep.members.push(ref.clone()) } }
+    if keep.group.is_empty() { keep.group = item.group.clone() }
+    for ref in item.origins {
+        if keep.origins.len() >= 256 && !(keep.origins.any { old => old == ref }) { return false }
+        let _ref = record_origin(mut keep,ref)
+    }
+    let sources = item.sources.clone()
+    if !item.source.is_empty() { sources.push(item.source.clone()) }
+    for src in sources {
+        if keep.source.is_empty() { keep.source = src.clone() }
+        else if src != keep.source && !keep.sources.contains(src) { keep.sources.push(src.clone()) }
+    }
+    if item.created > 0 && (keep.created == 0 || item.created < keep.created) { keep.created = item.created }
+    keep.sources.len() <= 128
+}
+
+// A similar spelling is only a reason to inspect the local redirect cache.
+// Archive a redundant shortcut only when its successful final URL is also saved.
+priv fn variant_key(url: str) -> str {
+    if url.contains("?") || url.contains("#") { return "" }
+    let start = if url.starts_with("https://") { 8u64 } else { 7u64 }
+    if url.len() <= start { return "" }
+    if url[start..url.len()].starts_with("www.") { start += 4 }
+    let end = if url.ends_with("/") { url.len()-1 } else { url.len() }
+    if end <= start { return "" }
+    url[start..end].clone()
+}
+
+priv fn archive_redirects(dir: str,mut data: Library,ids: Map<str,u64>) needs { std.sys.Fs } {
+    let seen = Set.new<str>()
+    let variants = Set.new<str>()
+    for item in data.links {
+        if !front_visible(item) { continue }
+        let key = variant_key(item.url)
+        if !key.is_empty() && !seen.insert(key.clone()) { let _ = variants.insert(key.clone()) }
+    }
+    for i in 0..data.links.len() {
+        let item = data.links[i]
+        if !front_visible(item) || item.pinned || !item.members.is_empty() || !item.group.is_empty() ||
+            item.created != item.changed || !item.description.is_empty() { continue }
+        let key = variant_key(item.url)
+        if !variants.contains(key) { continue }
+        let info = site_cached(dir,item.url)
+        if info.code < 200 || info.code >= 300 || info.redirect.is_empty() || variant_key(info.redirect) != key { continue }
+        let j = ids.get(info.redirect) ?? data.links.len()
+        if j != i && j < data.links.len() && front_visible(data.links[j]) { data.links[i].candidate = true }
+    }
+}
+
+priv fn tidy_bookmarks() -> bool needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    let dir = folder()
+    if dir.is_empty() { return false }
+    let .Some(old) = load_library() else { return false }
+    let next = metadata(old)
+    next.notes = old.notes.clone()
+    let ids = Map.new<str,u64>()
+    let replaced = Map.new<u64,u64>()
+    for row in old.links {
+        let url = bookmark_address(row.url)
+        if url.is_empty() { return false }
+        let pos = ids.get(url) ?? next.links.len()
+        if pos == next.links.len() {
+            let _key = ids.insert(url.clone(),pos)
+            let item = row.clone()
+            if url != item.url {
+                if item.original.is_empty() { item.original = item.url.clone() }
+                if item.title == url_title(item.url) { item.title = url_title(url) }
+            }
+            item.url = url.clone()
+            if record_icon(url) && front_visible(item) && !item.pinned && item.members.is_empty() && item.group.is_empty() &&
+                item.description.is_empty() && item.created == item.changed && item.title == url_title(url) &&
+                item.source.starts_with("Записи/") && item.sources.is_empty() && !item.origins.is_empty() && !(item.origins.any { ref => ref.kind != "records" }) {
+                item.candidate = true
+            }
+            next.links.push(move item)
+        } else {
+            let merged = next.links[pos].clone()
+            if !merge_bookmark(mut merged,row) {
+                // A metadata limit must not discard either record or block other groups.
+                next.links.push(row.clone())
+                continue
+            }
+            next.links[pos] = move merged
+            let _id = replaced.insert(row.id,next.links[pos].id)
+        }
+    }
+    for i in 0..next.order.len() {
+        let id = next.order[i]
+        next.order[i] = replaced.get(id) ?? id
+    }
+    archive_redirects(dir,mut next,ids)
+    normalize_order(mut next)
+    if next.links != old.links && !persist(old,mut next) { return false }
+    (try replace_text("$dir/clean-urls-v2","ok")).is_ok()
+}
+
+test "bookmark identity keeps deep links and video offsets separate" {
+    let watch = "https://www.youtube.com/watch?v=0123456789a"
+    assert bookmark_address("https://youtu.be/0123456789a?si=share") == watch
+    assert bookmark_address("https://youtu.be/0123456789a?t=90") != watch
+    assert bookmark_address("https://github.com/Team/Project?ref=news") == "https://github.com/team/project"
+    assert bookmark_address("https://example.org/Page?utm_id=1&id=7#part") == "https://example.org/Page?id=7#part"
+    assert bookmark_address("https://example.org/Page?ref=2") != "https://example.org/Page"
+}

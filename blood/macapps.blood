@@ -1,0 +1,190 @@
+namespace leaf
+
+// This adapter only describes other applications. No accessibility
+// permission, window enumeration or application activation is needed.
+priv struct MacIcon {
+    pid: u64 = 0
+    title: str = ""
+    image: u32 = 0
+    front: bool = false
+}
+
+priv struct MacStrip {
+    options: DeskOptions = DeskOptions {}
+    items: Vec<MacIcon> = []
+    total: u64 = 0
+    start: u64 = 0
+    owner: u64 = 0
+    over: u64 = 0
+    status: bool = false
+    refresh: bool = true
+}
+
+priv fn app_capacity(width: f32) -> u64 {
+    if width < 910.0 { return 0 }
+    std.num.min(8u64,((width-876.0)/34.0).to_u64())
+}
+
+priv fn app_next(total: u64,start: u64,count: u64) -> u64 {
+    if start+count >= total || count == 0 { 0 } else { start+count }
+}
+
+priv fn straight_byte(value: u8,alpha: u8) -> u8 {
+    if alpha == 0 { return 0 }
+    std.num.min(255u32,(value.to_u32()*255+alpha.to_u32()/2)/alpha.to_u32()).to_u8()
+}
+
+// Apple Silicon passes CGRect in four FP argument registers (just as
+// NSSize uses two). The bitmap is owned by Core Graphics until copied.
+priv fn apple_icon(host: u64,app: u64) -> u32 needs { std.Unsafe,Cocoa,ui.WindowHost } {
+    let source = ns(app,"icon")
+    if source == 0 { return 0 }
+    let image = Cocoa.triple(Cocoa.send().raw(),source,Cocoa.sel(c_name("CGImageForProposedRect:context:hints:")),0,0,0)
+    if image == 0 { return 0 }
+    let space = Cocoa.color_space()
+    if space == 0 { return 0 }
+    defer Cocoa.release_space(space)
+    let bitmap = Cocoa.bitmap(0,48,48,8,192,space,0x4001)
+    if bitmap == 0 { return 0 }
+    defer Cocoa.release_bitmap(bitmap)
+    Cocoa.smooth(bitmap,3)
+    Cocoa.draw_image(bitmap,0.0,0.0,48.0,48.0,image)
+    let memory = Cocoa.pixels(bitmap)
+    if memory == 0 { return 0 }
+    let src = std.ffi.Ptr.from_raw<u8>(memory)
+    let pixels = Vec.filled<u8>(9216,0)
+    for i in 0..2304 {
+        let p = i*4
+        let a = src.read_at(p+3)
+        pixels[p] = straight_byte(src.read_at(p),a)
+        pixels[p+1] = straight_byte(src.read_at(p+1),a)
+        pixels[p+2] = straight_byte(src.read_at(p+2),a)
+        pixels[p+3] = a
+    }
+    ui.WindowHost.image(host,0,pixels,48,48).to_u32()
+}
+
+priv fn app_cache(previous: Vec<MacIcon>,pid: u64,title: str) -> u32 {
+    for old in previous {
+        if old.pid == pid && old.title == title { return old.image }
+    }
+    0
+}
+
+priv fn release_apps(mut strip: MacStrip,move next: Vec<MacIcon>) needs { ui.WindowHost } {
+    for old in strip.items {
+        if old.image != 0 && app_cache(next,old.pid,old.title) != old.image {
+            let _ = ui.WindowHost.release_image(strip.owner,old.image.to_u64())
+        }
+    }
+    strip.items = move next
+}
+
+priv fn apple_applications(mut strip: MacStrip,host: u64,width: f32) needs { std.Unsafe,Cocoa,ui.WindowHost } {
+    let pool = Cocoa.push()
+    defer Cocoa.pop(pool)
+    if host != strip.owner {
+        // Window destruction already releases the old textures.
+        strip.items = []
+        strip.status = false
+        strip.owner = host
+    }
+    let limit = app_capacity(width)
+    strip.refresh = false
+    if !strip.options.apps || limit == 0 || host == 0 {
+        release_apps(mut strip,[])
+        strip.start = 0
+        strip.total = 0
+        return
+    }
+    let workspace = ns(Cocoa.cls(c_name("NSWorkspace")),"sharedWorkspace")
+    let running = ns(workspace,"runningApplications")
+    let front = ns(ns(workspace,"frontmostApplication"),"processIdentifier") & 0xffffffff
+    let this_app = ns(Cocoa.cls(c_name("NSRunningApplication")),"currentApplication")
+    let me = ns(this_app,"processIdentifier") & 0xffffffff
+    let available: Vec<u64> = []
+    for i in 0..apple_array_size(running) {
+        let item = ns_arg(running,"objectAtIndex:",i)
+        if ns(item,"activationPolicy") != 0 || ns(item,"isTerminated") & 255 != 0 { continue }
+        let pid = ns(item,"processIdentifier") & 0xffffffff
+        if pid == 0 || pid == me { continue }
+        available.push(item)
+        if available.len() >= 512 { break }
+    }
+    strip.total = available.len()
+    if strip.start >= strip.total || strip.total <= limit { strip.start = 0 }
+    let next: Vec<MacIcon> = []
+    for i in strip.start..std.num.min(strip.total,strip.start+limit) {
+        let item = available[i]
+        let pid = ns(item,"processIdentifier") & 0xffffffff
+        let title = cocoa_text(ns(item,"localizedName"),1024)
+        if !clean(title) || title.is_empty() { title = "Приложение" }
+        let image = app_cache(strip.items,pid,title)
+        if image == 0 { image = apple_icon(host,item) }
+        next.push(MacIcon { pid,title: move title,image,front: pid == front })
+    }
+    release_apps(mut strip,move next)
+}
+
+@target(os: "macos")
+@c_fn("leaf_mac_status")
+pub fn mac_status(owner: u64,_sel: u64,_button: u64) {
+    provide { std.Unsafe } { provide { std.sys.Host,ui.WindowHost,Cocoa } {
+        let _ = ui.WindowHost.post_event(ns(owner,"shellHandle"),11,0,3003,0)
+    } }
+}
+
+// An NSStatusItem for Leaf itself. The application icon is copied so the
+// template flag and small size never affect the colour Dock icon.
+priv fn apple_status(host: u64,show: bool) -> bool needs { Cocoa } {
+    let pool = Cocoa.push()
+    defer Cocoa.pop(pool)
+    let owner = ns(apple_window(host),"delegate")
+    let bar = ns(Cocoa.cls(c_name("NSStatusBar")),"systemStatusBar")
+    if owner == 0 || bar == 0 { return false }
+    let key = Cocoa.sel(c_name("leafMenuItem"))
+    let prior = Cocoa.associated(owner,key)
+    if !show {
+        if prior != 0 {
+            let _ = ns_arg(bar,"removeStatusItem:",prior)
+            Cocoa.associate(owner,key,0,1)
+        }
+        return false
+    }
+    if prior != 0 { return true }
+    let sel = Cocoa.sel(c_name("leafStatusClicked:"))
+    let cls = Cocoa.cls(c_name("UiWinDelegate"))
+    if ns_arg(owner,"respondsToSelector:",sel) & 255 == 0 && Cocoa.install(cls,sel,Cocoa.status_click().raw(),c_name("v@:@")) & 255 == 0 { return false }
+    let entry = Cocoa.scalar(Cocoa.send().raw(),bar,Cocoa.sel(c_name("statusItemWithLength:")),-2.0)
+    if entry == 0 { return false }
+    let button = ns(entry,"button")
+    if button == 0 { let _ = ns_arg(bar,"removeStatusItem:",entry); return false }
+    let app = ns(Cocoa.cls(c_name("NSApplication")),"sharedApplication")
+    let icon = ns(ns(ns(app,"applicationIconImage"),"copy"),"autorelease")
+    if icon != 0 {
+        Cocoa.resize(Cocoa.send().raw(),icon,Cocoa.sel(c_name("setSize:")),18.0,18.0)
+        let _ = ns_arg(icon,"setTemplate:",1)
+        let _ = ns_arg(button,"setImage:",icon)
+    } else { let _ = ns_arg(button,"setTitle:",ns_string("Leaf")) }
+    let _ = ns_arg(button,"setToolTip:",ns_string("Leaf Bar"))
+    let _ = ns_arg(button,"setTarget:",owner)
+    let _ = ns_arg(button,"setAction:",sel)
+    let _ = ns_arg(button,"sendActionOn:",20)
+    Cocoa.associate(owner,key,entry,1)
+    true
+}
+
+priv fn apple_utilities(mut s: State) needs { ui.WindowHost,Cocoa,std.Unsafe } {
+    apple_applications(mut s.rail.apps,s.bar_host,s.rail.width)
+    if s.rail.apps.status != s.rail.apps.options.tray_icons {
+        s.rail.apps.status = apple_status(s.bar_host,s.rail.apps.options.tray_icons)
+    }
+}
+
+test "app pagination uses only remaining bar width and cached icons stay bound to the same process" {
+    assert app_capacity(844.0) == 0 && app_capacity(1000.0) == 3 && app_capacity(1148.0) == 8
+    assert app_next(15,0,8) == 8 && app_next(15,8,7) == 0
+    assert straight_byte(128,128) == 255 && straight_byte(63,126) == 128 && straight_byte(7,0) == 0
+    let items: Vec<MacIcon> = [MacIcon { pid: 3,title: "Reader",image: 12 }]
+    assert app_cache(items,3,"Reader") == 12 && app_cache(items,3,"Calendar") == 0 && app_cache(items,4,"Reader") == 0
+}

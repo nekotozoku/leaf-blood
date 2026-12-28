@@ -1,0 +1,120 @@
+namespace leaf
+
+pub extern service LeafWall {
+    fn read(code: u32,size: u32,@ptr mut file: [u16],flags: u32) -> i32 = "SystemParametersInfoW"
+    fn set(code: u32,size: u32,@ptr file: [u16],flags: u32) -> i32 = "SystemParametersInfoW"
+    @indirect fn mac_set(ptr: u64,obj: u64,sel: u64,url: u64,display: u64,opts: u64,err: u64) -> u64
+}
+
+priv fn read_background() -> str needs { LeafWall } {
+    let buf = Vec.filled<u16>(32768,0)
+    if LeafWall.read(115,32768,mut buf.items.slice_mut(0,32768),0) == 0 { return "" }
+    std.sys.utf16_slice_to_utf8(buf) ?? ""
+}
+
+priv fn leaf_wall_path() -> str needs { std.sys.Process } {
+    let exe = (std.sys.Process.self_path() ?? "").replace("\\","/")
+    let base = enclosing_path(exe)
+    let name = "leaf-blood-5120x1440.png"
+    if std.os.target() is .MacOs { let parent = enclosing_path(base); return "$parent/Resources/$name" }
+    "$base/assets/$name"
+}
+
+priv fn wall_file(restore: bool,old: str) -> str needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let base = folder()
+    let prev = "$base/wallpaper-before.txt"
+    let path = leaf_wall_path()
+    if base.is_empty() || (try std.sys.Fs.make_dir_all(base)).is_err() { return "" }
+    if restore { return std.sys.Fs.read_text(prev) ?? "" }
+    let file = "$base/leaf-blood-5120x1440.png"
+    if !(std.sys.Fs.exists(path) ?? false) { return "" }
+    if !old.is_empty() && !old.ends_with("leaf-blood-5120x1440.png") {
+        if (try replace_text(prev,old)).is_err() { return "" }
+    }
+    if !(std.sys.Fs.exists(file) ?? false) && (try std.sys.Fs.copy_file(path,file)).is_err() { return "" }
+    file
+}
+
+priv fn win_wall(restore: bool) -> str needs { LeafWall,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let path = wall_file(restore,read_background()).replace("/","\\")
+    if path.is_empty() || !(std.sys.Fs.exists(path) ?? false) { return "Файл фона недоступен" }
+    if LeafWall.set(20,0,wide(path),3) == 0 || read_background().replace("/","\\") != path { return "Windows не подтвердила смену фона" }
+    if restore { "Прежний фон восстановлен" } else { "Обои Blood установлены" }
+}
+
+priv fn mac_wall(restore: bool) -> str needs { LeafWall,Cocoa,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let ws = ns(Cocoa.cls(c_name("NSWorkspace")),"sharedWorkspace")
+    let screen = ns(ns(Cocoa.cls(c_name("NSScreen")),"screens"),"firstObject")
+    let old = ns_arg(ws,"desktopImageURLForScreen:",screen)
+    let path = wall_file(restore,cocoa_text(ns(old,"path"),8192))
+    if path.is_empty() || !(std.sys.Fs.exists(path) ?? false) { return "Файл фона недоступен" }
+    let url = ns_arg(Cocoa.cls(c_name("NSURL")),"fileURLWithPath:",ns_string(path))
+    let opts = ns(Cocoa.cls(c_name("NSDictionary")),"dictionary")
+    let sel = Cocoa.sel(c_name("setDesktopImageURL:forScreen:options:error:"))
+    if screen == 0 || url == 0 || (LeafWall.mac_set(Cocoa.send().raw(),ws,sel,url,screen,opts,0) & 1) == 0 { return "macOS не подтвердила смену фона" }
+    if restore { "Прежний фон восстановлен" } else { "Обои Blood установлены" }
+}
+
+// Decode the same packaged artwork used by Set wallpaper, once per visit.
+// Keep only a 1024 x 288 texture in the UI host.
+priv fn wall_preview(host: u64,path: str) -> u64 needs { Win,Desk,ui.WindowHost } {
+    let source = load_shot(path)
+    if source == 0 { return 0 }
+    defer { let _ = Win.delete(source) }
+    let screen = Win.get_dc(0)
+    if screen == 0 { return 0 }
+    defer { let _ = Win.release_dc(0,screen) }
+    let dest = Win.buffer(screen)
+    if dest == 0 { return 0 }
+    defer { let _ = Win.free_dc(dest) }
+    let src = Win.buffer(screen)
+    if src == 0 { return 0 }
+    defer { let _ = Win.free_dc(src) }
+    let bmp = Win.bitmap(screen,1024,288)
+    if bmp == 0 { return 0 }
+    defer { let _ = Win.delete(bmp) }
+    let a = Win.select(src,source)
+    let b = Win.select(dest,bmp)
+    let _ = Desk.stretch_mode(dest,4)
+    let copied = Desk.resize_bitmap(dest,0,0,1024,288,src,0,0,5120,1440,0xcc0020)
+    let _ = Win.select(dest,b)
+    let _ = Win.select(src,a)
+    if copied == 0 { return 0 }
+    let px = Vec.filled<u8>(1024*288*4,0)
+    let info = Vec.filled<u32>(11,0)
+    info[0] = 40
+    info[1] = 1024
+    info[2] = 0xfffffee0
+    info[3] = 0x00200001
+    if Desk.dib_bits(dest,bmp,0,288,mut px.items.slice_mut(0,1024*288*4),mut info.items.slice_mut(0,11),0) != 288 { return 0 }
+    for i in 0..1024*288 {
+        let p = i*4
+        let blue = px[p]
+        px[p] = px[p+2]
+        px[p+2] = blue
+        px[p+3] = 255
+    }
+    ui.WindowHost.image(host,0,px,1024,288)
+}
+
+priv fn apple_wall_preview(host: u64,path: str) -> u64 needs { Cocoa,std.Unsafe,ui.WindowHost } {
+    let img = ns_arg(ns(Cocoa.cls(c_name("NSImage")),"alloc"),"initWithContentsOfFile:",ns_string(path))
+    if img == 0 { return 0 }
+    defer { let _ = ns(img,"release") }
+    let cg = Cocoa.triple(Cocoa.send().raw(),img,Cocoa.sel(c_name("CGImageForProposedRect:context:hints:")),0,0,0)
+    if cg == 0 { return 0 }
+    let space = Cocoa.color_space()
+    if space == 0 { return 0 }
+    defer Cocoa.release_space(space)
+    let bm = Cocoa.bitmap(0,1024,288,8,4096,space,0x4001)
+    if bm == 0 { return 0 }
+    defer Cocoa.release_bitmap(bm)
+    Cocoa.smooth(bm,3)
+    Cocoa.draw_image(bm,0.0,0.0,1024.0,288.0,cg)
+    let data = Cocoa.pixels(bm)
+    if data == 0 { return 0 }
+    let src = std.ffi.Ptr.from_raw<u8>(data)
+    let px = Vec.filled<u8>(1024*288*4,0)
+    for i in 0..px.len() { px[i] = src.read_at(i) }
+    ui.WindowHost.image(host,0,px,1024,288)
+}

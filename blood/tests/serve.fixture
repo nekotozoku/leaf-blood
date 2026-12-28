@@ -1,0 +1,29 @@
+// Test-only Tailscale adapter. No network calls or persistent OS changes.
+priv fn serve_cli() -> str needs { std.sys.Fs,std.sys.Env } { std.sys.Env.var("LEAF_TEST_COMPANION") ?? "" }
+
+priv fn mock_serve() -> u8 needs { std.sys.Stdio,std.sys.Clock,std.sys.Fs,std.sys.Env } {
+    let base = folder()
+    let cmd = std.sys.Env.arg(0) ?? ""
+    let arg = std.sys.Env.arg(1) ?? ""
+    let target = std.sys.Env.arg(2) ?? ""
+    if base.is_empty() { return 41 }
+    let file = "$base/test-lease.txt"
+    if cmd == "status" && arg == "--json" {
+        if (try std.sys.Stdio.write_out(r#"{"BackendState":"Running","Self":{"DNSName":"example.home.ts.net."}}"#)).is_err() { return 42 }
+        return 0
+    }
+    if cmd == "serve" && arg == "status" && target == "--json" {
+        let proxy = std.sys.Fs.read_text(file) ?? ""
+        let config = r#"{"Foreground":{"active":{"TCP":{"8443":{"HTTPS":true}},"Web":{"example.home.ts.net:8443":{"Handlers":{"/":{"Proxy":"TARGET"}}}}}}}"#
+        let text = if proxy.is_empty() { "{}" } else { config.replace("TARGET",proxy) }
+        if (try std.sys.Stdio.write_out(text)).is_err() { return 43 }
+        return 0
+    }
+    if cmd != "serve" || arg != "--https=8443" || !target.starts_with("http://127.0.0.1:") { return 44 }
+    if (try replace_text(file,target)).is_err() { return 45 }
+    for _i in 0..1200 {
+        if (try replace_text("$base/test-alive.txt","test")).is_err() { return 46 }
+        std.sys.Clock.sleep(std.time.millis(120))
+    }
+    0
+}

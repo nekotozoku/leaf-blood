@@ -1,0 +1,186 @@
+namespace leaf
+
+@derive(std.Json)
+priv struct AppLink { title: str, target: str }
+@derive(std.Json)
+priv struct AppIndex { rows: Vec<AppLink> = [] }
+@derive(std.Json)
+priv struct AppShelf {
+    pins: Vec<AppLink> = []
+    recent: Vec<str> = []
+}
+
+priv fn app_guid(value: str) -> Guid needs { Desk } {
+    let guid = Guid { a: 0 }
+    let _ = Desk.parse_guid(wide(value),mut guid)
+    guid
+}
+
+priv fn program_roots() -> Vec<str> needs { Desk,Ole,std.Unsafe } {
+    let roots: Vec<str> = []
+    for value in ["{A77F5D77-2E2B-44C3-A6A2-ABA601054A51}","{0139D44E-6AFE-49F2-8690-3DAFCAE6FFB8}","{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}","{C4AA340D-F20F-4863-AFEF-F87EF2E6BA25}"] {
+        let path = Tick {}
+        let ok = Desk.known_path(app_guid(value),0x4000,0,mut path) >= 0
+        let text = if ok { com_string(path.value) } else { "" }
+        if path.value != 0 { Ole.task_free(path.value) }
+        roots.push(if text.len() > 2 && text.byte(1) == 58 { move text } else { "" })
+    }
+    roots
+}
+
+priv fn app_local(path: str) -> bool {
+    if path.len() < 7 || path.byte(1) != 58 || path.byte(2) != 92 || path.contains("\n") || path.contains("\"") { return false }
+    let name = std.text.lower(path)
+    name.ends_with(".lnk") || name.ends_with(".exe")
+}
+
+priv fn app_label(path: str) -> str {
+    let fields = path.split("\\")
+    let name = fields[fields.len()-1]
+    if name.len() > 4 && name.is_char_boundary(name.len()-4) { name[0..name.len()-4].clone() } else { name.clone() }
+}
+
+priv fn app_files(mut rows: Vec<AppLink>,path: str,depth: u64) needs { std.sys.Fs,Desk } {
+    if path.is_empty() || rows.len() >= 12000 { return }
+    for f in (std.sys.Fs.list(path) ?? []) {
+        let full = "$path\\${f.name}"
+        if f.kind is .Dir && depth > 0 && (Desk.attributes(wide(full)) & 0x400) == 0 {
+            app_files(mut rows,full,depth-1)
+        } else if f.kind is .File && app_local(full) {
+            rows.push(AppLink { title: app_label(full),target: move full })
+        }
+    }
+}
+
+priv fn app_text(item: u64,mode: u32) -> str needs { Desk,Ole,std.Unsafe } {
+    let ptr = Tick {}
+    if Desk.item_text(word(word(item,0),5),item,mode,mut ptr) < 0 || ptr.value == 0 { return "" }
+    defer Ole.task_free(ptr.value)
+    com_string(ptr.value)
+}
+
+priv fn app_packages(mut rows: Vec<AppLink>) needs { Desk,Ole,std.Unsafe } {
+    let root = Tick {}
+    if Desk.known_item(app_guid("{1E87508D-89C2-42F0-8A7E-645A0F50CA58}"),0,0,
+        app_guid("{43826D1E-E718-42EE-BC55-A1E261C37BFE}"),mut root) < 0 || root.value == 0 { return }
+    defer com_free(root.value)
+    let iter = Tick {}
+    if Desk.bind_handler(word(word(root.value,0),3),root.value,0,app_guid("{94F60519-2850-4924-AA5A-D15E84868039}"),
+        app_guid("{70629033-E363-4A28-A567-0DB78006E6D7}"),mut iter) < 0 || iter.value == 0 { return }
+    defer com_free(iter.value)
+    for _i in 0..12000 {
+        let next = Tick {}
+        let got = Tick {}
+        if Desk.next_item(word(word(iter.value,0),3),iter.value,1,mut next,mut got) != 0 || next.value == 0 { break }
+        let title = app_text(next.value,0)
+        let id = app_text(next.value,0x80018001)
+        com_free(next.value)
+        if title.is_empty() || id.is_empty() || id.contains("\"") || id.contains("\n") { continue }
+        // Explicit shortcuts win over virtual entries for the same program.
+        if (rows.any { row => row.title == title }) { continue }
+        rows.push(AppLink { title: move title,target: "shell:AppsFolder\\$id" })
+    }
+}
+
+// Inspect only colliding shortcut names. Never resolve a target, run it,
+// or store its arguments. A launcher profile can carry private parameters.
+priv fn shortcut_identity(path: str) -> str needs { Desk,Ole,std.Unsafe } {
+    if !std.text.lower(path).ends_with(".lnk") { return path.clone() }
+    let obj = Tick {}
+    if Ole.instance(app_guid("{00021401-0000-0000-C000-000000000046}"),0,1,app_guid("{000214F9-0000-0000-C000-000000000046}"),mut obj) < 0 || obj.value == 0 { return path.clone() }
+    defer com_free(obj.value)
+    let persist = Tick {}
+    if Ole.audio_cast(word(word(obj.value,0),0),obj.value,app_guid("{0000010B-0000-0000-C000-000000000046}"),mut persist) < 0 || persist.value == 0 { return path.clone() }
+    defer com_free(persist.value)
+    if Desk.load_shortcut(word(word(persist.value,0),5),persist.value,wide(path),0) < 0 { return path.clone() }
+    let buf = Vec.filled<u16>(32768,0)
+    if Desk.link_path(word(word(obj.value,0),3),obj.value,mut buf.items.slice_mut(0,32768),32768,0,4) != 0 { return path.clone() }
+    let target = std.text.lower(std.sys.utf16_slice_to_utf8(buf) ?? "")
+    if target.is_empty() { return path.clone() }
+    for slot in [8u64,10] {
+        buf[0] = 0
+        if Desk.link_text(word(word(obj.value,0),slot),obj.value,mut buf.items.slice_mut(0,32768),32768) < 0 { return path.clone() }
+        target.push("\n")
+        target.push(std.sys.utf16_slice_to_utf8(buf) ?? "")
+    }
+    target
+}
+
+priv fn merge_shortcuts(mut rows: Vec<AppLink>) needs { Desk,Ole,std.Unsafe } {
+    let unique: Vec<AppLink> = []
+    let names = Map.new<str,u64>()
+    for row in rows {
+        let key = std.text.lower(row.title)
+        let first = names.get(key) ?? std.u64.MAX
+        if first < unique.len() {
+            if shortcut_identity(unique[first].target) == shortcut_identity(row.target) { continue }
+        } else { names.insert(key.clone(),unique.len()) }
+        unique.push(row.clone())
+    }
+    rows = move unique
+}
+
+priv fn index_programs() -> u8 needs { Win,Desk,Ole,std.Unsafe,std.sys.Env,std.sys.Fs } {
+    let dir = folder()
+    if dir.is_empty() || (try std.sys.Fs.make_dir_all(dir)).is_err() || Ole.init(0) < 0 { return 1 }
+    defer Ole.end()
+    let roots = program_roots()
+    let data = AppIndex {}
+    for i in 0..roots.len() { app_files(mut data.rows,roots[i],if i < 2 { 10 } else { 0 }) }
+    merge_shortcuts(mut data.rows)
+    app_packages(mut data.rows)
+    if data.rows.is_empty() { return 2 }
+    data.rows.sort_by_key { a => std.text.lower(a.title) }
+    let encoded = std.json.encode(data)
+    if (std.sys.Fs.read_text("$dir/programs.json") ?? "") == encoded { return 0 }
+    if (try replace_text("$dir/programs.json",encoded)).is_err() { return 3 }
+    let bar = leaf_window("Leaf Blood Bar",false)
+    if bar != 0 { let _ = Win.post(bar,0x80b2,0,0) }
+    0
+}
+
+priv fn reindex_apps() needs { std.sys.Process } {
+    let exe = std.sys.Process.self_path() ?? ""
+    if exe.is_empty() { return }
+    let cmd = std.sys.command(exe)
+    cmd.args = ["--index-programs"]
+    let _job = detached(cmd)
+}
+
+priv fn app_aliases(label: str) -> str {
+    match label {
+        "brave" | "brave browser" => "браузер брейв browser"
+        "google chrome" => "браузер хром browser"
+        "firefox" | "mozilla firefox" => "браузер файрфокс browser"
+        "microsoft edge" => "браузер эдж browser"
+        "visual studio code" => "vsc vscode vs code редактор код"
+        "telegram" | "telegram desktop" => "тг телеграм tg"
+        "obsidian" => "обсидиан заметки"
+        "калькулятор" | "calculator" => "calc калькулятор calculator"
+        "проводник" | "file explorer" => "explorer файлы мой компьютер проводник"
+        "диспетчер задач" | "task manager" => "taskmgr процессы task manager диспетчер задач"
+        "блокнот" | "notepad" => "блокнот notepad текст"
+        "командная строка" | "command prompt" => "cmd консоль командная строка"
+        "терминал" | "windows terminal" | "terminal" => "wt терминал консоль terminal"
+        "параметры" | "settings" => "параметры настройки settings"
+        "ножницы" | "snipping tool" => "снимок скриншот snip"
+        "github desktop" => "гитхаб гит git"
+        _ => ""
+    }
+}
+
+priv fn app_layout(q: str) -> str {
+    let latin = "qwertyuiop[]asdfghjkl;'zxcvbnm,."
+    let ru = "йцукенгшщзхъфывапролджэячсмитьбю"
+    let out = ""
+    for c in q.chars() {
+        let done = false
+        for i in 0..latin.len() {
+            if c == latin.byte(i).to_u32() { out.push(ru[i*2..i*2+2]); done = true; break }
+            let cp = (ru.byte(i*2).to_u32() & 31)*64+(ru.byte(i*2+1).to_u32() & 63)
+            if c == cp { out.push(latin[i..i+1]); done = true; break }
+        }
+        if !done { out.push(" ") }
+    }
+    out
+}

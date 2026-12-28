@@ -1,0 +1,32 @@
+// Test-only adapter, compiled into a separate harness. It never writes to the desktop.
+priv fn demo_snapshot(change: ChangeSound) -> Mixer {
+    let output = if change.set_output { change.device.clone() } else { "headphones" }
+    let mixer = Mixer {
+        device: output
+        outputs: [OutputDevice { id: "headphones",name: "Наушники · USB Audio" }, OutputDevice { id: "speakers",name: "Динамики · HD Audio" }]
+        master: Channel { name: "Общая громкость",id: "master",level: 72,active: true }
+        result: true
+    }
+    let apps = ["Музыка","Видеозвонок","Браузер","Системные звуки"]
+    let levels = [45u32,89,13,28]
+    for i in 0..apps.len() {
+        let id = "mix-$i"
+        let entry = Channel { name: apps[i].clone(),id: id.clone(),level: levels[i],muted: i == 2,active: i < 3 }
+        if sound_target(change,mixer.device,id) {
+            if change.mute { entry.muted = !entry.muted } else { entry.level = change.percentage }
+        }
+        mixer.apps.push(move entry)
+    }
+    if sound_target(change,mixer.device,"master") {
+        if change.mute { mixer.master.muted = true } else { mixer.master.level = change.percentage }
+    }
+    mixer
+}
+
+priv fn demo_network() -> Vec<Adapter> {
+    [Adapter { name: "Сетевой адаптер",ip: "192.0.2.21",wifi: false },Adapter { name: "Беспроводной адаптер",ip: "192.0.2.22",wifi: true }]
+}
+priv fn demo_wifi(mut n: Network) {
+    n.scanned = true
+    n.nearby = [Nearby { name: "Студия",strength: 96,current: true,secure: true },Nearby { name: "Гости",strength: 74,current: false,secure: false },Nearby { name: "Лаборатория",strength: 43,current: false,secure: true }]
+}

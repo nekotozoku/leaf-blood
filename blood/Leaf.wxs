@@ -1,0 +1,52 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Leaf Blood" Manufacturer="Leaf" Version="$(var.Version)" Language="1033"
+           Scope="perUser" UpgradeCode="F19FC524-2E40-49E7-AC3F-B3BDA8A8B437">
+    <SummaryInformation Description="Leaf Blood for Windows x64" Manufacturer="Leaf" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Leaf Blood is installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="LeafIcon" SourceFile="leaf.ico" />
+    <Property Id="ARPPRODUCTICON" Value="LeafIcon" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="LeafApps" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Leaf Blood">
+          <Component Id="LeafApp" Guid="38132341-8208-45B7-8E43-4CC2F46D2887" Bitness="always64">
+            <File Id="Exe" Source="$(var.Payload)\Leaf.exe" />
+            <File Id="Guide" Source="$(var.Payload)\README.ru.md" />
+            <RegistryValue Root="HKCU" Key="Software\LeafBlood" Name="Path" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+            <RemoveFolder Id="RemoveApp" Directory="INSTALLFOLDER" On="uninstall" />
+          </Component>
+          <Directory Id="Assets" Name="assets">
+            <Component Id="LeafArt" Guid="8F0D8B64-1CBC-423B-869C-F5D34570E589" Bitness="always64">
+              <File Source="$(var.Payload)\assets\leaf-blood-5120x1440.png" />
+              <File Source="$(var.Payload)\assets\leaf.png" />
+              <File Source="$(var.Payload)\assets\LeafSans-Regular.ttf" />
+              <File Source="$(var.Payload)\assets\LeafSans-SemiBold.ttf" />
+              <File Source="$(var.Payload)\assets\THIRD-PARTY-Blood.txt" />
+              <RegistryValue Root="HKCU" Key="Software\LeafBlood" Name="Art" Type="integer" Value="1" KeyPath="yes" />
+              <RemoveFolder Id="RemoveArt" Directory="Assets" On="uninstall" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="LeafMenu" Name="Leaf Blood">
+        <Component Id="Shortcuts" Guid="A5460643-8B57-4084-B0D9-38F7BD30BB36" Bitness="always64">
+          <Shortcut Id="Bar" Name="Leaf Blood" Target="[#Exe]" WorkingDirectory="INSTALLFOLDER" Icon="LeafIcon" />
+          <Shortcut Id="Library" Name="Leaf Library" Target="[#Exe]" Arguments="--library" WorkingDirectory="INSTALLFOLDER" Icon="LeafIcon" />
+          <Shortcut Id="Quick" Name="Leaf Notes" Target="[#Exe]" Arguments="--quick" WorkingDirectory="INSTALLFOLDER" Icon="LeafIcon" />
+          <Shortcut Id="Screenshot" Name="Leaf Capture" Target="[#Exe]" Arguments="--screenshot" WorkingDirectory="INSTALLFOLDER" Icon="LeafIcon" />
+          <Shortcut Id="Records" Name="Leaf Records" Target="[#Exe]" Arguments="--records" WorkingDirectory="INSTALLFOLDER" Icon="LeafIcon" />
+          <Shortcut Id="Search" Name="Leaf Search" Target="[#Exe]" Arguments="--search" WorkingDirectory="INSTALLFOLDER" Icon="LeafIcon" />
+          <RegistryValue Root="HKCU" Key="Software\LeafBlood" Name="Menu" Type="integer" Value="1" KeyPath="yes" />
+          <RemoveFolder Id="RemoveMenu" Directory="LeafMenu" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Leaf" Title="Leaf Blood" Level="1">
+      <ComponentRef Id="LeafApp" />
+      <ComponentRef Id="LeafArt" />
+      <ComponentRef Id="Shortcuts" />
+    </Feature>
+  </Package>
+</Wix>

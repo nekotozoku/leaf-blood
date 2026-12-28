@@ -1,0 +1,125 @@
+namespace leaf
+
+// DISPLAY1 and the Windows primary display need not be the same device.
+// Fall back to the primary work area if display 1 is disconnected.
+priv fn desktop_point(x: i32,y: i32) -> u64 {
+    let a = (x.to_i64()+4294967296).to_u64() & 0xffffffff
+    let b = (y.to_i64()+4294967296).to_u64() & 0xffffffff
+    a | (b<<32)
+}
+
+priv fn display_point() -> u64 needs { Desk } {
+    let mode = Vec.filled<i32>(55,0)
+    mode[17] = 220 // DEVMODEW.dmSize (byte 68)
+    if Desk.display_mode(wide("\\\\.\\DISPLAY1"),0xffffffff,mut mode.items.slice_mut(0,55)) == 0 { return 0 }
+    let w = mode[43]
+    let h = mode[44]
+    if w < 1 || h < 1 || w > 131072 || h > 131072 { return 0 }
+    let mid = desktop_point(mode[19]+w/2,mode[20]+h/2)
+    if Desk.monitor(mid,0) == 0 { 0 } else { mid }
+}
+
+priv fn center_rect(area: Bounds,w: i32,h: i32) -> Bounds {
+    let width = std.num.clamp(w,1,std.num.max(1,area.right-area.left))
+    let height = std.num.clamp(h,1,std.num.max(1,area.bottom-area.top))
+    let x = area.left+(area.right-area.left-width)/2
+    let y = area.top+(area.bottom-area.top-height)/2
+    Bounds { left: x,top: y,right: x+width,bottom: y+height }
+}
+
+priv fn on_first_display(area: Bounds,r: Bounds) -> bool {
+    r.left >= area.left && r.top >= area.top && r.right <= area.right && r.bottom <= area.bottom && r.right > r.left && r.bottom > r.top
+}
+
+priv fn belongs_to_leaf(hwnd: u64) -> bool needs { Desk,Win } {
+    let pid = Tick {}
+    if hwnd == 0 || Desk.window_pid(hwnd,mut pid) == 0 || pid.value == 0 { return false }
+    if pid.value == Desk.current_pid().to_u64() { return true }
+    let exe = process_path(pid.value.to_u32())
+    !exe.is_empty() && exe == process_path(Desk.current_pid())
+}
+
+priv fn leaf_window(title: str,own_thread: bool) -> u64 needs { Win,Desk } {
+    let name = wide(title)
+    let hwnd: u64 = 0
+    for _i in 0..64 {
+        hwnd = Desk.find_next(0,hwnd,0,name)
+        if hwnd == 0 { return 0 }
+        if own_thread {
+            if Desk.thread(hwnd,0) == Win.own_thread() { return hwnd }
+        } else if belongs_to_leaf(hwnd) { return hwnd }
+    }
+    0
+}
+
+// Place a newly created Leaf window while hidden. A window the user has
+// already moved within monitor 1 keeps its position on later activations.
+priv fn place_leaf_window(hwnd: u64,anchor: bool,new_window: bool) -> bool needs { Win,Desk } {
+    place_leaf_from(hwnd,anchor,new_window,0)
+}
+
+priv fn place_leaf_from(hwnd: u64,anchor: bool,new_window: bool,offset: i32) -> bool needs { Win,Desk } {
+    if hwnd == 0 { return false }
+    let primary = display_point()
+    let handle = Desk.monitor(primary,1)
+    let area = screen_at(primary).work
+    if area.right <= area.left || area.bottom <= area.top { return false }
+    let dock = Bounds {}
+    let bar = if anchor { leaf_window("Leaf Blood Bar",false) } else { 0u64 }
+    let near = bar != 0 && Desk.visible(bar) != 0 && Desk.on_display(bar,2) == handle && Desk.rect(bar,mut dock) != 0
+    for i in 0..2 {
+        let r = Bounds {}
+        if Desk.rect(hwnd,mut r) == 0 { return false }
+        if i == 0 && !new_window && Desk.on_display(hwnd,2) == handle && (Desk.maximized(hwnd) != 0 || on_first_display(area,r)) { return true }
+        let target = center_rect(area,r.right-r.left,r.bottom-r.top)
+        let w = target.right-target.left
+        let h = target.bottom-target.top
+        if near {
+            let center = if offset > 0 && offset < dock.right-dock.left { dock.left+offset } else { (dock.right+dock.left)/2 }
+            target.left = std.num.clamp(center-w/2,area.left,area.right-w)
+            let y = if dock.top-h-8 >= area.top { dock.top-h-8 } else { dock.bottom+8 }
+            target.top = std.num.clamp(y,area.top,area.bottom-h)
+        }
+        if r.left == target.left && r.top == target.top && r.right-r.left == w && r.bottom-r.top == h { return true }
+        if Win.move_bar(hwnd,0,target.left,target.top,w,h,0x14) == 0 { return false }
+        // WM_DPICHANGED may adjust the size synchronously. Center again.
+    }
+    Desk.on_display(hwnd,2) == handle
+}
+
+priv fn activate_leaf(hwnd: u64,anchor: bool) needs { Win,Desk } {
+    if !belongs_to_leaf(hwnd) { return }
+    let on_one = Desk.on_display(hwnd,2) == Desk.monitor(display_point(),1)
+    if Desk.minimized(hwnd) != 0 || (Desk.maximized(hwnd) != 0 && !on_one) { let _ = Win.show(hwnd,9) }
+    let _placed = place_leaf_window(hwnd,anchor,false)
+    if Desk.visible(hwnd) == 0 { let _ = Win.show(hwnd,5) }
+    let _ = Win.focus(hwnd)
+}
+
+priv fn check_display() -> u8 needs { Win,Desk,std.sys.Stdio } {
+    let _ = Desk.dpi_mode(std.u64.MAX-3)
+    let point = display_point()
+    let screen = screen_at(point)
+    let a = screen.work
+    let l = a.left
+    let t = a.top
+    let w = a.right-a.left
+    let h = a.bottom-a.top
+    let hwnd = Win.create(0x80,wide("STATIC"),wide("Leaf display test"),0x80000000,-20000,-20000,640,420,0,0,0,0)
+    if hwnd == 0 { return 114 }
+    defer { let _ = Win.close(hwnd) }
+    if !place_leaf_window(hwnd,false,true) || Desk.on_display(hwnd,2) != Desk.monitor(point,1) { return 115 }
+    let after = Bounds {}
+    if Desk.rect(hwnd,mut after) == 0 || !on_first_display(a,after) || Desk.visible(hwnd) != 0 { return 116 }
+    if (try std.sys.Stdio.write_out("monitor_1_or_primary=$l,$t $w x $h hidden_center=ok\n")).is_err() { return 117 }
+    0
+}
+
+test "Leaf monitor geometry is independent of cursor, foreground and signed display coordinates" {
+    assert desktop_point(-1920,-200) == 0xffffff38fffff880
+    let one = Bounds { left: -1920,right: 0,top: 20,bottom: 1100 }
+    let box = center_rect(one,1200,680)
+    assert on_first_display(one,box) && box.left == -1560 && box.top == 220
+    assert equal_bounds(center_rect(one,2048,1440),one)
+    assert !on_first_display(one,Bounds { left: 20,right: 400,top: 30,bottom: 600 })
+}

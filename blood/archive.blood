@@ -1,0 +1,160 @@
+namespace leaf
+
+// ZIP metadata is validated before decoding any body. This importer never
+// extracts files or interprets browser history, credentials or macros.
+@derive(Copy)
+priv struct InflateBudget {
+    bytes: u64 = 67108864
+    files: u64 = 4096
+    depth: u64 = 0
+}
+
+priv fn office_file(n: str) -> bool {
+    n.ends_with(".docx") || n.ends_with(".xlsx") || n.ends_with(".pptx")
+}
+
+priv fn archive_name_allowed(name: str) -> bool {
+    if name.is_empty() || name.len() > 4096 || name.contains("\\") || name.starts_with("/") || name.contains(":") || !clean(name) { return false }
+    for part in name.split("/") { if part.is_empty() || excluded(part) { return false } }
+    true
+}
+
+priv fn zip_allowed(name: str,office: bool) -> bool {
+    if !archive_name_allowed(name) { return false }
+    let parts = std.text.lower(name).split("/")
+    let file = parts[parts.len()-1].clone()
+    if office {
+        return file.ends_with(".rels") && (parts[0] == "word" || parts[0] == "xl" || parts[0] == "ppt")
+    }
+    file == "bookmarks.html" || file == "bookmarks.htm" || file == "закладки.html" || file == "safari bookmarks.html"
+}
+
+priv fn office_links(mut plan: Plan,xml: str,source: str) {
+    for frag in xml.split("<") {
+        if !frag.starts_with("Relationship ") || !frag.contains("/hyperlink") { continue }
+        let start = frag.find("Target=") ?? frag.len()
+        if start+8 >= frag.len() { continue }
+        let attr = frag[start+7..frag.len()].trim()
+        if !attr.starts_with("\"") && !attr.starts_with("'") { continue }
+        let parts = attr.split(attr[0..1])
+        if parts.len() >= 3 { candidate(mut plan,parts[1],"",Origin { group: "Архив",source: source.clone(),kind: "office",review: true }) }
+    }
+}
+
+priv fn body_part(n: str) -> bool {
+    n == "word/document.xml" || n == "xl/sharedstrings.xml" || (n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))
+}
+
+priv fn office_text(mut plan: Plan,xml: str,source: str) {
+    for frag in xml.split("<") {
+        if !frag.starts_with("w:t>") && !frag.starts_with("w:t ") && !frag.starts_with("a:t>") && !frag.starts_with("t>") { continue }
+        let first = frag.find(">") ?? frag.len()
+        if first >= frag.len() { continue }
+        let text = frag[first+1..frag.len()]
+        for raw in extract(text) { candidate(mut plan,raw,"",Origin { group: "Архив",source: source.clone(),kind: "office",review: true }) }
+    }
+}
+
+priv fn browser_bundle(file: zip.Archive) -> bool {
+    for item in file.entries() {
+        let n = std.text.lower(item.path)
+        if zip_allowed(item.path,false) || n.ends_with("history.html") || n.ends_with("passwords.csv") || n.ends_with("история.html") || n.ends_with("пароли.csv") { return true }
+    }
+    false
+}
+
+priv fn read_package(mut p: Plan,data: [u8],source: str,office: bool,single: bool,mut budget: InflateBudget) -> bool {
+    if budget.depth >= 4 { skipped(mut p,source,0,"Лимит вложенных ZIP"); return true }
+    budget.depth += 1
+    defer { budget.depth -= 1 }
+    let opts = zip.Options { max_entries: 16384,max_entry_bytes: 268435456,max_inflated_bytes: 536870912,max_inflate_bytes: 16777216 }
+    let .Ok { value: file } = try zip.Archive.from_bytes_with(data,opts) else { return false }
+    if file.find("leaf-format.txt").is_some() {
+        if !single || budget.depth > 1 { skipped(mut p,source,0,"Резервная копия Leaf. Выберите её отдельно"); return true }
+        let .Ok { value: backup } = try import_zip(data) else { return false }
+        parse_backup(mut p,backup)
+        return true
+    }
+    let safari = !office && browser_bundle(file)
+    let accepted = false
+    for i in 0..file.entries().len() {
+        if budget.files == 0 { skipped(mut p,source,0,"Лимит файлов ZIP"); break }
+        let name = file.entries()[i].path.clone()
+        if name.ends_with("/") { continue }
+        budget.files -= 1
+        let n = std.text.lower(name)
+        if !archive_name_allowed(name) { skipped(mut p,source,0,"Исключённое вложение"); continue }
+        if safari && !zip_allowed(name,false) { skipped(mut p,source,0,"В экспорте браузера читаются только закладки"); continue }
+        if office && !zip_allowed(name,true) && !body_part(n) { continue }
+        let nested = n.ends_with(".zip") || office_file(n)
+        let pdf = n.ends_with(".pdf")
+        let path = "$source/$name"
+        if !office && !nested && !pdf && !supported_text(n) { skipped(mut p,path,0,"Неподдерживаемое вложение"); continue }
+        let size = file.entries()[i].uncompressed_size
+        if size > 16777216 || size > budget.bytes { skipped(mut p,path,0,"Лимит размера вложений"); continue }
+        budget.bytes -= size
+        let .Ok { value: bytes } = try file.bytes_at(i,opts) else { unreadable(mut p,path,"Ошибка чтения вложения"); continue }
+        accepted = true
+        if nested {
+            if !read_package(mut p,bytes.view_of(),path,office_file(n),false,mut budget) { unreadable(mut p,path,"Не удалось разобрать вложенный архив") }
+        } else if pdf {
+            if (try scan_pdf(mut p,bytes.view_of(),path)).is_err() { skipped(mut p,path,0,"Недоступный PDF") }
+        } else {
+            let text = std.text.from_utf8_lossy(bytes)
+            if office {
+                if n.ends_with(".rels") { office_links(mut p,text,path) }
+                else { office_text(mut p,text,path) }
+            } else if safari { parse_bookmarks_html(mut p,text,path,!single) }
+            else { scan_text(mut p,text,name,path,false) }
+        }
+        if p.rows.len() >= 100000 && i+1 < file.entries().len() { skipped(mut p,source,0,"Лимит адресов"); break }
+    }
+    if !accepted { skipped(mut p,source,0,"В архиве нет подходящих файлов") }
+    true
+}
+
+priv fn read_zip(mut plan: Plan,data: [u8],source: str,office: bool) -> bool {
+    let budget = InflateBudget {}
+    read_package(mut plan,data,source,office,true,mut budget)
+}
+
+test "ZIP allowlist ignores credentials, traversal and unrelated XML" {
+    assert zip_allowed("Safari/Bookmarks.html",false)
+    for name in ["../Bookmarks.html","Passwords.csv","History.html","cookies/../Bookmarks.html","word/_rels/doc.xml.rels"] {
+        assert !zip_allowed(name,false)
+    }
+    assert zip_allowed("word/_rels/document.xml.rels",true)
+    let p = Plan {}
+    let bytes = Vec.filled<u8>(30,0)
+    assert !read_zip(mut p,bytes,"bad.zip",false)
+}
+
+test "document links ignore macros and scripts" {
+    let p = Plan {}
+    office_links(mut p,r#"<Relationship Type="office/hyperlink" Target="https://example.net/doc"/><Relationship Type="macro" Target="https://example.net/m"/>"#,"a.docx")
+    office_text(mut p,r#"<w:t>See https://example.net/doc and https://example.net/other</w:t><w:script>https://example.net/private</w:script>"#,"b.docx")
+    assert p.rows.len() == 2 && p.rows[0].candidate && p.rows[1].candidate && p.rows[0].origins.len() == 2
+}
+
+test "nested ZIP reads curated documents but never leaks unrelated browser payloads" {
+    let saf = zip.Archive.new()
+    add_payload(mut saf,"Bookmarks.html",r#"<A HREF="https://example.net/book">Book</A>"#)?
+    add_payload(mut saf,"Passwords.csv","https://example.net/ignore")?
+    add_payload(mut saf,"History.html",r#"<A HREF="https://example.net/history">Old</A>"#)?
+    add_payload(mut saf,"notes.txt","https://example.net/private")?
+    let bundle = zip.Archive.new()
+    add_payload(mut bundle,"research/paper.md","https://example.net/paper")?
+    add_payload(mut bundle,"../x.md","https://example.net/traversal")?
+    add_payload(mut bundle,"history/data.txt","https://example.net/history")?
+    let safari = zip.Archive.to_bytes(saf)
+    bundle.put("nested/Safari.zip",safari.view_of(),.Deflated)?
+    let bytes = zip.Archive.to_bytes(bundle)
+    let plan = Plan {}
+    assert read_zip(mut plan,bytes.view_of(),"read.zip",false)
+    assert plan.rows.len() == 2 && plan.skipped == 5 && plan.rows[0].url == "https://example.net/paper"
+    assert plan.rows[1].source == "read.zip/nested/Safari.zip/Bookmarks.html"
+    let small = InflateBudget { bytes: 8 }
+    let test_plan = Plan {}
+    assert read_package(mut test_plan,bytes.view_of(),"read.zip",false,false,mut small)
+    assert test_plan.rows.is_empty()
+}

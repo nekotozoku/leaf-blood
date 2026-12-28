@@ -1,0 +1,217 @@
+namespace leaf
+
+@repr(C)
+pub struct NativeTip {
+    size: u32 = 72
+    flags: u32 = 17
+    parent: u64
+    key: u64
+    box: Bounds = Bounds {}
+    instance: u64 = 0
+    text: u64
+    param: u64 = 0
+    reserved: u64 = 0
+}
+
+priv struct QuickButton { id: u64,hwnd: u64,image: u64,text: u64,offer: bool,tone: Tints }
+
+priv struct QuickIcons {
+    hooked: bool = false
+    motion: bool = false
+    entered: u64 = 0
+    bar: u64 = 0
+    tooltip: u64 = 0
+    keys: Vec<QuickButton> = []
+    hot: u64 = std.u64.MAX
+    offer: bool = false
+    selection: bool = false
+    known: bool = false
+    multiple: bool = false
+}
+
+priv fn paint_quick_icon(button: QuickButton,hot: bool) needs { Desk,Win } {
+    draw_quick_icon(button,hot,0,if hot { 1 } else { 0 })
+}
+
+priv fn draw_quick_icon(button: QuickButton,hot: bool,up: i32,line: i32) needs { Desk,Win } {
+    let area = Bounds {}
+    if Win.client(button.image,mut area) == 0 { return }
+    let size = area.right
+    if size < 4 { return }
+    let screen = Win.get_dc(0)
+    let target = Win.buffer(screen)
+    let src = Win.buffer(screen)
+    let pixels = Win.bitmap(screen,size,size)
+    let stage = Win.bitmap(screen,160,160)
+    let _ = Win.release_dc(0,screen)
+    let old_dest = Win.select(target,pixels)
+    let old = Win.select(src,stage)
+    let tone = button.tone
+    block(src,0,0,160,160,bgr(tone.side))
+    let id = button.id
+    let main = id == 16
+    if hot || main {
+        round_box(src,6,6,148,148,40,bgr(if main { if hot { tone.accent_hover } else { tone.accent } } else { tone.selected }))
+    }
+    if hot && line > 0 {
+        round_box(src,80-line,134,line*2,7,6,bgr(if main { tone.on_accent } else { tone.accent }))
+    }
+    let pen = Desk.pen(0,7,bgr(if main { tone.on_accent } else if hot { tone.accent } else { tone.dim }))
+    let last = Win.select(src,pen)
+    let coords: Vec<u8> = note_path(id)
+    let i: u64 = 0
+    let down = false
+    while i+1 < coords.len() {
+        if coords[i] == 99 { down = false; i += 1; continue }
+        let x = 32+4*coords[i].to_i32()
+        let y = 32+4*coords[i+1].to_i32()-up
+        if down { let _ = Desk.draw_path(src,x,y) }
+        else { let _ = Desk.start_path(src,x,y,0) }
+        down = true
+        i += 2
+    }
+    let _ = Win.select(src,last)
+    let _ = Win.delete(pen)
+    let _ = Desk.stretch_mode(target,4)
+    let _ = Desk.resize_bitmap(target,0,0,size,size,src,0,0,160,160,0xcc0020)
+    let _ = Win.select(target,old_dest)
+    let _ = Win.select(src,old)
+    let _ = Win.delete(stage)
+    let _ = Win.free_dc(target)
+    let _ = Win.free_dc(src)
+    let previous = Win.signal(button.image,0x172,0,pixels)
+    if previous != 0 { let _ = Win.delete(previous) }
+}
+
+// Use BN_CLICKED so the activation point is mouse-up inside the button.
+// This also receives keyboard activation and accessibility's BM_CLICK.
+@target(os: "windows")
+@c_fn("leaf_IconStrip")
+pub fn icon_strip_message(hwnd: u64,msg: u32,wp: u64,lp: u64,_id: u64,_data: u64) -> u64 {
+    provide { std.Unsafe } { provide { Win,Desk } {
+        if msg == 0x111 && lp != 0 {
+            let code = wp >> 16
+            let id = (wp & 65535).to_i32()
+            if id >= 100 && id <= 133 && Desk.child(hwnd,id) == lp {
+                if code == 0 || code == 6 { let _ = Win.post(hwnd,0x80e0,code,lp) }
+                return 0
+            }
+        }
+        Desk.next_proc(hwnd,msg,wp,lp)
+    } }
+}
+
+priv fn icon_set(bar: u64,w: i32,h: i32,tone: Tints) -> QuickIcons needs { Desk,Win,Ole,std.Unsafe } {
+    let init = Tick { value: 8 | (4u64 << 32) }
+    let _ = Desk.common(mut init)
+    let keys = QuickIcons { bar,tooltip: Win.create(0x08000008,wide("tooltips_class32"),wide(""),0x80000003,0,0,0,0,bar,0,0,0) }
+    if keys.tooltip != 0 {
+        let _ = Win.signal(keys.tooltip,0x403,3,600)
+        let _ = Win.signal(keys.tooltip,0x403,1,600)
+    }
+    keys.hooked = Desk.subclass(bar,Desk.icon_strip().raw(),1,0) != 0
+    let size = 32*w/326
+    let actions = [27u64,23,16,18,0,1,24,2,3,5,4,6]
+    for i in 0..actions.len() {
+        let id = actions[i]
+        let right = if i < 4 { [3i32,2,2,1][i] } else { 0 }
+        let x = if i < 4 { (330-36*right)*w/326 } else { (7+(i.to_i32()-4)*40)*w/326 }
+        let label = wide(note_label(tone.english,id))
+        let button = Win.create(0,wide("BUTTON"),label,0x4201400b,x,(h-size)/2,size,size,bar,100+id,0,0)
+        if button == 0 { continue }
+        let image = Win.create(0,wide("STATIC"),wide(""),0x5000020e,0,0,size,size,button,1,0,0)
+        if image == 0 { let _ = Win.close(button); continue }
+        let text = Ole.alloc(64,label.len()*2)
+        if text != 0 && keys.tooltip != 0 {
+            for j in 0..label.len() { std.ffi.MutPtr.from_raw<u16>(text).write_at(j,label[j]) }
+            let tip = NativeTip { parent: bar,key: button,text }
+            let _ = Desk.tool(keys.tooltip,0x432,0,mut tip)
+        }
+        let key = QuickButton { id,hwnd: button,image,text,tone,offer: true }
+        paint_quick_icon(key,false)
+        keys.keys.push(move key)
+    }
+    keys
+}
+
+priv fn clear_icons(set: QuickIcons) needs { Win,Ole } {
+    if set.tooltip != 0 { let _ = Win.close(set.tooltip) }
+    for key in set.keys {
+        let old = Win.signal(key.image,0x172,0,0)
+        if old != 0 { let _ = Win.delete(old) }
+        if key.text != 0 { let _ = Ole.free(key.text) }
+    }
+}
+
+priv fn enabled_icon(set: QuickIcons,key: QuickButton) -> bool {
+    if set.selection { return key.id <= 6 || key.id == 24 }
+    if key.id <= 6 || key.id == 24 { return false }
+    if set.offer != key.offer { return false }
+    if key.id == 27 { return set.multiple }
+    if key.id == 16 { return !set.known }
+    if key.id == 23 { return set.known }
+    true
+}
+
+priv fn switch_icons(mut set: QuickIcons,offer: bool,known: bool,multiple: bool,selection: bool) needs { Win,Desk } {
+    if offer == set.offer && known == set.known && multiple == set.multiple && selection == set.selection { return }
+    if set.entered != 0 { let _ = Desk.stop_timer(set.bar,12); set.entered = 0 }
+    set.selection = selection
+    set.offer = offer
+    set.known = known
+    set.multiple = multiple
+    for key in set.keys {
+        if key.id == set.hot { paint_quick_icon(key,false) }
+        let _ = Win.show(key.hwnd,if enabled_icon(set,key) { 4 } else { 0 })
+    }
+    set.hot = std.u64.MAX
+}
+
+priv fn icon_target(set: QuickIcons,hwnd: u64) -> u64 {
+    for key in set.keys {
+        if enabled_icon(set,key) && (key.hwnd == hwnd || key.image == hwnd) { return key.id }
+    }
+    std.u64.MAX
+}
+
+priv fn quick_hover(mut set: QuickIcons,hwnd: u64,id: u64) needs { Desk,Win } {
+    if id == set.hot { return }
+    if set.entered != 0 { let _ = Desk.stop_timer(set.bar,12); set.entered = 0 }
+    for key in set.keys {
+        if !enabled_icon(set,key) { continue }
+        if key.id == set.hot { paint_quick_icon(key,false) }
+        if key.id == id {
+            if set.motion && Win.timer(set.bar,12,16,0) != 0 {
+                set.entered = Desk.uptime_ms()
+                draw_quick_icon(key,true,0,5)
+            } else { draw_quick_icon(key,true,0,25) }
+            let watch = MouseWatch { hwnd }
+            let _ = Desk.watch(mut watch)
+        }
+    }
+    set.hot = id
+}
+
+priv fn quick_frame(mut set: QuickIcons) needs { Win,Desk } {
+    if set.entered == 0 { return }
+    let elapsed = Desk.uptime_ms()-set.entered
+    for key in set.keys {
+        if key.id == set.hot && enabled_icon(set,key) {
+            draw_quick_icon(key,true,eased_pixels(elapsed,110,7),5+eased_pixels(elapsed,110,20))
+            break
+        }
+    }
+    if elapsed >= 110 { let _ = Desk.stop_timer(set.bar,12); set.entered = 0 }
+}
+
+priv fn cycle_icon(set: QuickIcons,edit: u64,from: u64,back: bool) needs { Win } {
+    let controls: Vec<u64> = [edit]
+    let index: u64 = 0
+    for key in set.keys {
+        if !enabled_icon(set,key) { continue }
+        if key.hwnd == from { index = controls.len() }
+        controls.push(key.hwnd)
+    }
+    let next = if back { index+controls.len()-1 } else { index+1 }
+    let _ = Win.hot(controls[next%controls.len()])
+}

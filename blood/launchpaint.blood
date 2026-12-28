@@ -1,0 +1,181 @@
+namespace leaf
+
+priv fn launch_label(dc: u64,font: u64,text: str,x: i32,y: i32,w: i32,h: i32,color: u32,center: bool) needs { Win } {
+    let old = Win.select(dc,font)
+    let _ = Win.ink(dc,bgr(color))
+    let r = Bounds { left: x,top: y,right: x+w,bottom: y+h }
+    let align = if center { 1u32 } else { 0u32 }
+    let fit = r
+    let size = Win.text(dc,wide(text),-1,mut fit,0xc10|align)
+    r.top += std.num.max(0,(h-size)/2)
+    let _ = Win.text(dc,wide(text),-1,mut r,0x810|align)
+    let _ = Win.select(dc,old)
+}
+
+priv fn app_picture(dc: u64,p: LaunchPanel,item: AppLink,x: i32,y: i32,size: i32) -> bool needs { Win } {
+    for image in p.images {
+        if image.target == item.target {
+            if image.icon != 0 { let _ = Win.draw_icon(dc,x,y,image.icon,size,size,0,0,3) }
+            else { native_mark(dc,x,y,item.title,PixelStyle {}) }
+            return true
+        }
+    }
+    native_mark(dc,x,y,item.title,PixelStyle {})
+    false
+}
+
+priv fn visible_app(p: LaunchPanel,n: u64) -> Option<AppLink> {
+    if n < 10 {
+        if n < app_tiles(p) { return .Some(p.shelf.pins[p.first+n].clone()) }
+    } else if n < 10+launch_capacity(p) && p.top+n-10 < p.hits.len() {
+        return .Some(p.data[p.hits[p.top+n-10].id].link.clone())
+    }
+    .None
+}
+
+priv fn app_image_step(mut p: LaunchPanel) -> bool needs { Desk,Ole } {
+    for n in 0..16 {
+        let .Some(link) = visible_app(p,n) else { continue }
+        if (p.images.any { image => image.target == link.target }) { continue }
+        let info = Vec.filled<u64>(87,0)
+        if app_local(link.target) {
+            let _ = Desk.file_info(wide(link.target),0,mut info.items.slice_mut(0,87),696,0x100)
+        } else if link.target.starts_with("shell:AppsFolder\\") {
+            let item = Tick {}
+            if Desk.parse_item(wide(link.target),0,mut item,0,0) >= 0 && item.value != 0 {
+                let _ = Desk.item_icon(item.value,0,mut info.items.slice_mut(0,87),696,0x108)
+                Ole.task_free(item.value)
+            }
+        }
+        let image = AppImage { target: link.target.clone(),icon: info[0] }
+        if p.images.len() >= 48 {
+            for j in 0..p.images.len() {
+                let used = false
+                for m in 0..16 {
+                    if visible_app(p,m) is .Some(row) && row.target == p.images[j].target { used = true; break }
+                }
+                if !used {
+                    if p.images[j].icon != 0 { let _ = Desk.destroy_icon(p.images[j].icon) }
+                    p.images[j] = move image
+                    return true
+                }
+            }
+        }
+        p.images.push(move image)
+        return true
+    }
+    false
+}
+
+priv fn launch_paint(p: LaunchPanel) needs { Win,Desk } {
+    if p.shell == 0 { return }
+    let t = p.tone
+    let en = t.english
+    let h = app_height(p)
+    let width = pixels(606,p.scale)
+    let height = pixels(h,p.scale)
+    let box = Bounds {}
+    if Win.client(p.shell,mut box) != 0 && (box.right != width || box.bottom != height) {
+        let _ = Win.move_bar(p.shell,0,0,0,width,height,0x16)
+    }
+    let screen = Win.get_dc(0)
+    let dc = Win.buffer(screen)
+    let image = Win.bitmap(screen,width,height)
+    let _ = Win.release_dc(0,screen)
+    if dc == 0 || image == 0 {
+        if dc != 0 { let _ = Win.free_dc(dc) }
+        if image != 0 { let _ = Win.delete(image) }
+        return
+    }
+    let prev = Win.select(dc,image)
+    let _ = Desk.mode(dc,8)
+    let _ = Desk.world(dc,606,h,0)
+    let _ = Desk.viewport(dc,width,height,0)
+    let _ = Win.bg(dc,1)
+    let face = Win.font(-14,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans SemiBold"))
+    let small = Win.font(-12,0,0,0,450,0,0,0,1,0,0,5,0,wide("Leaf Sans"))
+    let pin = Win.font(-17,0,0,0,400,0,0,0,1,0,0,5,0,wide("Segoe Fluent Icons"))
+    let _ = Desk.mode(dc,1)
+    block(dc,0,0,width,height,bgr(t.mark))
+    round_box(dc,1,1,width-2,height-2,pixels(28,p.scale),bgr(t.paper))
+    let _ = Desk.mode(dc,8)
+    let _ = Desk.world(dc,606,h,0)
+    let _ = Desk.viewport(dc,width,height,0)
+    round_box(dc,16,16,574,54,18,bgr(t.line))
+    round_box(dc,17,17,572,52,16,bgr(t.side))
+    let logo = Win.icon(Win.module(0),1,1,48,48,0x8000)
+    let _ = Win.draw_icon(dc,28,30,logo,26,26,0,0,3)
+    round_box(dc,535,30,41,26,9,bgr(if p.hover == 30 { t.selected } else { t.hover }))
+    launch_label(dc,small,"Win",535,30,41,26,t.ink,true)
+    let pending = false
+    let n = app_tiles(p)
+    if n > 0 {
+        launch_label(dc,small,tx(en,"Закреплено","Pinned"),19,78,180,28,t.dim,false)
+        block(dc,111,92,477,1,bgr(t.line))
+        for i in 0..n {
+            let x = 16+(i%5).to_i32()*116
+            let y = 110+(i/5).to_i32()*84
+            let item = p.shelf.pins[p.first+i]
+            let hot = p.hover == i || (p.tile && p.pos == p.first+i)
+            round_box(dc,x,y,108,76,16,bgr(if hot { t.selected } else { t.panel }))
+            if !app_picture(dc,p,item,x+39,y+9,30) { pending = true }
+            let number = p.first+i+1
+            if number <= 9 { launch_label(dc,small,"$number",x+84,y+4,20,16,t.dim,true) }
+            launch_label(dc,small,item.title,x+3,y+40,102,34,t.ink,true)
+        }
+        if p.shelf.pins.len() > 10 {
+            block(dc,596,110,3,160,bgr(t.line))
+            let rows = (p.shelf.pins.len()+4)/5
+            block(dc,596,110+(p.first/5*160/rows).to_i32(),3,(320/rows).to_i32(),bgr(t.dim))
+        }
+    }
+    let y = app_header(p)
+    let count = p.hits.len()
+    let label = if !p.query.is_empty() { tx(en,"Найдено · $count","Results · $count") } else if p.recent { tx(en,"Недавние","Recent") } else { tx(en,"Программы","Apps") }
+    launch_label(dc,small,label,19,y,160,26,t.dim,false)
+    block(dc,128,y+13,460,1,bgr(t.line))
+    let cap = launch_capacity(p)
+    for i in 0..cap {
+        if p.top+i >= count { break }
+        let item = p.data[p.hits[p.top+i].id].link
+        let top = y+30+i.to_i32()*50
+        let active = !p.tile && p.pos == p.top+i
+        if active {
+            round_box(dc,16,top,574,46,16,bgr(t.hover))
+        }
+        if !app_picture(dc,p,item,28,top+10,26) { pending = true }
+        launch_label(dc,face,item.title,68,top+2,403,42,t.ink,false)
+        if active { launch_label(dc,small,"Enter",482,top,52,46,t.dim,true) }
+        let fixed = app_pin(p.shelf,item.target) != std.u64.MAX
+        if p.hover == 20+i { round_box(dc,547,top+6,34,34,11,bgr(t.selected)) }
+        launch_label(dc,pin,if fixed { "" } else { "" },546,top,36,46,if fixed || p.hover == 20+i { t.accent } else { t.dim },true)
+    }
+    if count == 0 {
+        let hint = if p.data.is_empty() { tx(en,"Собираю список программ","Indexing apps") } else { tx(en,"Нет совпадений","No matches") }
+        launch_label(dc,face,hint,24,y+48,556,44,t.dim,true)
+    }
+    if count > cap {
+        let full = cap.to_i32()*50-4
+        let thumb = std.num.max(12,full*cap.to_i32()/count.to_i32())
+        block(dc,596,y+30,3,full,bgr(t.line))
+        block(dc,596,y+30+(full-thumb)*p.top.to_i32()/(count-cap).to_i32(),3,thumb,bgr(t.dim))
+    }
+    block(dc,16,h-49,574,1,bgr(t.line))
+    let status = if !p.notice.is_empty() { p.notice.clone() } else { tx(en,"Alt 1–9   Ярлыки        Ctrl P   Закрепить        Esc   Закрыть","Alt 1–9   Shortcuts        Ctrl P   Pin        Esc   Close") }
+    launch_label(dc,small,status,20,h-45,505,42,t.dim,false)
+    let x = 531
+    for rise in [2i32,3,6,9,4,15,7,5,9,4,3,2] {
+        block(dc,x,h-24-rise/2,3,rise,bgr(t.accent))
+        x += 5
+    }
+    let _ = Win.delete(pin)
+    let _ = Win.delete(face)
+    let _ = Win.delete(small)
+    let _ = Win.select(dc,prev)
+    let _ = Win.free_dc(dc)
+    let old = Win.signal(p.shell,0x172,0,image)
+    if old != 0 { let _ = Win.delete(old) }
+    if pending { let _ = Win.timer(p.shell,26,12,0) }
+    let mask = Win.round(0,0,width+1,height+1,pixels(28,p.scale),pixels(28,p.scale))
+    if mask != 0 && Win.mask_window(p.shell,mask,1) == 0 { let _ = Win.delete(mask) }
+}

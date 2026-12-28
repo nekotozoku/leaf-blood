@@ -1,0 +1,175 @@
+namespace leaf
+
+priv fn remote_pair_view(english: bool,mut v: ui.View<Msg>,r: RemoteDesk,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,primary: ui.StyleId,card: ui.StyleId) {
+    v.col("credentials",ui.Box { gap: 12.0,style: card,pad: ui.Insets.all(16.0) }) { mut v =>
+        v.text("urlLabel",tx(english,"Адрес сеанса на другом компьютере","Phone access URL from the other device"),ink)
+        v.field("root","https://…",r.root,ui.FieldSpec { style: normal,h: .Fixed(39.0) }) { move value => .Text { slot: 18,value: move value } }
+        v.row("key",ui.Box { gap: 10.0,align: .Center }) { mut v =>
+            v.button_styled("paste",tx(english,"Вставить ключ","Paste key"),normal,remote_msg(.Key))
+            v.button_styled("env",tx(english,"Взять из среды","Use environment"),normal,remote_msg(.Environment))
+            v.text("status",if r.key.is_empty() { tx(english,"Нет ключа","No key") } else { tx(english,"Ключ введён","Key entered") },dim)
+        }
+    }
+    v.text("trust",tx(english,"Сверьте адрес. Ключ даёт доступ на чтение и запись.","Verify the address. The key grants read and write access."),dim)
+    v.button_styled("connect",tx(english,"Подключиться","Connect"),primary,remote_msg(.Connect))
+}
+
+priv fn remote_results(english: bool,mut v: ui.View<Msg>,r: RemoteDesk,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,card: ui.StyleId) {
+    pane(mut v,"matches",ui.Box { h: .Fill,pad: ui.Insets.all(12.0),gap: 14.0,style: card },|input| .Pane { input }) { mut v =>
+        for i in 0..r.hits.len() {
+            let item = r.hits[i]
+            v.col_ix(i,ui.Box { gap: 6.0 }) { mut v =>
+                v.row("entry",ui.Box { gap: 10.0,align: .Center }) { mut v =>
+                    let label = if item.kind == "daily" { item.date ?? item.title.clone() } else { phone_title(item.title) }
+                    v.text_box("title",short_label(label,60),.Fill,.Fixed(25.0),ink)
+                    v.button_styled("open",tx(english,"Открыть","Open"),normal,.Remote { what: .Hit,index: i })
+                }
+                if !item.snippet.is_empty() { lines(mut v,short_label(item.snippet,158),74,dim) }
+            }
+        }
+    }
+}
+
+priv fn remote_reader(english: bool,mut v: ui.View<Msg>,r: RemoteDesk,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,card: ui.StyleId) {
+    let n = r.lines.len()
+    let at = std.num.min(r.page,n)
+    let stop = std.num.min(n,at+72)
+    v.row("toc",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+        v.text_box("title",short_label(r.title,45),.Fill,.Fixed(24.0),ink)
+        if at > 0 { v.button_styled("earlier",tx(english,"Назад","Back"),normal,.Remote { what: .Page,index: at-std.num.min(at,72) }) }
+        v.text("range","$stop / $n",dim)
+        if stop < n { v.button_styled("later",tx(english,"Далее","Next"),normal,.Remote { what: .Page,index: stop }) }
+        v.button_styled("copy",tx(english,"Копировать","Copy"),normal,remote_msg(.Copy))
+    }
+    pane(mut v,"article",ui.Box { h: .Fill,pad: ui.Insets.all(14.0),gap: 1.0,style: card },|input| .Pane { input }) { mut v =>
+        for i in at..stop {
+            let row = r.lines[i]
+            let text = r.article[row.start..row.end].clone()
+            v.row_ix(i,ui.Box {}) { mut v => v.text_box("line",text,.Fill,.Fixed(22.0),ink) }
+        }
+    }
+}
+
+priv fn remote_editor(s: State) -> bool {
+    s.page is .Remote && s.remote.stage is .Editor && s.remote.op is .Idle && s.remote.confirm is .Idle && !s.remote.warning
+}
+
+priv fn remote_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,primary: ui.StyleId,card: ui.StyleId) {
+    let r = s.remote
+    if !(r.op is .Idle) {
+        v.text("waiting",if r.op is .Put { tx(s.english,"Сохраняю запись на сервере…","Saving to server…") } else { tx(s.english,"Жду ответ другого Leaf…","Waiting for remote Leaf…") },ink)
+        v.button_styled("stop",tx(s.english,"Остановить ожидание","Stop waiting"),normal,remote_msg(.Stop))
+        return
+    }
+    if !r.connected { v.button_styled("back",tx(s.english,"Настройки","Settings"),normal,remote_msg(.Back)); remote_pair_view(s.english,mut v,r,ink,dim,normal,primary,card); return }
+    if r.warning && !r.other_hash.is_empty() {
+        let day = r.day
+        v.text("warning",tx(s.english,"$day   ·   Одновременные правки","$day   ·   Concurrent edits"),ink)
+        let mine = wrap_note(r.body,34)
+        let theirs = wrap_note(r.other_body,34)
+        let count = std.num.max(mine.len(),theirs.len())
+        let first = std.num.min(r.compare_page,count)
+        let end = std.num.min(count,first+64)
+        v.row("headers",ui.Box { gap: 12.0,align: .Center }) { mut v =>
+            v.text_box("left",tx(s.english,"На сервере","On server"),.Fill,.Fixed(24.0),dim)
+            v.text_box("right",tx(s.english,"Ваш черновик","Your draft"),.Fill,.Fixed(24.0),dim)
+            if first > 0 { v.button_styled("up",tx(s.english,"Выше","Up"),normal,.Remote { what: .ComparePage,index: first-std.num.min(first,64) }) }
+            if end < count { v.button_styled("down",tx(s.english,"Ниже","Down"),normal,.Remote { what: .ComparePage,index: end }) }
+        }
+        pane(mut v,"comparison",ui.Box { h: .Fill,pad: ui.Insets.all(12.0),gap: 5.0,style: card },|input| .Pane { input }) { mut v =>
+            for i in first..end {
+                let left = if i < theirs.len() { r.other_body[theirs[i].start..theirs[i].end].clone() } else { "" }
+                let right = if i < mine.len() { r.body[mine[i].start..mine[i].end].clone() } else { "" }
+                let style = if left == right { dim } else { ink }
+                v.row_ix(i,ui.Box { gap: 12.0 }) { mut v =>
+                    v.text_box("current",left,.Fill,.Fixed(24.0),style)
+                    v.text_box("draft",right,.Fill,.Fixed(24.0),style)
+                }
+            }
+        }
+        v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+            v.button_styled("join",tx(s.english,"Объединить в редакторе","Merge in editor"),primary,remote_msg(.Combine))
+            v.button_styled("back",tx(s.english,"К черновику","Draft"),normal,remote_msg(.Cancel))
+            v.button_styled("copy",tx(s.english,"Скопировать","Copy"),normal,remote_msg(.Copy))
+            v.button_styled("leave",tx(s.english,"Выйти…","Leave"),normal,remote_msg(.LeaveDraft))
+        }
+        return
+    }
+    if r.warning {
+        v.text("warning",tx(s.english,"В удалённой заметке остались несохранённые изменения.","There are unsaved changes in this remote note."),ink)
+        v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+            v.button_styled("stay",tx(s.english,"Продолжить правку","Keep editing"),primary,remote_msg(.Cancel))
+            v.button_styled("copy",tx(s.english,"Скопировать текст","Copy text"),normal,remote_msg(.Copy))
+            v.button_styled("discard",tx(s.english,"Отменить правки","Discard changes"),normal,remote_msg(.Discard))
+        }
+        return
+    }
+    if !(r.confirm is .Idle) {
+        let prompt = match r.confirm {
+            .Check => tx(s.english,"Старый сервер может не проверить версию при записи. Сохранить после повторного чтения?","Older servers may skip version checks. Read again and save?")
+            .Sync => tx(s.english,"Обновить индекс документов на подключённом компьютере?","Refresh the remote index?")
+            _ => tx(s.english,"Отформатировать текст на другом Leaf?","Format this note on the other device?")
+        }
+        lines(mut v,prompt,72,ink)
+        v.text("server",short_label(r.root,70),dim)
+        v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+            v.button_styled("go",tx(s.english,"Подтвердить","Confirm"),primary,remote_msg(.Confirm))
+            v.button_styled("back",tx(s.english,"Отмена","Cancel"),normal,remote_msg(.Cancel))
+        }
+        return
+    }
+    if r.stage is .Editor {
+        let editor = State { page: .Remote,host: s.host,italic: s.italic,date: r.day.clone(),data: Library { theme: s.data.theme.clone(),motion: use_motion(s) },
+            draft: r.draft.clone(),note: r.body.clone(),read_page: r.page,status: s.status.clone(),answer: r.structured.clone() }
+        note_body(mut v,editor,ink,dim,normal,active,card)
+        return
+    }
+    v.row("session",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+        if !(r.stage is .Home) { v.button_styled("back",tx(s.english,"Назад","Back"),normal,remote_msg(.Back)) }
+        v.text_box("address",short_label(r.root,50),.Fill,.Fixed(26.0),ink)
+        v.button_styled("stop",tx(s.english,"Отключиться","Disconnect"),normal,remote_msg(.Disconnect))
+    }
+    if r.stage is .Reader { remote_reader(s.english,mut v,r,ink,dim,normal,card); return }
+    if r.stage is .Timeline {
+        let n = r.start+1
+        v.row("pages",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+            v.text_box("title",tx(s.english,"История   ·   с записи $n","History   ·   from $n"),.Fill,.Fixed(24.0),dim)
+            if r.start > 0 { v.button_styled("new",tx(s.english,"Позже","Newer"),normal,remote_msg(.Later)) }
+            if r.days.len() >= 12 { v.button_styled("old",tx(s.english,"Раньше","Older"),normal,remote_msg(.Earlier)) }
+        }
+        pane(mut v,"days",ui.Box { h: .Fill,pad: ui.Insets.all(12.0),gap: 8.0,style: card },|input| .Pane { input }) { mut v =>
+            for i in 0..r.days.len() {
+                let d = r.days[i]
+                let first = d.raw_content.trim().split("\n")[0].clone()
+                v.row_ix(i,ui.Box { gap: 10.0,align: .Center }) { mut v =>
+                    v.button_styled("date",d.date,normal,.Remote { what: .OpenDay,index: i })
+                    v.text_box("line",short_label(first,52),.Fill,.Fixed(24.0),ink)
+                }
+            }
+        }
+        return
+    }
+    let field = ui.FieldSpec { style: normal,h: .Fixed(39.0) }
+    if r.stage is .Home {
+        let notes = r.stats.daily_notes
+        let docs = r.stats.vault_docs
+        v.row("stats",ui.Box { gap: 10.0,align: .Center }) { mut v =>
+            v.text_box("counts",tx(s.english,"Дней $notes   ·   документов $docs","$notes days   ·   $docs documents"),.Fill,.Fixed(22.0),dim)
+            v.button_styled("sync",tx(s.english,"Обновить индекс","Refresh index"),normal,remote_msg(.Sync))
+        }
+        v.row("journal",ui.Box { gap: 9.0,align: .Center }) { mut v =>
+            v.button_styled("today",tx(s.english,"Сегодня","Today"),primary,remote_msg(.Today))
+            v.button_styled("history",tx(s.english,"История","History"),normal,remote_msg(.Timeline))
+            v.spacer("space",.Fill,.Fixed(1.0))
+            v.col("choose",ui.Box { w: .Fixed(164.0) }) { mut v =>
+                v.field("date",tx(s.english,"ГГГГ-ММ-ДД","YYYY-MM-DD"),r.date_input,field) { move value => .Text { slot: 20,value: move value } }
+            }
+            v.button_styled("open",tx(s.english,"Открыть день","Open day"),normal,remote_msg(.OpenDay))
+        }
+    }
+    v.field("question",tx(s.english,"Поиск в удалённом дневнике и документах","Search remote notes and documents"),r.query,field) { move value => .Text { slot: 19,value: move value } }
+    v.row("requests",ui.Box { gap: 8.0 }) { mut v =>
+        v.button_styled("search",tx(s.english,"Найти","Search"),active,remote_msg(.Search))
+    }
+    if r.stage is .Search { remote_results(s.english,mut v,r,ink,dim,normal,card) }
+}

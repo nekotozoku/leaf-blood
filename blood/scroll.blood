@@ -1,0 +1,64 @@
+namespace leaf
+
+// Logical points. Native precise wheel events already carry momentum.
+// Only successive detents in the same direction accelerate.
+@derive(Copy)
+priv struct Flow {
+    at: f32 = 0.0
+    target: f32 = 0.0
+    last: u64 = 0
+    gain: f32 = 1.0
+    down: bool = false
+    held: bool = false
+    grab: f32 = 0.0
+}
+
+priv fn flow_event(mut f: Flow,dy: f32,limit: f32,precise: bool,ns: u64,motion: bool) {
+    let next = dy > 0.0
+    let fast = ns > f.last && ns-f.last < 125000000 && next == f.down
+    f.gain = if !precise && fast && motion { std.num.min(3.2,f.gain+0.36) } else { 1.0 }
+    f.last = ns
+    f.at = std.num.clamp(f.at,0.0,limit)
+    let base = if next == f.down { std.num.min(f.target,limit) } else { f.at }
+    f.down = next
+    f.target = std.num.clamp(base+dy*f.gain,0.0,limit)
+    if precise || !motion { f.at = f.target }
+}
+
+priv fn flow_reply(e: ui.InputEvent,limit: f32) -> ui.Reply<Msg> {
+    if e.kind is .Wheel { dy,precise,.. } && limit > 0.0 {
+        return .Send(.WheelPane { dy,precise,limit,ns: e.time_ns })
+    }
+    .Pass
+}
+
+priv fn flow_rail(mut v: ui.View<Msg>,f: Flow,view: f32,total: f32,t: Tints) {
+    let limit = total-view
+    if limit <= 0.0 { return }
+    let h = std.num.max(28.0,view*view/total)
+    let travel = std.num.max(1.0,view-h)
+    let y = travel*std.num.clamp(f.at/limit,0.0,1.0)
+    let track = v.style(ui.Style { bg: .Some(color_of(t.line)),radius: 3.0 })
+    let grab = v.style(ui.Style { bg: .Some(color_of(if f.held { t.accent } else { t.dim })),hover_bg: .Some(color_of(t.accent)),radius: 3.0 })
+    v.col("track",ui.Box { w: .Fixed(6.0),h: .Fixed(view),style: track }) { mut v =>
+        v.spacer("before",.Fixed(1.0),.Fixed(y))
+        v.rect("thumb",ui.Box { w: .Fill,h: .Fixed(h),style: grab })
+    }
+    let held = f.held
+    let offset = f.grab
+    v.on_input { move e =>
+        if e.kind is .Down { button: .Left,.. } || (held && e.kind is .Move) {
+            let at = if held { offset } else if e.y >= y && e.y < y+h { e.y-y } else { h/2.0 }
+            let pos = std.num.clamp((e.y-at)/travel,0.0,1.0)*limit
+            .Send(.DragPane { pos,at })
+        } else if held && (e.kind is .Up { .. } || e.kind is .Cancel || e.kind is .Blur) { .Send(.DropPane) }
+        else { flow_reply(e,limit) }
+    }
+}
+
+priv fn flow_window(f: Flow,view: f32,total: f32) -> ui.ListAt {
+    let list = ui.VList.from(1,0,[],[],view,0.0)
+    let _ = list.push(std.num.max(view,total),false)
+    let _ = list.scroll_by(f.at)
+    list.shown()
+}

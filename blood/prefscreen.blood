@@ -1,0 +1,226 @@
+namespace leaf
+
+priv fn pref_line(mut v: ui.View<Msg>,id: u64,title: str,hint: str,icon: u64,move action: Msg,t: Tints,ink: ui.StyleId,dim: ui.StyleId,style: ui.StyleId) {
+    v.row_at("option",id,ui.Box { h: .Fixed(48.0),gap: 12.0,align: .Center,pad: ui.Insets.xy(14.0,0.0),style }) { mut v =>
+        symbol(mut v,icon,true,t)
+        v.text_box("title",title,.Fill,.Fixed(24.0),ink)
+        if v.width() > 575.0 { v.text("hint",hint,dim) }
+    }
+    v.on_click(move action)
+    v.describe_click_label(title)
+}
+
+priv fn prefs_screen(mut v: ui.View<Msg>,s: State,heading: ui.StyleId,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,primary: ui.StyleId,card: ui.StyleId) {
+    let t = tints(s.data.theme)
+    let group = s.settings_section
+    let row = v.style(ui.Style { hover_bg: .Some(color_of(t.hover)),radius: 10.0,transition: fast_transition(use_motion(s)) })
+    let names = pref_names(s.english)
+    let ids = [1u64,5,2,3,6,4]
+    v.col("panel",ui.Box { w: .Fill,h: .Fill,gap: 16.0 }) { mut v =>
+        let name = for i in 0..ids.len() { if group == ids[i] { break names[i].clone() } } else { "" }
+        v.text("header",name,heading)
+        if group == 6 { ai_settings(mut v,s,ink,dim,normal,active,primary) }
+        else if group == 5 && std.os.target() is .Windows { desktop_preferences(mut v,s,ink,normal,active,primary) }
+        else {
+        let motion = enter_style(mut v,use_motion(s),0.16,4.0)
+        pane(mut v,"body$group",ui.Box { h: .Fill,gap: 14.0,style: motion },|input| .Pane { input }) { mut v =>
+        if group == 5 {
+            let field = ui.FieldSpec { style: normal,h: .Fixed(40.0) }
+            if s.floating {
+                let o = s.rail.apps.options
+                v.row("mac",ui.Box { gap: 7.0 }) { mut v =>
+                    v.button_styled("apps",tx(s.english,"Приложения","Apps"),if o.apps { active } else { normal },rail_command(.Apps,0))
+                    v.button_styled("tray",tx(s.english,"Значок в строке меню","Menu bar icon"),if o.tray_icons { active } else { normal },rail_command(.Status,0))
+                    v.button_styled("top",if o.top { tx(s.english,"Панель сверху","Top bar") } else { tx(s.english,"Панель снизу","Bottom bar") },normal,rail_command(.Above,0))
+                }
+                v.row("noteKey",ui.Box { gap: 7.0,align: .Center }) { mut v =>
+                    v.text("label",tx(s.english,"Быстрая заметка","Quick note"),dim)
+                    v.field("combo","Ctrl+Option+L",s.rail.shortcut,field) { move value => .AppleKey { text: move value } }
+                    v.button_styled("bind",tx(s.english,"Назначить","Assign"),normal,.AppleBind)
+                }
+            }
+        } else if group == 1 {
+            let en = s.english
+            let roomy = workspace_width(v.width()) >= 592.0
+            let themes = ["blood","dark","light"]
+            let captions = ["Blood",tx(en,"Тёмная","Dark"),tx(en,"Светлая","Light")]
+            v.row("appearance",ui.Box { gap: 12.0 }) { mut v =>
+                for k in 0..3 {
+                    let theme = themes[k]
+                    let p = tints(theme)
+                    let selected = s.data.theme == theme
+                    let panel = v.style(ui.Style { bg: .Some(color_of(p.paper)),border_w: 1.5,border: .Some(color_of(if selected { t.accent } else { t.line })),radius: 14.0,transition: fast_transition(use_motion(s)) })
+                    let box = v.style(ui.Style { bg: .Some(color_of(p.panel)),radius: 9.0 })
+                    let bright = v.style(ui.Style { bg: .Some(color_of(p.accent)),radius: 6.0 })
+                    let line = v.style(ui.Style { bg: .Some(color_of(p.dim)),radius: 3.0 })
+                    let label = v.style(ui.Style { color: .Some(color_of(p.ink)),font: ui.Font.sized(14.0,17) })
+                    v.col_ix(k,ui.Box { w: .Fill,gap: 12.0,pad: ui.Insets.all(if roomy { 16.0 } else { 8.0 }),style: panel }) { mut v =>
+                        if roomy {
+                            v.row("window",ui.Box { gap: 9.0,pad: ui.Insets.all(12.0),style: box,align: .Center }) { mut v =>
+                                v.rect("tile",ui.Box { w: .Fixed(26.0),h: .Fixed(26.0),style: bright })
+                                v.col("sample",ui.Box { gap: 7.0,w: .Fill }) { mut v =>
+                                    v.rect("a",ui.Box { w: .Fill,h: .Fixed(5.0),style: line })
+                                    v.rect("b",ui.Box { w: .Fixed(44.0),h: .Fixed(5.0),style: line })
+                                }
+                            }
+                        }
+                        v.row("caption",ui.Box { align: .Center }) { mut v =>
+                            v.text_box("name",captions[k],.Fill,.Fixed(21.0),label)
+                            if selected { v.rect("on",ui.Box { w: .Fixed(9.0),h: .Fixed(9.0),style: bright }) }
+                        }
+                    }
+                    v.on_click(.Look { name: theme.clone() })
+                    v.describe_click_label(captions[k])
+                }
+            }
+            v.row("locale",ui.Box { gap: 7.0,align: .Center,h: .Fixed(42.0) }) { mut v =>
+                v.text_box("language",tx(en,"Язык","Language"),.Fill,.Fixed(21.0),ink)
+                v.button_box("ru","Русский",.Fixed(103.0),.Fixed(34.0),if en { normal } else { active },.Language { english: false })
+                v.button_box("en","English",.Fixed(103.0),.Fixed(34.0),if en { active } else { normal },.Language { english: true })
+            }
+            icon_choices(mut v,s,ink,dim,normal)
+            let labels = [tx(en,"Анимации","Animations"),tx(en,"Плотный список","Compact list"),tx(en,"Ускорение графики","GPU acceleration")]
+            let flags = [s.data.motion && !s.reduced,s.data.compact,s.graphics_gpu]
+            for i in 0..3 {
+                if i == 2 && !(std.os.target() is .Windows) { continue }
+                let on = flags[i]
+                v.row_at("feature",i,ui.Box { gap: 7.0,align: .Center,h: .Fixed(42.0) }) { mut v =>
+                    v.text_box("name",labels[i],.Fill,.Fixed(21.0),ink)
+                    if i == 0 && s.reduced { v.text("os",tx(en,"Ограничено системой","Limited by system"),dim) }
+                    else {
+                        for j in 0..2 {
+                            let yes = j == 0
+                            let msg: Msg = if yes == on { .Refresh } else if i == 0 { .Motion } else if i == 1 { .Layout } else { .Graphics }
+                            v.button_box("choice$j",if yes { tx(en,"Вкл","On") } else { tx(en,"Выкл","Off") },.Fixed(103.0),.Fixed(34.0),if yes == on { active } else { normal },move msg)
+                        }
+                    }
+                }
+            }
+        } else if group == 2 {
+            v.col("art",ui.Box { style: card,pad: ui.Insets.all(14.0),gap: 12.0,align: .Center }) { mut v =>
+                let w = std.num.min(790.0,std.num.max(215.0,workspace_width(v.width())-128.0))
+                let h = w*0.28125
+                if s.wall_tex != 0 {
+                    v.image("wall",ui.Size { w,h },ui.ImageId { raw: s.wall_tex.to_u32() })
+                    v.describe_image("Blood")
+                } else { v.text("missing",tx(s.english,"Не удалось открыть обои","Wallpaper unavailable"),dim) }
+                v.text("description","Blood      5120 × 1440    ·    32∶9",dim)
+            }
+            v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+                v.button_styled("apply",tx(s.english,"Установить обои","Set wallpaper"),primary,.Wall { restore: false })
+                v.button_styled("restore",tx(s.english,"Вернуть прежний фон","Restore previous wallpaper"),normal,.Wall { restore: true })
+            }
+        } else if group == 3 {
+            pref_line(mut v,20,tx(s.english,"Проверять сайты и архивировать 404 и 410","Check sites and archive 404 and 410"),if s.sites.automatic { tx(s.english,"Вкл","On") } else { tx(s.english,"Выкл","Off") },0,.SiteAuto,t,ink,dim,row)
+            pref_line(mut v,21,tx(s.english,"Перепроверить всю базу","Recheck all bookmarks"),s.sites.progress,0,.RestartChecks,t,ink,dim,row)
+            pref_line(mut v,10,tx(s.english,"Импорт","Import"),"Brave, Safari, Markdown",9,.Go { page: .Import },t,ink,dim,row)
+            pref_line(mut v,11,tx(s.english,"Экспорт","Export"),tx(s.english,"HTML, JSON и ZIP","HTML, JSON and ZIP"),11,.Export,t,ink,dim,row)
+            pref_line(mut v,12,tx(s.english,"Копии и черновики","Backups and drafts"),tx(s.english,"Восстановление","Recovery"),7,.Backups,t,ink,dim,row)
+        } else if group == 4 {
+            v.col("localDevice",ui.Box { gap: 10.0 }) { mut v =>
+                phone_view(mut v,s,ink,dim,normal,active,primary,card)
+            }
+            v.col("otherDevice",ui.Box { gap: 10.0 }) { mut v =>
+                v.text("label",tx(s.english,"Другой Leaf","Remote Leaf"),ink)
+                remote_pair_view(s.english,mut v,s.remote,ink,dim,normal,primary,card)
+            }
+        }
+        }
+        }
+      }
+}
+
+priv fn option_switch(mut v: ui.View<Msg>,id: u32,title: str,on: bool,ink: ui.StyleId,t: Tints,animate: bool) {
+    let motion = fast_transition(animate)
+    let tile = v.style(ui.Style { bg: .Some(color_of(t.panel)),hover_bg: .Some(color_of(t.hover)),radius: 9.0,transition: motion })
+    let track = v.style(ui.Style { bg: .Some(color_of(if on { t.accent } else { t.line })),radius: 10.0,transition: motion })
+    let dot = v.style(ui.Style { bg: .Some(color_of(if on { 0xffffffu32 } else { t.dim })),radius: 7.0 })
+    v.row("option$id",ui.Box { w: .Fill,h: .Fixed(38.0),pad: ui.Insets.xy(11.0,0.0),gap: 5.0,align: .Center,style: tile }) { mut v =>
+        v.text_box("label",title,.Fill,.Fixed(20.0),ink)
+        v.row("switch",ui.Box { w: .Fixed(34.0),h: .Fixed(20.0),align: .Center,pad: ui.Insets.xy(3.0,0.0),style: track }) { mut v =>
+            if on { v.spacer("space",.Fill,.Fixed(1.0)) }
+            v.rect("knob",ui.Box { w: .Fixed(14.0),h: .Fixed(14.0),style: dot })
+        }
+    }
+    v.on_click(.SetBar { item: id })
+    v.describe_click_label(title)
+}
+
+priv fn desktop_preferences(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,primary: ui.StyleId) {
+    let b = s.settings_bar
+    let o = b.values
+    let t = tints(s.data.theme)
+    let en = s.english
+    let ids = [1u32,2,34,35,77,79,36,37,38,39,40,41,11,10,3,4,5,6,7,8,9]
+    let base = ["",tx(en,"Приложения","Running apps"),tx(en,"Значки трея","Tray icons"),tx(en,"Панель сверху","Top edge"),tx(en,"Скрывать в играх","Hide in full screen"),tx(en,"Язык по Caps Lock","Caps Lock switches input"),tx(en,"Занимать место","Reserve space"),tx(en,"Автомасштаб","Auto scale"),tx(en,"Скрыть панель Windows","Hide Windows taskbar"),tx(en,"Закрывать вне фокуса","Close on blur"),tx(en,"Поиск программ по Win","App search with Win"),tx(en,"Автозагрузка с Windows","Start with Windows")]
+    let values = [false,o.apps,o.tray_icons,o.top,o.auto_hide,o.caps,o.reserve,o.autoscale,b.hide_taskbar,o.dismiss_on_blur,o.launcher,b.login]
+    let room = workspace_width(v.width())
+    let cols = if room >= 840.0 { 3u64 } else if room >= 590.0 { 2u64 } else { 1u64 }
+    let view = std.num.max(120.0,v.height()-145.0-(if b.message.is_empty() { 0.0 } else { 38.0 }))
+    let count = (12+cols-1)/cols+(ids.len()-12+cols-1)/cols
+    let total = count.to_f32()*45.0+126.0+(if o.tray_icons { 43.0 } else { 0.0 })+(if tool_width(5,o.hidden_tools) > 0 { 43.0 } else { 0.0 })+(if o.autoscale { 0.0 } else { 43.0 })
+    let limit = std.num.max(0.0,total-view)
+    let hint = v.style(ui.Style { color: .Some(color_of(t.dim)),font: ui.Font.sized(13.0,17) })
+    let animate = use_motion(s)
+    v.row("opts",ui.Box { gap: 10.0,h: .Fill }) { mut v =>
+        v.list("panel",ui.Box { w: .Fill,h: .Fixed(view) },flow_window(s.flow,view,total)) { mut v =>
+            v.col("body",ui.Box { h: .Fixed(std.num.max(view,total)),gap: 7.0 }) { mut v =>
+                for section in 0..2 {
+                    let start = if section == 0 { 0u64 } else { 12u64 }
+                    let end = if section == 0 { 12u64 } else { ids.len() }
+                    v.text_box("section$section",if section == 0 { tx(en,"Элементы панели","Bar items") } else { tx(en,"Поведение","Behavior") },.Fill,.Fixed(24.0),hint)
+                    for k in 0..((end-start+cols-1)/cols) {
+                        v.row_ix(start+k,ui.Box { gap: 8.0,h: .Fixed(38.0) }) { mut v =>
+                            for j in 0..cols {
+                                let i = start+k*cols+j
+                                if i >= end { v.spacer("pad$j",.Fill,.Fixed(1.0)); continue }
+                                let id = ids[i]
+                                let title = if id < 12 { base[id.to_u64()].clone() } else { dock_caption(en,id-30) }
+                                let on = if id < 12 { values[id.to_u64()] } else { tool_width(id-30,o.hidden_tools) != 0 }
+                                option_switch(mut v,id,title,on,ink,t,animate)
+                            }
+                        }
+                    }
+                    if section == 0 && o.tray_icons {
+                        let n = o.tray_limit
+                        v.row("limit",ui.Box { gap: 6.0,h: .Fixed(36.0),align: .Center }) { mut v =>
+                            v.text_box("count",if n == 99 { tx(en,"Трей   ·   все","Tray   ·   all") } else { tx(en,"В трее   ·   $n","Visible icons   ·   $n") },.Fill,.Fixed(20.0),ink)
+                            v.button_styled("less",tx(en,"Меньше","Fewer"),normal,.SetBar { item: 20 })
+                            if n < 99 { v.button_styled("more",tx(en,"Больше","More"),normal,.SetBar { item: 21 }) }
+                            v.button_styled("all",tx(en,"Все","All"),if n == 99 { active } else { normal },.SetBar { item: 22 })
+                        }
+                    }
+                    if section == 0 && tool_width(5,o.hidden_tools) > 0 {
+                        v.row("terminal",ui.Box { gap: 6.0,h: .Fixed(36.0),align: .Center }) { mut v =>
+                            if room > 570.0 { v.text_box("name",tx(en,"Консоль","Console"),.Fill,.Fixed(20.0),ink) }
+                            for n in 0u32..3u32 {
+                                v.button_box("app$n",if n == 2 && room < 490.0 { "Terminal" } else { terminal_name(n) },.Fixed(if n == 0 { 68.0 } else if n == 2 && room >= 490.0 { 166.0 } else { 120.0 }),.Fixed(36.0),if o.terminal == n { active } else { normal },.SetBar { item: 23+n })
+                            }
+                        }
+                    }
+                }
+                if !o.autoscale {
+                    v.row("scale",ui.Box { gap: 5.0,h: .Fixed(36.0),align: .Center }) { mut v =>
+                        if room > 520.0 { v.text_box("name",tx(en,"Масштаб","Scale"),.Fill,.Fixed(20.0),ink) }
+                        for size in [100u32,125,150,175,200] {
+                            v.button_box("$size","$size%",.Fixed(61.0),.Fixed(34.0),if size == o.scale { active } else { normal },.SetBar { item: size })
+                        }
+                    }
+                }
+                v.row("keys",ui.Box { h: .Fixed(38.0),gap: 8.0,align: .Center }) { mut v =>
+                    v.text_box("shortcut",tx(en,"Быстрая заметка","Quick note"),.Fill,.Fixed(20.0),ink)
+                    v.col("field",ui.Box { w: .Fixed(148.0) }) { mut v =>
+                        v.field("combo","Ctrl+Alt+L",b.hotkey,ui.FieldSpec { style: normal,h: .Fixed(36.0) }) { move value => .BarCombo { value: move value } }
+                    }
+                }
+            }
+        }
+        flow_rail(mut v,s.flow,view,total,t)
+    }
+    v.on_input { move e => flow_reply(e,limit) }
+    if !b.message.is_empty() { v.text_box("message",notice(en,b.message),.Fill,.Fixed(22.0),ink) }
+    v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+        v.button_styled("apply",tx(en,"Применить","Apply"),primary,.ApplyBar)
+        v.button_styled("reload",tx(en,"Отменить изменения","Discard changes"),normal,.SetBar { item: 0 })
+    }
+}

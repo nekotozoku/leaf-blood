@@ -1,0 +1,73 @@
+namespace leaf
+
+priv fn use_picked(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
+    if s.page is .Knowledge && !s.books.path.is_empty() && !s.picker.opened { book_action(mut s,.Append,0) }
+    else if s.page is .Import && !s.source.is_empty() && !s.picker.opened { start_scan(mut s,s.import_kind == 3) }
+}
+
+priv fn source_card(mut v: ui.View<Msg>,s: State,id: u64,ink: ui.StyleId,dim: ui.StyleId,frame: ui.StyleId) {
+    let labels = ["","Brave",tx(s.english,"Safari или файл","Safari or file"),"",tx(s.english,"Папка с файлами","Document folder")]
+    let info = ["",tx(s.english,"Закладки из профиля","Profile bookmarks"),tx(s.english,"HTML, ZIP или копия Leaf","HTML, ZIP or Leaf backup"),tx(s.english,"Папка ежедневных листочков","Daily notes folder"),tx(s.english,"Подключить в «Записях»","Connect to Records")]
+    let icons = [0u64,0,9,6,2]
+    v.row_at("source",id,ui.Box { w: .Fill,h: .Fixed(78.0),gap: 13.0,pad: ui.Insets.xy(16.0,10.0),align: .Center,style: frame }) { mut v =>
+        symbol(mut v,icons[id],true,tints(s.data.theme))
+        v.col("labels",ui.Box { w: .Fill,gap: 5.0 }) { mut v =>
+            v.text_box("name",labels[id],.Fill,.Fixed(21.0),ink)
+            v.text_box("hint",info[id],.Fill,.Fixed(18.0),dim)
+        }
+    }
+    v.on_click(.ImportFrom { kind: id })
+    v.describe_click_label(labels[id])
+}
+
+priv fn import_screen(mut v: ui.View<Msg>,s: State,heading: ui.StyleId,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,primary: ui.StyleId,card: ui.StyleId) {
+    let t = tints(s.data.theme)
+    let ready = s.job.stage is .Ready
+    let stage = if s.ask_import || s.job.stage is .Writing { tx(s.english,"3   Подтверждение","3   Confirm") } else if ready || scanning(s) { tx(s.english,"2   Просмотр","2   Preview") } else { tx(s.english,"1   Источник","1   Source") }
+    v.row("header",ui.Box { align: .Center,gap: 9.0 }) { mut v =>
+        symbol(mut v,9,true,t)
+        v.text("heading",tx(s.english,"Импорт","Import"),heading)
+        v.spacer("gap",.Fill,.Fixed(1.0))
+        v.text("stage",stage,dim)
+        if !scanning(s) { v.button_styled("close",tx(s.english,"Закрыть","Close"),normal,.Go { page: .Library }) }
+    }
+    if scanning(s) { scan_screen(mut v,s,ink,dim,normal); return }
+    if ready && s.ask_import {
+        let n = s.plan.chosen
+        let days = count_days(s.plan)
+        v.col("total",ui.Box { gap: 16.0,pad: ui.Insets.all(20.0),style: card }) { mut v =>
+            v.text("title",tx(s.english,"Перенести в Leaf?","Import selection?"),heading)
+            v.text_box("from",short_label(s.source,74),.Fill,.Fixed(22.0),dim)
+            v.text("count",tx(s.english,"Ссылок   $n      ·      Листочков   $days","$n links   ·   $days notes"),ink)
+            v.text_box("copy",tx(s.english,"Перед записью Leaf сохранит резервную копию.","A backup will be saved first."),.Fill,.Fixed(23.0),dim)
+        }
+        v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+            v.button_styled("back",tx(s.english,"Назад","Back"),normal,.ConfirmImport)
+            v.button_styled("apply",tx(s.english,"Импортировать","Import"),primary,.Import)
+        }
+        return
+    }
+    if ready {
+        preview_screen(mut v,s,ink,dim,normal,active,primary)
+        v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+            v.button_styled("back",tx(s.english,"К источникам","Sources"),normal,.ImportFrom { kind: 0 })
+            v.spacer("space",.Fill,.Fixed(1.0))
+            if can_import(s.plan) { v.button_styled("next",tx(s.english,"Продолжить","Continue"),primary,.ConfirmImport) }
+        }
+        return
+    }
+    let frame = v.style(ui.Style { bg: .Some(color_of(t.panel)),hover_bg: .Some(color_of(t.hover)),border_w: 1.0,border: .Some(color_of(t.line)),hover_border: .Some(color_of(t.accent)),radius: 12.0,transition: fast_transition(use_motion(s)) })
+    pane(mut v,"choices",ui.Box { gap: 12.0,h: .Fill },|input| .Pane { input }) { mut v =>
+        v.text("title",tx(s.english,"Что перенести в Leaf?","Choose a source"),heading)
+        v.text_box("private",tx(s.english,"Содержимое можно проверить до сохранения.","Preview before saving."),.Fill,.Fixed(24.0),dim)
+        for i in [1u64,2,4] { source_card(mut v,s,i,ink,dim,frame) }
+        if s.import_kind != 0 && s.import_kind < 4 {
+            v.field("path",tx(s.english,"Путь к источнику","Source path"),s.source,ui.FieldSpec { style: normal,h: .Fixed(40.0) }) { move value => .Text { slot: 5,value: move value } }
+            v.row("options",ui.Box { gap: 8.0 }) { mut v =>
+                v.button_styled("pick",tx(s.english,"Обзор…","Browse"),normal,.Browse { target: if s.import_kind == 3 { .Folder } else { .File } })
+                if !s.source.trim().is_empty() { v.button_styled("start",tx(s.english,"Посмотреть","Preview"),primary,if s.import_kind == 3 { .Diary } else { .Inspect }) }
+            }
+        }
+        if s.data.last_import != 0 { v.button_styled("rollback",tx(s.english,"Отменить последний импорт","Undo last import"),normal,.Rollback) }
+    }
+}

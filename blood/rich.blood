@@ -1,0 +1,91 @@
+namespace leaf
+
+@repr(C) @derive(Copy)
+pub struct NativeRange { start: i32 = 0,end: i32 = 0 }
+
+priv fn from_utf16_offset(text: str,position: i32) -> u64 {
+    if position <= 0 { return 0 }
+    let at: u64 = 0
+    let units: i32 = 0
+    while at < text.len() && units < position {
+        let next = text.next_grapheme(at)
+        for cp in text[at..next].chars() { units += if cp > 65535 { 2 } else { 1 } }
+        if units > position { return at }
+        at = next
+    }
+    at
+}
+
+priv fn utf16_offset(text: str,pos: u64) -> i32 {
+    let n: i32 = 0
+    for cp in text[0..pos].chars() { n += if cp > 65535 { 2 } else { 1 } }
+    n
+}
+
+priv fn get_native_span(hwnd: u64,body: str) -> Span needs { Win } {
+    let sel = NativeRange {}
+    let _ = Win.select_range(hwnd,0x434,0,mut sel)
+    Span { anchor: from_utf16_offset(body,sel.start),caret: from_utf16_offset(body,sel.end) }
+}
+
+priv fn set_native_span(hwnd: u64,body: str,span: Span) needs { Win } {
+    let native = NativeRange { start: utf16_offset(body,span_start(span)),end: utf16_offset(body,span_end(span)) }
+    let _ = Win.select_range(hwnd,0x437,0,mut native)
+}
+
+priv fn rich_mark(hwnd: u64,what: Mark) needs { Win } {
+    let text = contents(hwnd)
+    let sel = get_native_span(hwnd,text)
+    let p = markdown_patch(text,sel,what)
+    let output = patched(text,p)
+    set_native_span(hwnd,text,Span { anchor: p.start,caret: p.end })
+    let _ = Win.rich_replace(hwnd,0xc2,1,wide(p.inserted.replace("\n","\r")))
+    set_native_span(hwnd,output,p.after)
+    let _ = Win.signal(hwnd,0xb7,0,0)
+}
+
+priv fn quick_mark(key: u64,ctrl: bool,shift: bool) -> Option<Mark> {
+    if !ctrl {
+        if key == 9 { return .Some(if shift { .Outdent } else { .Indent }) }
+        if key == 13 && !shift { return .Some(.Continue) }
+        return .None
+    }
+    match key {
+        66 => .Some(.Bold)
+        73 => .Some(.Italic)
+        69 => .Some(.Code)
+        68 => .Some(.Task)
+        _ => .None
+    }
+}
+
+priv fn proof_rich() -> u8 needs { Win } {
+    let module = Win.rich(wide("Msftedit.dll"),0,0x800)
+    if module == 0 { return 22 }
+    defer { let _ = Win.unload(module) }
+    let edit = Win.create(0x08000080,wide("RICHEDIT50W"),wide(""),0x80001004,0,0,510,260,0,0,0,0)
+    if edit == 0 { return 24 }
+    defer { let _ = Win.close(edit) }
+    let body = "- [ ] Лист 🌿"
+    let _ = Win.set_title(edit,wide(body))
+    set_native_span(edit,body,Span { anchor: 6,caret: 14 })
+    rich_mark(edit,.Bold)
+    if contents(edit) != "- [ ] **Лист** 🌿" { return 45 }
+    rich_mark(edit,.Bold)
+    if contents(edit) != body { return 46 }
+    set_native_span(edit,body,here(body.len()))
+    rich_mark(edit,.Continue)
+    if contents(edit) != "$body\n- [ ] " { return 47 }
+    rich_mark(edit,.Task)
+    if contents(edit) != "$body\n- [x] " { return 48 }
+    let _ = Win.signal(edit,0x304,0,0)
+    if contents(edit) != "$body\n- [ ] " { return 49 }
+    0
+}
+
+test "RichEdit offsets match Cyrillic and surrogate pairs across line breaks" {
+    let body = "ё🌿\nда"
+    assert utf16_offset(body,7) == 4 && from_utf16_offset(body,4) == 7
+    assert from_utf16_offset(body,2) == 2 && from_utf16_offset(body,3) == 6
+    assert from_utf16_offset(body,99) == body.len()
+}

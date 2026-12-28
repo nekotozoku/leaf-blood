@@ -1,0 +1,139 @@
+namespace leaf
+
+// Colours in this module use the usual RGB order. Only GDI needs BGR.
+// One opaque brand colour for logo, actions, outlines and Ruby icons.
+priv fn blood_red() -> u32 { 0xca4351 }
+
+priv fn blood_ink(opacity: f32) -> ui.Color {
+    let c = blood_red()
+    ui.Color.srgb((c >> 16).to_u8(),((c >> 8) & 255).to_u8(),(c & 255).to_u8(),opacity)
+}
+
+@derive(Copy)
+priv struct Tints {
+    english: bool = false
+    paper: u32 = 0x09090b
+    panel: u32 = 0x141416
+    side: u32 = 0x0e0e10
+    ink: u32 = 0xf7f3f5
+    dim: u32 = 0xa69da5
+    quiet: u32 = 0x776771
+    accent: u32 = blood_red()
+    accent_hover: u32 = blood_red()
+    on_accent: u32 = 0xffffff
+    hover: u32 = 0x202023
+    selected: u32 = 0x252528
+    mark: u32 = 0x333337
+    line: u32 = 0x29272b
+    focus: u32 = blood_red()
+    selection: u32 = 0x444449
+    light: bool = false
+}
+
+priv fn tints(name: str) -> Tints {
+    if name == "light" {
+        return Tints {
+            paper: 0xf6f6f3,panel: 0xffffff,side: 0xf0f0eb,ink: 0x1f2024,dim: 0x646772,quiet: 0x8c8f99,
+            accent: 0x2458cb,accent_hover: 0x1944b0,on_accent: 0xffffff,
+            hover: 0xecece6,selected: 0xdee8fd,mark: 0xc3d7fc,line: 0xd8d8d0,
+            focus: 0x5883de,selection: 0xb7cffb,light: true
+        }
+    }
+    if name == "dark" {
+        return Tints {
+            paper: 0x222327,panel: 0x2a2b30,side: 0x26272b,ink: 0xebebef,dim: 0xafb1bc,quiet: 0x868993,
+            accent: 0x77b5ff,accent_hover: 0x94c5ff,on_accent: 0x162030,
+            hover: 0x32343b,selected: 0x303f54,mark: 0x3e5270,line: 0x3d404c,
+            focus: 0x4675b0,selection: 0x354f79
+        }
+    }
+    Tints {}
+}
+
+priv fn color_of(c: u32) -> ui.Color {
+    ui.Color.srgb(((c >> 16) & 255).to_u8(),((c >> 8) & 255).to_u8(),(c & 255).to_u8(),1.0)
+}
+
+priv fn bgr(c: u32) -> u32 {
+    ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255)
+}
+
+priv fn valid_theme(name: str) -> bool { name == "blood" || name == "dark" || name == "light" }
+
+priv fn active_theme() -> Tints needs { std.sys.Fs,std.sys.Env } {
+    let dir = folder()
+    let stamp = version_stamp()
+    if stamp == 0 || dir.is_empty() { return Tints {} }
+    if (try std.json.decode<Panel>(std.sys.Fs.read_text("$dir/panel.json") ?? "")) is .Ok { value: saved } && saved.stamp == stamp {
+        return tints(saved.theme)
+    }
+    let path = "$dir/library.db"
+    if std.sys.Fs.exists(path) ?? true {
+        if (try fast_panel(path,stamp)) is .Ok { value: panel } { return tints(panel.theme) }
+    } else if legacy(dir) is .Some(data) { return tints(data.theme) }
+    Tints {}
+}
+
+priv fn choose_look(mut s: State,name: str,compact: bool,motion: bool) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    if s.locked || !valid_theme(name) { return }
+    if s.data.theme == name && s.data.compact == compact && s.data.motion == motion { return }
+    let unused = UndoDrop {}
+    let change = RailChange.Appearance { revision: s.data.revision,theme: name.clone(),compact,motion }
+    if !write_rail(change,mut unused) { s.status = "Не удалось записать настройки. Обновите с диска."; return }
+    refresh(mut s)
+    if !s.locked { s.status = "Настройки сохранены" }
+}
+
+test "classic Leaf palettes are opt-in and Win32 colour conversion is reversible" {
+    let blood = tints("unknown")
+    assert blood.paper == 0x09090b && blood.accent == blood_red()
+    assert bgr(blood.accent) == 0x5143ca
+    for name in ["blood","light","dark"] {
+        let c = tints(name)
+        assert c.paper != c.ink && c.on_accent != c.accent
+        assert bgr(bgr(c.ink)) == c.ink && valid_theme(name)
+        assert c.light == (name == "light")
+    }
+    let lib = Library { revision: 3 }
+    let undo = UndoDrop {}
+    let change = RailChange.Appearance { revision: 3,theme: "light",compact: true,motion: false }
+    assert apply_rail(mut lib,change,mut undo) && lib.theme == "light" && lib.compact && !lib.motion
+    assert snapshot(lib,1).theme == "light"
+    lib.revision = 4
+    assert !apply_rail(mut lib,change,mut undo)
+}
+
+// A GPU preference belongs to this computer. Never carry it into a backup,
+// another user's library or another device.
+priv fn prefer_gpu() -> bool needs { std.sys.Env,std.sys.Fs } {
+    let dir = folder()
+    !dir.is_empty() && (std.sys.Fs.read_text("$dir/graphics.txt") ?? "") == "gpu"
+}
+
+priv fn change_graphics(mut s: State) needs { std.sys.Env,std.sys.Fs } {
+    if s.graphics_env { s.status = "Графику задаёт переменная BLOOD_UI_FORCE_WARP"; return }
+    let dir = folder()
+    let gpu = !s.graphics_gpu
+    if dir.is_empty() || (try std.sys.Fs.make_dir_all(dir)).is_err() ||
+       (try replace_text("$dir/graphics.txt",if gpu { "gpu" } else { "memory" })).is_err() {
+        s.status = "Не удалось изменить режим графики"
+        return
+    }
+    s.graphics_gpu = gpu
+    s.status = if gpu { "Новые окна будут использовать видеокарту, если она доступна" } else { "Новые окна будут использовать меньше памяти" }
+}
+
+priv fn use_motion(s: State) -> bool {
+    s.data.motion && !s.reduced
+}
+
+test "system motion preference overrides transitions without rewriting the library" {
+    let s = State {}
+    s.data.motion = true
+    assert use_motion(s)
+    s.reduced = true
+    assert !use_motion(s) && s.data.motion
+    s.reduced = false
+    s.data.motion = false
+    assert !use_motion(s)
+}

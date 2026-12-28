@@ -1,0 +1,299 @@
+namespace leaf
+
+@derive(Copy, Eq)
+priv enum Tool { Mixer, Monitor, Network, Preferences }
+@derive(Copy, Eq)
+priv enum ToolWindow { Panel }
+
+priv enum Control {
+    HintReady { seq: u64 }
+    Pane { input: PaneInput }
+    Glide
+    Attach
+    Tick
+    Focus { active: bool }
+    Quit
+    Select { page: Tool }
+    Outputs
+    Networks
+    Apply
+    Read
+    Defaults
+    Hotkey { text: str }
+    Option { item: u32 }
+    Sound { change: ChangeSound }
+    Drag { device: str,id: str,percent: u32,kind: ui.DragKind }
+    System { action: u32 }
+}
+
+priv struct Controls {
+    help: HintGate = HintGate {}
+    panes: Vec<PaneState> = []
+    english: bool = false
+    ready: bool = false
+    page: Tool
+    motion: bool = true
+    audio: Mixer = Mixer {}
+    prefs: BarPreferences = BarPreferences {}
+    network: Network = Network {}
+    monitor: Monitor = Monitor {}
+    show_outputs: bool = false
+    drag: str = ""
+    level: u32 = 0
+    info: str = ""
+    active: bool = true
+}
+
+@derive(Copy)
+priv struct ControlTheme {
+    ink: ui.StyleId
+    dim: ui.StyleId
+    red: ui.StyleId
+    heading: ui.StyleId
+    panel: ui.StyleId
+    normal: ui.StyleId
+    selected: ui.StyleId
+}
+
+priv fn widget_title() -> str { "Leaf · Управление" }
+
+priv fn tool_index(mode: str) -> Option<Tool> {
+    match mode {
+        "--mixer" => .Some(.Mixer)
+        "--bar-settings" => .Some(.Preferences)
+        "--network" => .Some(.Network)
+        "--system" => .Some(.Monitor)
+        _ => .None
+    }
+}
+
+priv fn refresh_control(mut s: Controls) needs { Win,Desk,Ole,std.Unsafe } {
+    if s.page is .Network { s.network.adapters = connected_adapters() }
+    if s.page is .Monitor { tick_monitor(mut s.monitor) }
+    if s.page is .Mixer && s.drag.is_empty() { s.audio = read_mixer(ChangeSound {}) }
+}
+
+priv fn control_action(mut s: Controls,move msg: Control,mut cmds: ui.Cmds<Control>) needs { Win, Desk, Ole, std.Unsafe, std.sys.Env, std.sys.Fs,std.sys.Process } {
+    match move msg {
+        .HintReady { seq } => { if s.help.seq == seq { s.help.ready = true } }
+        .Pane { input } => {
+            let panes = move s.panes
+            s.panes = []
+            pane_input(mut panes,input,s.motion) { =>
+                let view = ui.View.new<Control>(128,input.size.w,input.size.h)
+                control_body(s,mut view)
+                place_panes(mut view,[],Tints {},input.key)
+            }
+            s.panes = move panes
+        }
+        .Glide => advance_panes(mut s.panes)
+        .Attach => { s.ready = attach_popup(widget_title(),true) }
+        .Quit => cmds.quit()
+        .Tick => refresh_control(mut s)
+        .Focus { active } => {
+            if active && !s.active { refresh_control(mut s) }
+            s.active = active
+        }
+        .Select { page } => {
+            if s.page == page { cmds.quit(); return }
+            s.drag = ""
+            s.panes.clear()
+            s.page = page
+            s.info = ""
+            s.show_outputs = false
+            refresh_control(mut s)
+        }
+        .Apply => apply_preferences(mut s.prefs)
+        .Read => s.prefs = bar_preferences()
+        .Defaults => s.prefs = BarPreferences { original: s.prefs.original }
+        .Hotkey { text } => { s.prefs.hotkey = move text; s.prefs.message = "" }
+        .Option { item } => changed_preference(mut s.prefs,item)
+        .Networks => request_networks(mut s.network)
+        .Outputs => s.show_outputs = !s.show_outputs
+        .System { action } => shell_task(action)
+        .Sound { change } => {
+            s.audio = read_mixer(change)
+            s.info = if s.audio.result { "" } else { "Устройство изменилось или недоступно. Проверьте параметры." }
+            if change.set_output && s.audio.result { s.show_outputs = false }
+        }
+        .Drag { device,id,percent,kind } => {
+            if kind is .End {
+                s.drag = ""
+                cmds.send(.Sound { change: ChangeSound { device: move device,channel: move id,percentage: percent } })
+            } else if kind is .Cancel { s.drag = "" }
+            else { s.drag = move id; s.level = percent }
+        }
+    }
+}
+
+priv fn control_shell(s: Controls,mut sh: ui.app.Shell<ToolWindow,Control>) {
+    sh.window_with(.Panel,widget_title(),ui.app.WindowSpec {
+        kind: .Standard { visible: s.ready,initial_size: ui.app.Size.new(472.0,618.0),min: .Some(ui.app.Size.new(472.0,525.0)) }
+        capacity: 768
+        screen_share_private: true
+    })
+    if panes_moving(s.panes) { sh.every("glide",std.time.millis(15),.Glide) }
+    sh.on_close(.Quit)
+    sh.at("attach",0,.Attach)
+    sh.on_change(|info| .Focus { active: info.focused })
+    if s.page is .Monitor && s.active { sh.every("sample",std.time.millis(1000),.Tick) }
+}
+
+priv fn slider_art(mut c: ui.canvas.Ctx,level: u32,muted: bool) {
+    let edge = 7.0+299.0*level.to_f32()/100.0
+    let track = ui.canvas.StrokeStyle { width: 4.0,ink: ui.Color.srgb(68,55,61,1.0),caps: 1 }
+    let accent = if muted { ui.Color.srgb(144,124,132,1.0) } else { blood_ink(1.0) }
+    stroke(mut c,7.0,12.0,306.0,12.0,track)
+    stroke(mut c,7.0,12.0,edge,12.0,ui.canvas.StrokeStyle { width: 4.0,ink: accent,caps: 1 })
+    stroke(mut c,edge,11.9,edge,12.1,ui.canvas.StrokeStyle { width: 12.0,ink: ui.Color.srgb(247,241,242,1.0),caps: 1 })
+}
+
+priv fn sound_channel(mut v: ui.View<Control>,s: Controls,channel: Channel,theme: ControlTheme) {
+    let value = if s.drag == channel.id { s.level } else { channel.level }
+    let device = s.audio.device.clone()
+    let id = channel.id.clone()
+    v.row("status",ui.Box { align: .Center,gap: 8.0 }) { mut v =>
+        v.text_box("name",channel.name,.Fill,.Fixed(20.0),if channel.active { theme.ink } else { theme.dim })
+        v.text("level","$value%",if channel.muted { theme.dim } else { theme.red })
+    }
+    v.row("sound",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+        v.canvas_static("slider",ui.Size { w: 313.0,h: 24.0 }) { mut c => slider_art(mut c,value,channel.muted) }
+        v.on_drag { e =>
+            let ratio = std.num.clamp((e.ratio_x()*313.0-7.0)/299.0,0.0,1.0)
+            .Some(.Drag { device: device.clone(),id: id.clone(),percent: (ratio*100.0+0.5).to_u32(),kind: e.kind })
+        }
+        v.on_key(.Left,ui.Mods {},.Sound { change: ChangeSound { device: device.clone(),channel: id.clone(),percentage: std.num.max(2,value)-2 } })
+        v.on_key(.Right,ui.Mods {},.Sound { change: ChangeSound { device: device.clone(),channel: id.clone(),percentage: std.num.min(value+2,100) } })
+        v.describe_range(value.to_f32(),0.0,100.0,true,true)
+        v.button_box("mute",if channel.muted { tx(s.english,"Выкл","Off") } else { tx(s.english,"Звук","Sound") },.Fill,.Fixed(36.0),if channel.muted { theme.selected } else { theme.normal },.Sound { change: ChangeSound { device: device.clone(),channel: id.clone(),mute: true } })
+    }
+}
+
+priv fn mixer_view(mut v: ui.View<Control>,s: Controls,t: ControlTheme) {
+    let current = tx(s.english,"Выберите устройство","Select device")
+    for dev in s.audio.outputs { if dev.id == s.audio.device { current = dev.name.clone(); break } }
+    v.col("master",ui.Box { pad: ui.Insets.all(15.0),gap: 8.0,style: t.panel }) { mut v =>
+        v.row("device",ui.Box { gap: 10.0,align: .Center }) { mut v =>
+            v.text_box("name",current,.Fill,.Fixed(24.0),t.ink)
+            v.button_styled("pick",if s.show_outputs { tx(s.english,"Готово","Done") } else { tx(s.english,"Выход","Output") },t.normal,.Outputs)
+        }
+        if !s.audio.master.id.is_empty() { sound_channel(mut v,s,s.audio.master,t) }
+        else { v.text("hint",tx(s.english,"Проверьте подключение устройства","Check device connection"),t.dim) }
+    }
+    if s.show_outputs {
+        v.text("title",tx(s.english,"Устройства воспроизведения","Playback devices"),t.ink)
+        pane(mut v,"outputs",ui.Box { h: .Fill,gap: 6.0 },|input| .Pane { input }) { mut v =>
+            for i in 0..s.audio.outputs.len() {
+                let dev = s.audio.outputs[i]
+                v.row_ix(i,ui.Box {}) { mut v =>
+                    v.button_box("choose",dev.name,.Fill,.Fixed(40.0),if dev.id == s.audio.device { t.selected } else { t.normal },.Sound { change: ChangeSound { device: dev.id.clone(),set_output: true } })
+                }
+            }
+        }
+    } else {
+        v.text("title",tx(s.english,"Приложения","Apps"),t.ink)
+        pane(mut v,"apps",ui.Box { h: .Fill,gap: 6.0 },|input| .Pane { input }) { mut v =>
+            if s.audio.apps.is_empty() { v.text("empty",tx(s.english,"Нет звуковых сеансов","No audio sessions"),t.dim) }
+            for i in 0..s.audio.apps.len() {
+                v.col_ix(i,ui.Box { pad: ui.Insets.xy(15.0,9.0),gap: 4.0,style: t.panel }) { mut v =>
+                    sound_channel(mut v,s,s.audio.apps[i],t)
+                }
+            }
+        }
+    }
+    v.row("system",ui.Box { gap: 8.0 }) { mut v =>
+        v.button_styled("devices",tx(s.english,"Параметры звука","Sound settings"),t.normal,.System { action: 33 })
+        v.button_styled("mixer",tx(s.english,"Микшер Windows","Windows mixer"),t.normal,.System { action: 12 })
+        v.button_styled("refresh",tx(s.english,"Обновить","Refresh"),t.normal,.Tick)
+    }
+}
+
+priv fn monitor_plot(english: bool,mut v: ui.View<Control>,a: Monitor,series: Vec<u32>,i: u64,t: ControlTheme) {
+    let value = if series.is_empty() { "…" } else { let percent = series[series.len()-1]; "$percent%" }
+    v.col_ix(i,ui.Box { style: t.panel,pad: ui.Insets.all(14.0),gap: 8.0 }) { mut v =>
+        v.row("top",ui.Box { align: .Center }) { mut v =>
+            v.text_box("title",if i == 0 { tx(english,"Процессор","CPU") } else { tx(english,"Память","Memory") },.Fill,.Fixed(28.0),t.ink)
+            v.text("usage",value,t.heading)
+        }
+        v.canvas_static("plot",ui.Size { w: 400.0,h: 92.0 }) { mut c => plot(mut c,series) }
+        let used = gigabytes(a.used)
+        let total = gigabytes(a.total)
+        v.text("hint",if i == 0 { tx(english,"Последние 60 измерений","Last 60 samples") } else { tx(english,"Занято $used из $total ГиБ","$used of $total GiB used") },t.dim)
+    }
+}
+priv fn monitor_view(mut v: ui.View<Control>,s: Controls,t: ControlTheme) {
+    let a = s.monitor
+    monitor_plot(s.english,mut v,a,a.cpu,0,t)
+    monitor_plot(s.english,mut v,a,a.ram,1,t)
+    v.row("uptime",ui.Box { gap: 12.0,align: .Center }) { mut v =>
+        v.text("name",tx(s.english,"Время работы","Uptime"),t.dim)
+        v.text("time",uptime_text(a.uptime),t.ink)
+    }
+    v.button_styled("taskmgr",tx(s.english,"Диспетчер задач","Task Manager"),t.normal,.System { action: 17 })
+}
+
+priv fn control_draw(_w: ToolWindow,s: Controls,mut v: ui.View<Control>) {
+    control_body(s,mut v)
+    let _placed = place_panes(mut v,s.panes,Tints {},0)
+    place_hint(mut v)
+}
+
+priv fn control_body(s: Controls,mut v: ui.View<Control>) {
+    let base = v.style(ui.Style { bg: .Some(ui.Color.srgb(8,7,9,1.0)) })
+    let t = ControlTheme {
+        ink: v.style(ui.Style { color: .Some(ui.Color.srgb(247,241,242,1.0)),font: ui.Font.sized(14.0,16) })
+        dim: v.style(ui.Style { color: .Some(ui.Color.srgb(183,170,175,1.0)),font: ui.Font.sized(13.0,16) })
+        red: v.style(ui.Style { color: .Some(blood_ink(1.0)),font: ui.Font.sized(14.0,16) })
+        heading: v.style(ui.Style { color: .Some(ui.Color.srgb(247,241,242,1.0)),font: ui.Font.sized(22.0,16) })
+        panel: v.style(ui.Style { bg: .Some(ui.Color.srgb(20,17,20,1.0)),radius: 12.0 })
+        normal: style(mut v,false,s.motion,Tints {})
+        selected: style(mut v,true,s.motion,Tints {})
+    }
+    v.stack("viewport",ui.Box { w: .Fill,h: .Fill }) { mut v =>
+    v.col("tools",ui.Box { h: .Fill,pad: ui.Insets.all(20.0),gap: 12.0,style: base }) { mut v =>
+        v.row("tabs",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+            v.canvas_static("brand",ui.Size { w: 32.0,h: 32.0 },leaf_mark)
+            v.button_styled("mixer",tx(s.english,"Звук","Sound"),if s.page is .Mixer { t.selected } else { t.normal },.Select { page: .Mixer })
+            v.button_styled("system",tx(s.english,"Система","System"),if s.page is .Monitor { t.selected } else { t.normal },.Select { page: .Monitor })
+            v.button_styled("network",tx(s.english,"Сеть","Network"),if s.page is .Network { t.selected } else { t.normal },.Select { page: .Network })
+            v.button_styled("preferences",tx(s.english,"Панель","Bar"),if s.page is .Preferences { t.selected } else { t.normal },.Select { page: .Preferences })
+        }
+        if s.page is .Preferences { preferences_view(s.english,mut v,s.prefs,t) }
+        if s.page is .Network { network_view(mut v,s,t) }
+        if s.page is .Mixer { mixer_view(mut v,s,t) }
+        if s.page is .Monitor { monitor_view(mut v,s,t) }
+        if !s.info.is_empty() { v.text_box("info",notice(s.english,s.info),.Fill,.Fixed(23.0),t.red) }
+    }
+    hints(mut v,s.english,Tints {},s.motion,s.help,"")
+    }
+    align_controls(mut v)
+    v.key(.Escape,ui.Mods {},.Quit)
+    v.key(.F { n: 6 },ui.Mods {},.Select { page: .Preferences })
+    v.key(.F { n: 5 },ui.Mods {},.Tick)
+    v.key(.F { n: 2 },ui.Mods {},.Select { page: .Mixer })
+    v.key(.F { n: 4 },ui.Mods {},.Select { page: .Network })
+    v.key(.F { n: 3 },ui.Mods {},.Select { page: .Monitor })
+}
+
+priv fn run_control(page: Tool) -> u8 needs { Win,Desk,Ole,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Process,ui.WindowHost } {
+    if Ole.init(0) < 0 { return 85 }
+    defer Ole.end()
+    let s = Controls { english: english_ui(),page,motion: animations(),prefs: bar_preferences() }
+    refresh_control(mut s)
+    let font_host: u64 = 0
+    let runner = ui.app.Runner.open<ToolWindow,Control>()
+    defer runner.close()
+    while runner.next(mut s,control_shell,control_draw,|mut s,move msg,mut cmds| control_action(mut s,move msg,mut cmds)) {
+        let hot = hint_target(mut runner,ToolWindow.Panel)
+        if arm_hint(mut s.help,hot) {
+            let seq = s.help.seq
+            let _scheduled = runner.send(mut s,.Panel,.HintReady { seq },|mut _s,move event,mut cmds| {
+                cmds.after(std.time.millis(600),move event)
+            })
+        }
+        let attached = runner.window_handle(.Panel)
+        if font_host != attached { window_faces(attached); font_host = attached }
+        if !s.ready { s.ready = attach_popup(widget_title(),true) }
+    }
+    0
+}

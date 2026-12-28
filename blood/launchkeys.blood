@@ -1,0 +1,130 @@
+namespace leaf
+
+// The hook forwards every physical event. Its queue sees only a Win edge or
+// a cancellation bit, never the character or key used in a chord.
+@target(os: "windows")
+@c_fn("leaf_LaunchKeys")
+pub fn launch_keys(code: i32,msg: u64,data: u64) -> u64 {
+    provide { std.Unsafe } { provide { Win,Desk } {
+        if code == 0 && data != 0 {
+            let k = std.ffi.Ptr.from_raw<u32>(data)
+            let vk = k.read()
+            let flags = k.read_at(2)
+            let down = (flags & 128) == 0
+            let left = Desk.drag_escape(91) < 0
+            let right = Desk.drag_escape(92) < 0
+            if (vk == 91 || vk == 92) && word(data,2) != 0x4c454146 {
+                if !down {
+                    let _ = Desk.thread_post(Win.own_thread(),0x8002,vk.to_u64(),0)
+                } else if !left && !right {
+                    let solo = Desk.drag_escape(16) >= 0 && Desk.drag_escape(17) >= 0 && Desk.drag_escape(18) >= 0
+                    // An unassigned virtual key prevents Explorer treating the
+                    // modifier as a Start request. Never swallow Win down/up.
+                    let _ = Desk.thread_post(Win.own_thread(),0x8001,if solo { vk.to_u64() } else { 0 },0)
+                } else if (vk == 91 && right) || (vk == 92 && left) {
+                    let _ = Desk.thread_post(Win.own_thread(),0x8001,0,0)
+                }
+            } else if (left || right) && down && vk != 232 {
+                let _ = Desk.thread_post(Win.own_thread(),0x8001,0,0)
+            }
+        }
+        Desk.next_key(0,code,msg,data)
+    } }
+}
+
+// RegisterHotKey alone lets Windows toggle the lock before WM_HOTKEY.
+// Consume bare Caps before the OS updates its state. Modified shortcuts
+// pass through, including their release if the modifier is released first.
+@target(os: "windows")
+@c_fn("leaf_CapsKeys")
+pub fn caps_keys(code: i32,msg: u64,data: u64) -> u64 {
+    provide { std.Unsafe } { provide { Win,Desk } {
+        if code == 0 && data != 0 {
+            let k = std.ffi.Ptr.from_raw<u32>(data)
+            if k.read() == 20 {
+                let up = (k.read_at(2) & 128) != 0
+                let modified = Desk.drag_escape(16) < 0 || Desk.drag_escape(17) < 0 || Desk.drag_escape(18) < 0 ||
+                    Desk.drag_escape(91) < 0 || Desk.drag_escape(92) < 0
+                if Desk.drag_escape(20) >= 0 && (up || !modified) {
+                    if Desk.thread_post(Win.own_thread(),0x8003,if up { 0 } else { 1 },0) != 0 { return 1 }
+                }
+            }
+        }
+        Desk.next_key(0,code,msg,data)
+    } }
+}
+
+// Keep the hook responsive even while a shell extension is loading an icon.
+// No Blood heap objects cross threads. Shutdown is tied to the bar window.
+@target(os: "windows")
+@c_fn("leaf_KeyLoop")
+pub fn launch_key_loop(owner: u64) -> u32 {
+    provide { std.Unsafe } { provide { Win,Desk } {
+        let handle: u64 = 0
+        let caps: u64 = 0
+        let held = false
+        let pending: u64 = 0
+        let e = Event {}
+        while Win.get(mut e,0,0,0) > 0 {
+            if e.message == 0x8004 {
+                if e.wp == 0 && handle != 0 {
+                    let _ = Desk.unhook_keys(handle)
+                    handle = 0
+                    pending = 0
+                }
+                if e.lp == 0 && caps != 0 {
+                    let _ = Desk.unhook_keys(caps)
+                    caps = 0
+                    held = false
+                }
+                if e.wp != 0 && handle == 0 {
+                    handle = Desk.hook_keys(13,Desk.key_proc().raw(),Win.module(0),0)
+                    if handle == 0 { let _ = Win.post(owner,0x80b3,0,0) }
+                }
+                if e.lp != 0 && caps == 0 {
+                    caps = Desk.hook_keys(13,Desk.caps_proc().raw(),Win.module(0),0)
+                    if caps == 0 { let _ = Win.post(owner,0x80b3,1,0) }
+                }
+            }
+            if e.message == 0x8003 && caps != 0 {
+                if e.wp != 0 && !held { let _ = Win.post(owner,0x80b4,0,0) }
+                held = e.wp != 0
+            }
+            if e.message == 0x8001 && handle != 0 {
+                pending = e.wp
+                if pending != 0 && Desk.shortcut(2,[1u64,232,0,0,0,1,232|(2u64<<32),0,0,0],40) != 2 { pending = 0 }
+            }
+            if e.message == 0x8002 && handle != 0 {
+                if pending != 0 && pending == e.wp { let _ = Win.post(owner,0x80b1,0,0) }
+                pending = 0
+            }
+        }
+        if caps != 0 { let _ = Desk.unhook_keys(caps) }
+        if handle != 0 { let _ = Desk.unhook_keys(handle) }
+        0
+    } }
+}
+
+priv struct LaunchKeys { thread: u64 = 0,id: Tick = Tick {} }
+
+priv fn set_launch_keys(mut keys: LaunchKeys,bar: u64,launcher: bool,caps: bool) needs { Desk,Win } {
+    let enabled = launcher || caps
+    if enabled && keys.thread == 0 {
+        keys.thread = Desk.key_thread(0,0,Desk.key_loop().raw(),bar,0,mut keys.id)
+        if keys.thread == 0 { let _ = Win.post(bar,0x80b3,2,0); return }
+    }
+    if keys.thread == 0 { return }
+    // A new worker owns a message queue once it enters GetMessage.
+    for _n in 0..15 {
+        if Desk.thread_post(keys.id.value.to_u32(),if enabled { 0x8004 } else { 18 },
+            if launcher { 1 } else { 0 },if caps { 1 } else { 0 }) != 0 {
+            if enabled { return }
+            break
+        }
+        if Desk.wait_event(keys.thread,10) == 0 { break }
+    }
+    if enabled { let _ = Win.post(bar,0x80b3,2,0) }
+    let _ = Desk.wait_event(keys.thread,500)
+    let _ = Win.release(keys.thread)
+    keys = LaunchKeys {}
+}

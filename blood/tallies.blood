@@ -1,0 +1,65 @@
+namespace leaf
+
+@derive(std.Json)
+priv struct Tallies {
+    stamp: i64 = 0
+    revision: u64 = std.u64.MAX
+    totals: Vec<u64> = [0u64,0,0,0,0,0]
+}
+
+priv fn count_link(mut out: Tallies,key: str) {
+    if key.is_empty() { return }
+    let flags = key.byte(0)
+    if flags & 2 != 0 { out.totals[4] += 1; return }
+    if flags & 4 != 0 { out.totals[3] += 1; return }
+    out.totals[0] += 1
+    if flags & 1 != 0 { out.totals[1] += 1 }
+    if flags & 8 != 0 { out.totals[2] += 1 }
+    if key.contains("\nзаписи/") { out.totals[5] += 1 }
+}
+
+priv fn count_catalog(dir: str,rev: u64) -> Tallies needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open("$dir/library.db")?
+    defer bsqlite.Database.close(move db)
+    if vault_header(mut db)?.meta.revision != rev { fail bsqlite.Error.Busy }
+    let out = Tallies { revision: rev }
+    // Only the flag byte and a source marker are needed. Aggregate inside
+    // SQLite instead of copying the entire search corpus into the UI.
+    let rows = db.query("SELECT flags,COUNT(*),SUM(record) FROM (SELECT unicode(substr(terms,1,1)) AS flags,instr(terms,char(10)||'записи/')>0 AS record FROM leaf_search) GROUP BY flags")?
+    for row in rows.rows {
+        let flags = row.vals[0].as_i64() ?? 0
+        let n = (row.vals[1].as_i64() ?? 0).to_u64()
+        if flags & 2 != 0 { out.totals[4] += n; continue }
+        if flags & 4 != 0 { out.totals[3] += n; continue }
+        out.totals[0] += n
+        if flags & 1 != 0 { out.totals[1] += n }
+        if flags & 8 != 0 { out.totals[2] += n }
+        out.totals[5] += (row.vals[2].as_i64() ?? 0).to_u64()
+    }
+    move out
+}
+
+priv fn update_counts(mut s: State) needs { std.sys.Fs,std.sys.Env } {
+    if !(s.page is .Library || s.page is .Pins) || s.capture || !s.visible || s.tally.revision == s.data.revision { return }
+    if s.catalog.active {
+        let dir = folder()
+        let path = "$dir/sidebar-counts-v1.json"
+        let raw = std.sys.Fs.read_text(path) ?? ""
+        if s.stamp != 0 && raw.len() < 1024 && (try std.json.decode<Tallies>(raw)) is .Ok { value: saved } &&
+            saved.stamp == s.stamp && saved.revision == s.data.revision && saved.totals.len() == 6 &&
+            saved.totals[0] == s.catalog.inbox && saved.totals[0]+saved.totals[3]+saved.totals[4] == s.catalog.count {
+            s.tally = move saved
+            return
+        }
+        let .Ok { value: totals } = (try count_catalog(dir,s.data.revision)) else { return }
+        if s.stamp != 0 && version_stamp() == s.stamp {
+            totals.stamp = s.stamp
+            let _cache = try replace_text(path,std.json.encode(totals))
+        }
+        s.tally = move totals
+    } else {
+        let totals = Tallies { revision: s.data.revision }
+        for item in s.data.links { count_link(mut totals,packed_key(item)) }
+        s.tally = move totals
+    }
+}

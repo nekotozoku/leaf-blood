@@ -1,0 +1,93 @@
+namespace leaf
+
+// Compiled into the isolated test executable only. A generated profile
+// must contain the marker and a separate read-only input directory.
+priv fn verify_diary_run(step: str) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Stdio } {
+    let dir = folder()
+    if dir.is_empty() || (std.sys.Fs.read_text("$dir/fixture-ok") ?? "") != "test" { return 121 }
+    let source = "$dir/original"
+    let before = Plan {}
+    inspect_diary(mut before,source)
+    let size = before.days.len()
+    if size == 0 { return 122 }
+    if step == "--proof-import" || step == "--proof-repeat" {
+        let .Some(snapshot) = load_library() else { return 123 }
+        if step == "--proof-import" && snapshot.revision != 0 { return 124 }
+        let id = std.perf.now_ns()
+        let stem = job_stem(dir,id)
+        if (try std.sys.Fs.make_dir_all("$dir/jobs")).is_err() { return 125 }
+        defer discard_scan(stem)
+        let request = ScanInput { revision: snapshot.revision,created: std.sys.Clock.wall().ns,source: source.clone(),diary: true }
+        if (try replace_text("$stem.request",std.json.encode(request))).is_err() { return 126 }
+        if !worker_scan(stem,request).ok { return 127 }
+        let .Ok { value: preview } = try first_preview("$stem.preview",snapshot.revision) else { return 128 }
+        let want = if step == "--proof-import" { size } else { 0u64 }
+        if preview.days.len() != want { return 129 }
+        if (try replace_text("$stem.choices",std.json.encode(selected_items(preview,snapshot.revision)))).is_err() { return 130 }
+        if !worker_apply(stem,request).ok { return 131 }
+    }
+    let .Some(data) = load_library() else { return 132 }
+    if step == "--proof-restore" {
+        if !data.notes.is_empty() || data.last_import != 0 { return 133 }
+        let .Ok { value: old } = try prior_vault("$dir/library.db",data) else { return 134 }
+        let next = move old
+        next.revision = data.revision
+        let saved = persist_with_files(data,mut next)
+        if saved.revision == 0 || !saved.markdown || next.notes.len() != size { return 135 }
+        return 0
+    }
+    if data.notes.len() != size { return 136 }
+    if step == "--proof-repeat" && data.revision != 1 { return 137 }
+    let ai: u64 = 0
+    let summaries: u64 = 0
+    let tags: u64 = 0
+    let full: u64 = 0
+    for entry in data.notes {
+        let date = entry.date
+        let raw = std.sys.Fs.read_text("$source/$date.md") ?? ""
+        if raw != document_text(entry) || (std.sys.Fs.read_text("$dir/notes/$date.md") ?? "") != raw { return 138 }
+        if !daily_formats(entry.frame).is_empty() { ai += 1 }
+        if !daily_field(entry.frame,"summary").is_empty() { summaries += 1 }
+        if !day_tags(entry.frame).is_empty() { tags += 1 }
+        if framed(entry) { full += 1 }
+        if (open_note(date) ?? "") != entry.body { return 139 }
+    }
+    if step == "--proof-reopen" {
+        let _ = export_all(dir,data)
+        let rev = data.revision
+        let archive = std.sys.Fs.read("$dir/export/leaf-$rev.zip") catch { std.sys.IoError { .. } => return 140 }
+        let .Ok { value: json } = try import_zip(archive) else { return 141 }
+        let .Ok { value: restored } = try std.json.decode<Library>(json) else { return 142 }
+        if data != restored { return 143 }
+        let back = Plan {}
+        stage_backup(mut back,restored)
+        let fresh = Library {}
+        apply_plan(mut fresh,back)
+        if fresh.notes.len() != size { return 144 }
+        for i in 0..size {
+            if document_text(fresh.notes[i]) != document_text(data.notes[i]) { return 145 }
+        }
+    }
+    if step == "--proof-undo" {
+        let next = data.clone()
+        undo_import(mut next)
+        let saved = persist_with_files(data,mut next)
+        if saved.revision == 0 || !saved.markdown || !next.notes.is_empty() { return 146 }
+    }
+    if step == "--proof-edit" {
+        let entry = data.notes[0]
+        let date = entry.date
+        let next = "Сохранённая правка / edited"
+        let one = save_one(DayEdit { date: date.clone(),original: entry.body.clone(),body: next.clone() })
+        if one.revision == 0 || !one.markdown { return 147 }
+        let path = "$dir/notes/$date.md"
+        let copy = read_diary_entry(date,std.sys.Fs.read_text(path) ?? "")
+        if copy.body != next || daily_formats(copy.frame) != daily_formats(entry.frame) || daily_field(copy.frame,"raw_sha256") != note_hash(next) { return 148 }
+        if (try replace_text(path,"Внешняя правка")).is_err() { return 149 }
+        let edit = DayEdit { date: date.clone(),original: next.clone(),body: "Записано с закладкой" }
+        let changed = write_from_note("https://example.net/docs",0,edit)
+        if changed.markdown || changed.revision == 0 || (std.sys.Fs.read_text(path) ?? "") != "Внешняя правка" || (open_note(date) ?? "") != edit.body { return 150 }
+    }
+    if (try std.sys.Stdio.write_out("days=$size framed=$full ai=$ai summaries=$summaries tagged=$tags verified=ok\n")).is_err() { return 151 }
+    0
+}

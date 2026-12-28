@@ -1,0 +1,388 @@
+namespace leaf
+
+@derive(Copy)
+priv enum RemoteScreen { Connect,Home,Timeline,Search,Editor,Reader }
+
+@derive(Copy)
+priv enum RemoteOp { Idle,Ping,Stats,Sync,Today,Day,Check,Put,Format,Timeline,Search,Document,Difference }
+
+@derive(Copy)
+pub enum RemoteAction {
+    Environment,Key,Connect,Disconnect,Stop,Tick,Back,Today,OpenDay,Save,Format,Copy,Confirm,Cancel,Discard,
+    Sync,Timeline,Earlier,Later,Search,Hit,Page,Structured,Combine,ComparePage,LeaveDraft
+}
+
+priv struct RemoteDesk {
+    root: str = ""
+    bound: str = ""
+    key: str = ""
+    connected: bool = false
+    modern: bool = false
+    stage: RemoteScreen = .Connect
+    prior: RemoteScreen = .Home
+    op: RemoteOp = .Idle
+    confirm: RemoteOp = .Idle
+    warning: bool = false
+    submitted: bool = false
+    completed: bool = false
+    started: u64 = 0
+    status_code: u64 = 0
+    output: str = ""
+    stats: PhoneStats = PhoneStats { daily_notes: 0,vault_docs: 0 }
+    query: str = ""
+    day: str = ""
+    date_input: str = ""
+    hash: str = ""
+    original: str = ""
+    other_hash: str = ""
+    other_body: str = ""
+    compare_page: u64 = 0
+    body: str = ""
+    structured: str = ""
+    draft: Draft = Draft {}
+    dirty: bool = false
+    start: u64 = 0
+    days: Vec<PhoneNote> = []
+    hits: Vec<PhoneHit> = []
+    document: str = ""
+    title: str = ""
+    article: str = ""
+    page: u64 = 0
+    lines: Vec<TextRow> = []
+}
+
+priv fn remote_msg(action: RemoteAction) -> Msg { .Remote { what: action,index: 0 } }
+
+priv fn begin_remote(mut r: RemoteDesk,op: RemoteOp) {
+    r.op = op
+    r.confirm = .Idle
+    r.warning = false
+    r.output = ""
+    r.status_code = 0
+    r.completed = false
+    r.submitted = false
+    r.started = std.perf.now_ns()
+}
+
+priv fn remote_pair(mut r: RemoteDesk,url: str,key: str) -> bool {
+    let endpoint = remote_base(url)
+    if endpoint.is_empty() || !remote_key_valid(key) { return false }
+    r.root = endpoint.clone()
+    r.bound = endpoint.clone()
+    r.key = key.clone()
+    true
+}
+
+priv fn remote_text(mut r: RemoteDesk,slot: u64,value: str) {
+    if !(r.op is .Idle) { return }
+    r.confirm = .Idle
+    if slot == 18 && !r.connected {
+        if remote_base(value) != r.bound { r.key = ""; r.bound = "" }
+        r.root = clip(value,350)
+    } else if slot == 19 { r.query = clip(value,2000) }
+    else if slot == 20 { r.date_input = clip(value,30) }
+}
+
+priv fn combined_versions(base: str,mine: str,theirs: str) -> str {
+    if mine == theirs || mine == base { return theirs.clone() }
+    if theirs == base { return mine.clone() }
+    if !base.is_empty() && mine.starts_with(base) && theirs.starts_with(base) {
+        let added = mine[base.len()..mine.len()]
+        if !added.trim().is_empty() && theirs.ends_with(added) { return theirs.clone() }
+        return if added.starts_with("\n") { "$theirs$added" } else { "$theirs\n$added" }
+    }
+    if theirs.is_empty() { return mine.clone() }
+    "$theirs\n\n---\n\n$mine"
+}
+
+priv fn remote_note_reply(mut r: RemoteDesk,op: RemoteOp,raw: str) -> str {
+    let .Ok { value: row } = (try std.json.decode<PhoneNote>(raw)) else { return "Сервер вернул неполную запись" }
+    if !valid_day(row.date) || (!(op is .Today) && row.date != r.day) || row.raw_content.len() > 4194304 ||
+        row.raw_hash != note_hash(row.raw_content) { return "Дата или контрольная сумма не совпала. Текст сохранён на экране." }
+    if op is .Check || op is .Difference {
+        if row.raw_hash != r.hash || normalize_note(row.raw_content) != r.original {
+            r.other_hash = row.raw_hash.clone()
+            r.other_body = normalize_note(row.raw_content)
+            r.compare_page = 0
+            r.warning = true
+            return "На сервере другая версия. Объединение можно проверить до отправки."
+        }
+        if op is .Difference { return "На сервере прежняя версия. Повторите сохранение." }
+        begin_remote(mut r,.Put)
+        return ""
+    }
+    if op is .Put && normalize_note(row.raw_content) != r.body { return "Сервер вернул другой текст. Скопируйте свою версию." }
+    r.other_hash = ""
+    r.other_body = ""
+    r.day = row.date.clone()
+    r.date_input = row.date.clone()
+    r.hash = row.raw_hash.clone()
+    r.original = normalize_note(row.raw_content)
+    r.body = r.original.clone()
+    r.structured = if (row.formatted_raw_hash ?? "") == row.raw_hash { row.formatted_content ?? "" } else { "" }
+    if !(op is .Put) { r.draft = Draft {} }
+    r.dirty = false
+    r.stage = .Editor
+    r.page = 0
+    if op is .Put { "Записано на сервере" } else { "Удалённая заметка   ·   Ctrl+S для сохранения" }
+}
+
+priv fn remote_read(mut r: RemoteDesk,title: str,text: str) {
+    r.title = title.clone()
+    r.article = text.clone()
+    r.lines = wrap_note(text,74)
+    r.page = 0
+    r.stage = .Reader
+}
+
+priv fn settle_remote(mut r: RemoteDesk) -> str {
+    let op = r.op
+    let code = r.status_code
+    let raw = r.output.clone()
+    begin_remote(mut r,.Idle)
+    if code != 200 {
+        if (code == 409 || code == 412) && op is .Put { begin_remote(mut r,.Difference); return "" }
+        return match code {
+            401 | 403 => "Доступ отклонён. Проверьте ключ и срок сеанса."
+            404 => "Запись недоступна. Повторите поиск."
+            409 | 412 => "На сервере другая версия. Текст остался в редакторе."
+            0 => "Сервер не ответил. Проверьте адрес, доступ и размер записи."
+            _ => "Запрос отклонён   ·   HTTP $code"
+        }
+    }
+    let bad = "Не удалось прочитать ответ сервера"
+    match op {
+        .Idle => ""
+        .Ping => {
+            let node = std.json.Cursor.new(raw)
+            if !(node.bool_or("ok",false) ?? false) { return bad }
+            let version = node.str_or("version","") ?? ""
+            r.modern = (version == "0.7.0" || version == "0.8.0" || version == "0.8.1" || version == "0.8.2" || version == "0.8.3" || version == "0.8.4" || version == "0.8.5" || version == "0.8.6" || version == "0.8.7" || version == "0.8.8" || version == "0.8.9" || version == "0.8.10" || version == "0.9.0" || version == "0.9.1" || version == "0.9.2" || version == "0.9.3" || version == "0.9.4" || version == "0.9.5") && (node.str_or("host","") ?? "") == "Leaf"
+            r.connected = true
+            r.stage = .Home
+            begin_remote(mut r,.Stats)
+            ""
+        }
+        .Stats | .Sync => {
+            let .Ok { value: saved } = (try std.json.decode<PhoneStats>(raw)) else { return bad }
+            r.stats = saved
+            if op is .Sync { "Данные сервера обновлены" } else { "Подключено" }
+        }
+        .Today | .Day | .Check | .Put | .Difference => remote_note_reply(mut r,op,raw)
+        .Format => {
+            if !(std.json.Cursor.new(raw).bool_or("started",false) ?? false) { return "Заметка не требует разбора" }
+            if r.modern { begin_remote(mut r,.Day) }
+            "Запрос на разбор принят"
+        }
+        .Timeline => {
+            let .Ok { value: days } = (try std.json.decode<Vec<PhoneNote>>(raw)) else { return bad }
+            for d in days { if !valid_day(d.date) { return bad } }
+            r.days = move days
+            r.stage = .Timeline
+            if r.days.is_empty() { "Нет более ранних записей" } else { "" }
+        }
+        .Search => {
+            let .Ok { value: hits } = (try std.json.decode<Vec<PhoneHit>>(raw)) else { return bad }
+            r.hits = move hits
+            r.stage = .Search
+            if r.hits.is_empty() { "Нет совпадений" } else { "" }
+        }
+        .Document => {
+            let .Ok { value: doc } = (try std.json.decode<PhoneDoc>(raw)) else { return bad }
+            if doc.path != r.document || doc.content.len() > 4194304 { return "Документ изменился. Повторите поиск." }
+            r.prior = .Search
+            remote_read(mut r,doc.title,doc.content)
+            ""
+        }
+    }
+}
+
+priv fn release_remote(mut s: State) {
+    s.remote = RemoteDesk {}
+    s.status = ""
+}
+
+priv fn remote_guard(mut s: State,msg: Msg) -> bool {
+    if !(s.page is .Remote) { return true }
+    let leaving = msg is .Closing || msg is .Exit || msg is .QuickNote || msg is .Go { .. } || msg is .Backups ||
+        msg is .Filter { .. } || msg is .ShowLink { .. } || msg is .Date { .. } ||
+        msg is .Search
+    if !leaving { return true }
+    if s.remote.dirty { s.remote.warning = true; s.status = "Есть несохранённые изменения на другом компьютере"; return false }
+    release_remote(mut s)
+    true
+}
+
+priv fn remote_edit(mut s: State,move action: WriteAction,grid: Paper,mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    if !(s.remote.stage is .Editor) || !(s.remote.op is .Idle) || s.remote.warning || !(s.remote.confirm is .Idle) { return }
+    let edit = State { page: .Remote,host: s.host,note: s.remote.body.clone(),draft: s.remote.draft.clone() }
+    edit_draft(mut edit,move action,grid,mut cmds)
+    if edit.dirty {
+        s.remote.body = edit.note.clone()
+        s.remote.dirty = s.remote.body != s.remote.original
+        s.remote.structured = ""
+        s.status = if s.remote.dirty { "Изменения не отправлены   ·   Ctrl+S для сохранения" } else { "Сохранённая версия" }
+    } else if !edit.status.is_empty() { s.status = edit.status.clone() }
+    s.remote.draft = move edit.draft
+}
+
+priv fn remote_action(mut s: State,what: RemoteAction,index: u64) needs { std.sys.Env,ui.WindowHost } {
+    if !(s.page is .Remote) && !(device_settings(s) && (what is .Key || what is .Environment || what is .Connect)) { return }
+    if what is .Tick {
+        if !(s.remote.op is .Idle) && s.remote.completed { s.status = settle_remote(mut s.remote) }
+        return
+    }
+    if what is .Stop {
+        begin_remote(mut s.remote,.Idle)
+        s.status = "Ожидание остановлено. Перед повторной записью проверьте состояние на сервере."
+        return
+    }
+    if !(s.remote.op is .Idle) { return }
+    if what is .Copy {
+        let data = if s.remote.stage is .Reader { s.remote.article.clone() }
+            else { s.remote.body.clone() }
+        s.status = if !data.is_empty() && ui.engine.host_clipboard_write(s.host,data) { "Скопировано" } else { "Нет текста для копирования" }
+        return
+    }
+    if what is .Cancel { s.remote.confirm = .Idle; s.remote.warning = false; s.status = ""; return }
+    if what is .LeaveDraft && s.remote.warning {
+        s.remote.other_hash = ""
+        s.remote.other_body = ""
+        s.status = ""
+        return
+    }
+    if what is .ComparePage && s.remote.warning { s.remote.compare_page = index; return }
+    if what is .Combine && s.remote.warning && !s.remote.other_hash.is_empty() {
+        let joined = combined_versions(s.remote.original,s.remote.body,s.remote.other_body)
+        s.remote.original = s.remote.other_body.clone()
+        s.remote.hash = s.remote.other_hash.clone()
+        s.remote.body = move joined
+        s.remote.dirty = s.remote.body != s.remote.original
+        s.remote.draft = Draft {}
+        s.remote.warning = false
+        s.remote.other_hash = ""
+        s.remote.other_body = ""
+        s.status = "Проверьте объединённый текст. Для отправки нажмите Ctrl+S."
+        return
+    }
+    if what is .Discard && s.remote.warning {
+        s.remote.body = s.remote.original.clone()
+        s.remote.draft = Draft {}
+        s.remote.other_hash = ""
+        s.remote.other_body = ""
+        s.remote.dirty = false
+        s.remote.warning = false
+        s.remote.stage = .Home
+        s.status = "Изменения отменены"
+        return
+    }
+    if s.remote.dirty && !(what is .Save || what is .Confirm) {
+        s.remote.warning = true
+        s.status = "Сначала сохраните удалённую заметку"
+        return
+    }
+    s.status = ""
+    if what is .Disconnect { release_remote(mut s); return }
+    if what is .Back {
+        if !(s.remote.confirm is .Idle) || s.remote.warning { s.remote.confirm = .Idle; s.remote.warning = false; return }
+        if s.remote.stage is .Editor || s.remote.stage is .Reader {
+            s.remote.stage = s.remote.prior
+            if s.remote.stage is .Editor { s.remote.prior = .Home }
+        } else if s.remote.connected && !(s.remote.stage is .Home) { s.remote.stage = .Home }
+        else { release_remote(mut s); s.page = .Settings }
+        return
+    }
+    if !s.remote.connected {
+        if what is .Environment {
+            let url = std.sys.Env.var("LEAF_REMOTE_URL") ?? ""
+            let key = std.sys.Env.var("LEAF_REMOTE_TOKEN") ?? ""
+            if !remote_pair(mut s.remote,url,key) { s.status = "Проверьте LEAF_REMOTE_URL и LEAF_REMOTE_TOKEN" }
+        } else if what is .Key {
+            let key = ui.engine.host_clipboard_read(s.host) ?? ""
+            let url = s.remote.root.clone()
+            if !remote_pair(mut s.remote,url,key.trim()) { s.status = "Сначала введите адрес сервера и скопируйте его ключ" }
+        } else if what is .Connect {
+            if s.remote.bound.is_empty() || remote_config(RemoteDesk { root: s.remote.root.clone(),bound: s.remote.bound.clone(),key: s.remote.key.clone(),op: .Ping }).is_empty() {
+                s.status = "Укажите адрес и ключ из одного сеанса"
+                return
+            }
+            s.pairing = ""
+            s.page = .Remote
+            begin_remote(mut s.remote,.Ping)
+        }
+        return
+    }
+    if what is .Confirm && !(s.remote.confirm is .Idle) {
+        let op = s.remote.confirm
+        begin_remote(mut s.remote,op)
+        return
+    }
+    if what is .Today { s.remote.prior = .Home; begin_remote(mut s.remote,.Today) }
+    if what is .OpenDay {
+        let d = if s.remote.stage is .Timeline && index < s.remote.days.len() { s.remote.days[index].date.clone() } else { s.remote.date_input.trim() }
+        if !valid_day(d) { s.status = "Введите дату в формате ГГГГ-ММ-ДД"; return }
+        s.remote.prior = s.remote.stage
+        s.remote.day = d.clone()
+        begin_remote(mut s.remote,.Day)
+    }
+    if what is .Save && s.remote.stage is .Editor {
+        if !s.remote.dirty { s.status = "Изменений нет"; return }
+        if s.remote.body.trim().is_empty() { s.status = "Очистка доступна только на исходном компьютере"; return }
+        if s.remote.body.len() > 1000000 { s.status = "Запись больше 1 МБ. Скопируйте текст и сохраните на исходном компьютере."; return }
+        if !s.remote.modern { s.remote.confirm = .Check; return }
+        begin_remote(mut s.remote,.Check)
+    }
+    if what is .Format {
+        if !s.remote.modern { s.status = "Сервер не поддерживает локальное форматирование"; return }
+        s.remote.confirm = .Format
+    }
+    if what is .Sync { s.remote.confirm = .Sync }
+    if what is .Timeline || what is .Earlier || what is .Later {
+        if what is .Timeline { s.remote.start = 0 }
+        if what is .Earlier { s.remote.start = std.num.min(s.remote.start+12,1000000) }
+        if what is .Later { s.remote.start -= std.num.min(s.remote.start,12) }
+        begin_remote(mut s.remote,.Timeline)
+    }
+    if what is .Search {
+        if s.remote.query.trim().is_empty() { s.status = "Введите запрос"; return }
+        begin_remote(mut s.remote,.Search)
+    }
+    if what is .Hit && index < s.remote.hits.len() {
+        let item = s.remote.hits[index].clone()
+        s.remote.prior = .Search
+        if item.kind == "daily" {
+            let day = item.date ?? ""
+            if !valid_day(day) { s.status = "Нет даты источника"; return }
+            s.remote.day = day.clone()
+            begin_remote(mut s.remote,.Day)
+        } else if item.kind == "vault" && !item.path.is_empty() {
+            s.remote.document = item.path.clone()
+            begin_remote(mut s.remote,.Document)
+        } else { s.status = "Неизвестный тип источника" }
+    }
+    if what is .Structured {
+        let value = s.remote.structured.clone()
+        let title = s.remote.day.clone()
+        s.remote.prior = s.remote.stage
+        remote_read(mut s.remote,title,value)
+    }
+    if what is .Page { s.remote.page = index }
+}
+
+test "remote save re-reads the exact day and preserves dirty text when the server changed" {
+    let raw = "Обновление на сервере"
+    let note = PhoneNote { date: "2026-03-19",file_path: "",raw_content: raw.clone(),raw_hash: note_hash(raw) }
+    let r = RemoteDesk { day: "2026-03-19",body: "мой текст",original: "старая версия",hash: note_hash("старая версия"),dirty: true }
+    assert remote_note_reply(mut r,.Check,std.json.encode(note)).contains("другая версия")
+    assert r.body == "мой текст" && r.dirty && r.op is .Idle && r.warning && r.other_body == raw
+    r.original = raw.clone()
+    r.hash = note_hash(raw)
+    assert remote_note_reply(mut r,.Check,std.json.encode(note)).is_empty() && r.op is .Put
+    assert r.original == raw && r.body == "мой текст"
+}
+
+test "concurrent appends preserve the common diary once, unrelated edits keep both versions" {
+    assert combined_versions("День","День\nДом","День\nПарк") == "День\nПарк\nДом"
+    assert combined_versions("Первый","Новый","Другой") == "Другой\n\n---\n\nНовый"
+    assert combined_versions("А","Б","Б") == "Б"
+}

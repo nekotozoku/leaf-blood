@@ -1,0 +1,393 @@
+namespace leaf
+
+// All IDs in a preview are local to the preview. Resolve them once, so a
+// collection imported into a different library can never capture an old ID.
+priv fn enabled_folder(plan: Plan,i: u64) -> bool {
+    i < plan.groups.len() && !(plan.off.get(i) ?? false)
+}
+
+priv fn has_group(p: Plan,index: u64) -> bool {
+    if row_folders(p,index).is_empty() { return true }
+    for ref in row_folders(p,index) {
+        if ref.folder > 0 && enabled_folder(p,ref.folder-1) { return true }
+    }
+    false
+}
+
+priv fn apply_exclusions(mut p: Plan) {
+    if p.muted.is_empty() { return }
+    for i in 0..p.muted.len() { let _ = p.off.insert(p.muted[i],true) }
+    for j in 0..plan_count(p) {
+        if !has_group(p,j) { pick_row(mut p,j,false) }
+    }
+}
+
+priv fn toggle_group(mut p: Plan,i: u64) {
+    if i >= p.groups.len() { return }
+    let off = enabled_folder(p,i)
+    let name = p.groups[i].name.clone()
+    let prefix = "$name / "
+    let affected = Set.new<u64>()
+    for k in 0..p.groups.len() {
+        if k != i && !p.groups[k].name.starts_with(prefix) { continue }
+        if k != i && !off && p.muted.contains(k) && !p.muted.contains(i) { continue }
+        let _ = p.off.insert(k,off)
+        if off { p.groups[k].pinned = false }
+        let _ = affected.insert(k+1)
+    }
+    for j in 0..plan_count(p) {
+        let changes = for ref in row_folders(p,j) {
+            if affected.contains(ref.folder) { break true }
+        } else { false }
+        if !changes { continue }
+        if !off { pick_row(mut p,j,true) }
+        else if !has_group(p,j) { pick_row(mut p,j,false) }
+    }
+}
+
+priv fn include_empty(plan: Plan) -> bool {
+    plan.all && plan.chosen == plan_count(plan)
+}
+
+priv fn can_import(plan: Plan) -> bool {
+    if plan.chosen != 0 || count_days(plan) != 0 { return true }
+    for i in 0..plan.groups.len() {
+        if enabled_folder(plan,i) && (plan.groups[i].pinned || include_empty(plan)) { return true }
+    }
+    false
+}
+
+priv fn selected_groups(p: Plan) -> Vec<bool> {
+    let used = Vec.filled<bool>(p.groups.len(),false)
+    for i in 0..p.groups.len() {
+        if enabled_folder(p,i) && (include_empty(p) || p.groups[i].pinned) { used[i] = true }
+    }
+    for i in 0..plan_count(p) {
+        if !selected(p,i) { continue }
+        for ref in row_folders(p,i) {
+            if ref.folder > 0 && enabled_folder(p,ref.folder-1) { used[ref.folder-1] = true }
+        }
+    }
+    used
+}
+
+priv struct Resolution {
+    dirty: bool = false
+    restore_ids: bool = false
+    groups: Vec<u64> = []
+    items: Vec<u64> = []
+}
+
+priv fn resolve_folders(mut lib: Library,p: Plan,batch: u64,mut ids: Resolution) {
+    let names = Map.new<str,u64>()
+    for i in 0..lib.folders.len() { let _ = names.insert(lib.folders[i].name.clone(),i) }
+    let used = selected_groups(p)
+    for i in 0..p.groups.len() {
+        if !used[i] { ids.groups.push(0); continue }
+        let f = p.groups[i]
+        let index = names.get(f.name) ?? lib.folders.len()
+        if index == lib.folders.len() {
+            let id = if ids.restore_ids && f.id != 0 { f.id } else { take_id(mut lib) }
+            lib.folders.push(Collection { id,name: f.name.clone(),batch })
+            let _ = names.insert(f.name.clone(),index)
+            ids.dirty = true
+        }
+        if f.pinned && !lib.folders[index].pinned {
+            lib.folders[index].pinned = true
+            lib.folders[index].pin_batch = batch
+            ids.dirty = true
+        }
+        ids.groups.push(lib.folders[index].id)
+    }
+}
+
+priv fn merge_refs(mut entry: Link,plan: Plan,row: Link,groups: Vec<u64>,batch: u64) -> bool {
+    let changed = false
+    for ref in row.origins {
+        if record_origin(mut entry,SourceRef { batch,..ref.clone() }) { changed = true }
+    }
+    if row.origins.is_empty() && !row.source.is_empty() {
+        if record_origin(mut entry,SourceRef { path: row.source.clone(),batch }) { changed = true }
+        for source in row.sources {
+            if record_origin(mut entry,SourceRef { path: source.clone(),batch }) { changed = true }
+        }
+    }
+    let primary = entry.group.is_empty()
+    for ref in row.members {
+        if ref.folder == 0 || ref.folder > groups.len() { continue }
+        let pos = ref.folder-1
+        let actual = groups[pos]
+        if actual == 0 { continue }
+        let name = plan.groups[pos].name
+        if join_folder(mut entry,actual,name,batch) { changed = true }
+        if primary && name == row.group { entry.group = name.clone() }
+    }
+    if !entry.trashed {
+        if row.pinned && !entry.pinned { entry.pinned = true; entry.pin_batch = batch; changed = true }
+        if entry.candidate && (!row.candidate || row.pinned) {
+            entry.candidate = false
+            entry.confirmed_batch = batch
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn resolve_links(mut lib: Library,plan: Plan,batch: u64,mut ids: Resolution) {
+    let known = Map.new<str,u64>()
+    for i in 0..lib.links.len() { let _ = known.insert(lib.links[i].url.clone(),i) }
+    for i in 0..plan.rows.len() {
+        if !selected(plan,i) { ids.items.push(0); continue }
+        let row = plan.rows[i]
+        let j = known.get(row.url) ?? lib.links.len()
+        if j == lib.links.len() {
+            let id = if ids.restore_ids && row.id != 0 { row.id } else { take_id(mut lib) }
+            let entry = Link {
+                id,batch,url: row.url.clone(),original: row.original.clone(),pinned: false
+                title: row.title.clone(),tags: row.tags.clone(),description: row.description.clone()
+                created: row.created,changed: row.changed,candidate: row.candidate && !row.pinned
+            }
+            lib.links.push(move entry)
+            let _ = known.insert(row.url.clone(),j)
+            ids.dirty = true
+        }
+        if merge_refs(mut lib.links[j],plan,row,ids.groups,batch) { ids.dirty = true }
+        ids.items.push(lib.links[j].id)
+    }
+}
+
+priv fn append_pins(mut lib: Library,plan: Plan,ids: Resolution) {
+    for pin in plan.ordered {
+        let i = pin.index
+        if pin.folder {
+            if i < ids.groups.len() && ids.groups[i] != 0 && plan.groups[i].pinned { lib.order.push(ids.groups[i]) }
+        } else if i < ids.items.len() && ids.items[i] != 0 && plan.rows[i].pinned {
+            lib.order.push(ids.items[i])
+        }
+    }
+}
+
+pub fn apply_plan(mut lib: Library,plan: Plan) {
+    if !can_import(plan) || lib.revision >= 0x7ffffffffffffffe { return }
+    let batch = lib.revision+1
+    let ids = Resolution {
+        restore_ids: plan.archive_next > 0 && lib.links.is_empty() && lib.folders.is_empty() && lib.next_id == 1
+    }
+    if ids.restore_ids { lib.next_id = plan.archive_next }
+    resolve_folders(mut lib,plan,batch,mut ids)
+    resolve_links(mut lib,plan,batch,mut ids)
+    let dates = Set.new<str>()
+    for day in lib.notes { let _ = dates.insert(day.date.clone()) }
+    for i in 0..plan.days.len() {
+        if !include_day(plan,i) { continue }
+        let day = plan.days[i]
+        if dates.insert(day.date.clone()) { lib.notes.push(Entry { batch,..day.clone() }); ids.dirty = true }
+    }
+    if !ids.dirty { return }
+    append_pins(mut lib,plan,ids)
+    normalize_order(mut lib)
+    lib.last_import = batch
+}
+
+priv fn reset_sources(mut row: Link) {
+    let origins = std.mem.take(mut row.origins)
+    row.source = ""
+    row.sources = []
+    for src in origins { let _stored = record_origin(mut row,src) }
+}
+
+pub fn undo_import(mut lib: Library) {
+    let batch = lib.last_import
+    if batch == 0 { return }
+    lib.links.retain { row => row.batch != batch }
+    lib.notes.retain { day => day.batch != batch }
+    let names = Map.new<u64,str>()
+    let keep = Set.new<u64>()
+    for f in lib.folders { let _ = names.insert(f.id,f.name.clone()) }
+    for i in 0..lib.links.len() {
+        if lib.links[i].pin_batch == batch { lib.links[i].pinned = false; lib.links[i].pin_batch = 0 }
+        if lib.links[i].confirmed_batch == batch { lib.links[i].candidate = true; lib.links[i].confirmed_batch = 0 }
+        let n_sources = lib.links[i].origins.len()
+        lib.links[i].origins.retain { src => src.batch != batch }
+        if lib.links[i].origins.len() != n_sources { reset_sources(mut lib.links[i]) }
+        let n_members = lib.links[i].members.len()
+        lib.links[i].members.retain { m => m.batch != batch }
+        let primary = false
+        for ref in lib.links[i].members {
+            let _ = keep.insert(ref.folder)
+            if (names.get(ref.folder) ?? "") == lib.links[i].group { primary = true }
+        }
+        if !primary && n_members != lib.links[i].members.len() {
+            let id = if lib.links[i].members.is_empty() { 0u64 } else { lib.links[i].members[0].folder }
+            lib.links[i].group = names.get(id) ?? ""
+        }
+    }
+    lib.folders.retain { f => f.batch != batch || keep.contains(f.id) }
+    for i in 0..lib.folders.len() {
+        if lib.folders[i].pin_batch == batch { lib.folders[i].pinned = false; lib.folders[i].pin_batch = 0 }
+        if lib.folders[i].batch == batch { lib.folders[i].batch = 0 }
+    }
+    normalize_order(mut lib)
+    lib.last_import = 0
+}
+
+// The archive must already pass decode/reconcile. Preserve its exact keys
+// only on first import into a pristine library. In a merge match by URL and
+// folder name, keeping local edits, new IDs, and the user's existing order.
+priv fn stage_backup(mut p: Plan,backup: Library) {
+    if p.groups.is_empty() && p.rows.is_empty() { p.archive_next = backup.next_id }
+    else { p.archive_next = 0 }
+    for day in backup.notes { stage_record(mut p,day.clone()) }
+    let references = Map.new<u64,ImportedPin>()
+    for f in backup.folders {
+        let local = stage_group(mut p,f.name)
+        if local == 0 { skipped(mut p,"Leaf",0,"Неверная папка"); continue }
+        p.groups[local-1].id = f.id
+        p.groups[local-1].pinned = f.pinned
+        let _ = references.insert(f.id,ImportedPin { folder: true,index: local-1 })
+    }
+    for link in backup.links {
+        if link.trashed { skipped(mut p,"Leaf",0,"Запись в корзине"); continue }
+        if sensitive(link.url) { skipped(mut p,"Leaf",0,"Закрытая или временная ссылка"); continue }
+        let i = p.index.get(link.url) ?? p.rows.len()
+        if i >= 100000 { skipped(mut p,"Leaf",0,"Лимит адресов"); continue }
+        if i == p.rows.len() {
+            if p.seen.contains(link.url) { p.duplicates += 1; p.reused += 1 }
+            let _ = p.index.insert(link.url.clone(),i)
+            let raw = if address(link.original) == link.url { link.original.clone() } else { link.url.clone() }
+            let row = Link {
+                id: link.id,original: move raw,url: link.url.clone(),title: link.title.clone(),pinned: link.pinned
+                group: link.group.clone(),created: link.created,changed: link.changed
+                tags: link.tags.clone(),description: link.description.clone(),candidate: link.candidate
+            }
+            p.rows.push(move row)
+            p.chosen += 1
+        } else { p.duplicates += 1 }
+        for ref in link.members {
+            if (try references.get(ref.folder)) is .Ok { value: target } && target.folder {
+                let name = p.groups[target.index].name.clone()
+                let _joined = join_folder(mut p.rows[i],target.index+1,name,0)
+            }
+        }
+        for src in link.origins {
+            let _stored = record_origin(mut p.rows[i],SourceRef { batch: 0,..src.clone() })
+        }
+        let _ = references.insert(link.id,ImportedPin { folder: false,index: i })
+    }
+    for key in backup.order {
+        if (try references.get(key)) is .Ok { value: item } { p.ordered.push(item) }
+    }
+}
+
+test "import merges new sources into an existing link and undo reverts only new relationships" {
+    let lib = Library { revision: 3 }
+    assert add(mut lib,"https://a.org/docs","Моё название",false)
+    let id = lib.links[0].id
+    assert place_in(mut lib,0,"Личное",0)
+    assert note_source(mut lib,"https://a.org/docs","2025-11-01")
+    let before = lib.links[0].clone()
+    let p = begin_plan(lib)
+    candidate(mut p,"https://a.org/docs","Заменить?",Origin { group: "Дизайн",source: "a.md",line: 7 })
+    candidate(mut p,"https://A.ORG:443/docs","",Origin { group: "Работа",source: "b.txt",line: 23 })
+    p.rows[0].pinned = true
+    assert p.reused == 1 && p.rows.len() == 1 && p.duplicates == 2
+    apply_plan(mut lib,p)
+    assert lib.links.len() == 1 && lib.links[0].members.len() == 3 && lib.links[0].origins.len() == 3
+    assert lib.links[0].id == id && lib.links[0].title == "Моё название" && lib.order[0] == id
+    assert lib.last_import == 4 && lib.links[0].origins[2].line == 23
+    lib.revision = 4
+    let snapshot = lib.clone()
+    apply_plan(mut lib,p)
+    assert lib == snapshot
+    undo_import(mut lib)
+    assert lib.links[0] == before && lib.folders.len() == 1 && lib.order.is_empty()
+}
+
+test "restoring into an empty library preserves IDs, empty groups, deep membership, provenance and pin order" {
+    let lib = Library { next_id: 73 }
+    let a = make_folder(mut lib,"Работа",0)
+    let b = make_folder(mut lib,"Работа / Код",0)
+    let empty = make_folder(mut lib,"Позже",0)
+    assert add(mut lib,"HTTPS://Example.org:443/Путь","Справка",true)
+    let id = lib.links[0].id
+    lib.links[0].tags = "чтение"
+    lib.links[0].created = 412
+    lib.links[0].changed = 862
+    assert place_in(mut lib,0,"Работа",0)
+    assert place_in(mut lib,0,"Работа / Код",0)
+    assert record_origin(mut lib.links[0],SourceRef { path: "a.md",line: 3,kind: "text",context: "Справка по Leaf" })
+    lib.folders[2].pinned = true
+    lib.order = [empty,id]
+    assert reconcile(mut lib)
+    let plan = Plan {}
+    parse_backup(mut plan,std.json.encode(lib))
+    let copy = Library {}
+    apply_plan(mut copy,plan)
+    assert copy.order == lib.order && copy.folders.len() == 3 && copy.next_id == lib.next_id
+    assert copy.links[0].id == id && copy.links[0].created == 412 && copy.links[0].changed == 862
+    assert copy.links[0].origins[0].context == "Справка по Leaf" && copy.links[0].tags == "чтение"
+    assert member(copy.links[0],a) && member(copy.links[0],b) && copy.links[0].original == lib.links[0].original
+    assert reconcile(mut copy)
+    undo_import(mut copy)
+    assert copy.links.is_empty() && copy.folders.is_empty() && copy.order.is_empty()
+    let merge = Library { next_id: 73 }
+    assert add(mut merge,"https://b.org/","Другая запись",true)
+    apply_plan(mut merge,plan)
+    assert merge.order.len() == 3 && merge.order[0] == 73 && merge.links[1].id != merge.links[0].id
+    assert collection_id(merge,"Работа") != 73 && reconcile(mut merge)
+}
+
+test "Brave imports keep folder structure without pinning links or groups" {
+    let p = Plan {}
+    parse_brave(mut p,r#"{"roots":{"bookmark_bar":{"name":"Панель","children":[{"name":"A","url":"https://a.org"},{"name":"Tools","children":[{"name":"Внутри","url":"https://b.org"}]},{"name":"C","url":"https://c.org"}]},"other":{"name":"Other","children":[{"name":"D","url":"https://d.org"}]}}}"#)?
+    let lib = Library {}
+    apply_plan(mut lib,p)
+    assert lib.links.len() == 4 && collection_id(lib,"Панель / Tools") != 0
+    assert lib.order.is_empty()
+    for item in lib.links { assert !item.pinned }
+    for group in lib.folders { assert !group.pinned }
+    toggle_group(mut p,1)
+    assert !selected(p,1) && p.chosen == 3
+}
+
+test "HTML import walks nested folders, skips excluded branches and restores the parent" {
+    let p = Plan {}
+    parse_html(mut p,r#"<DL><H3>Дом</H3><DL><H3>Код</H3><DL><a HrEf = 'https://a.org'>A</a></DL><DT><A HREF="https://a.org/">B</A><H3>Корзина браузера</H3><DL><A HREF="https://b.org">old</A></DL></DL></DL>"#,"Safari")
+    assert p.groups.len() == 2 && p.groups[1].name == "Дом / Код" && p.skipped == 1
+    assert p.rows.len() == 1 && p.rows[0].members.len() == 2 && p.rows[0].origins.len() == 2
+    toggle_group(mut p,0)
+    assert !selected(p,0)
+    toggle_group(mut p,1)
+    assert selected(p,0)
+    let lib = Library {}
+    apply_plan(mut lib,p)
+    assert lib.folders.len() == 1 && lib.links[0].group == "Дом / Код"
+}
+
+test "rollback keeps edited records and a folder adopted by a local bookmark" {
+    let p = Plan {}
+    candidate(mut p,"https://a.org","A",Origin { group: "Проект",source: "README.md" })
+    let lib = Library { revision: 8 }
+    apply_plan(mut lib,p)
+    lib.links[0].batch = 0
+    lib.links[0].title = "Уточнение"
+    assert add(mut lib,"https://b.org","B",true)
+    assert place_in(mut lib,1,"Проект",0)
+    undo_import(mut lib)
+    assert lib.folders.len() == 1 && lib.folders[0].batch == 0 && lib.links.len() == 2
+    assert lib.links[0].title == "Уточнение" && lib.links[0].group.is_empty() && lib.links[0].source.is_empty()
+    assert lib.links[1].group == "Проект" && reconcile(mut lib)
+}
+
+test "a Brave trash folder is reviewable only by choice, even with bulk picks" {
+    let p = Plan {}
+    parse_brave(mut p,r#"{"roots":{"bookmark_bar":{"name":"Панель","children":[{"name":"Корзина","children":[{"name":"Old","url":"https://old.org"}]},{"name":"New","url":"https://new.org"}]}}}"#)?
+    assert !selected(p,0) && selected(p,1) && p.chosen == 1
+    pick_bulk(mut p,1)
+    assert !selected(p,0) && !p.groups[1].pinned && !p.rows[1].pinned
+    let lib = Library {}
+    apply_plan(mut lib,p)
+    assert lib.links.len() == 1 && lib.links[0].url == "https://new.org/"
+    toggle_group(mut p,1)
+    assert selected(p,0) && p.rows[0].candidate
+}

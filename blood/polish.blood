@@ -1,0 +1,89 @@
+namespace leaf
+
+priv fn english_ui() -> bool needs { std.sys.Env,std.sys.Fs } {
+    let dir = folder()
+    !dir.is_empty() && (std.sys.Fs.read_text("$dir/language.txt") ?? "").trim() == "en"
+}
+
+priv struct PolishJob {
+    // 0 idle, 2 in flight, 3 ready, 4 failed, 5 key required
+    phase: u64 = 0
+    day: str = ""
+    original: str = ""
+    result: str = ""
+    submitted: bool = false
+    started: u64 = 0
+}
+
+priv fn polished(raw: str) -> str fails { std.json.Bad } {
+    let choice = std.json.Cursor.new(raw).field("choices")?.index(0)?
+    if choice.field("finish_reason")?.as_str()? != "stop" { return "" }
+    let content = choice.field("message")?.field("content")?.as_str()?.trim()
+    if content.is_empty() || content.len() > 32000 || valid_text(content) != content { return "" }
+    content.clone()
+}
+
+priv fn pump_polish(mut p: PolishJob,move active: Option<std.sys.IoChild>) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    if p.phase != 2 { finish_transport(move active); return .None }
+    match move active {
+        .None => {
+            if p.submitted { p.phase = 4; return .None }
+            let exe = std.sys.Process.self_path() ?? ""
+            if exe.is_empty() { p.phase = 4; return .None }
+            let cmd = std.sys.command(exe)
+            cmd.args = ["--go-credentials"]
+            cmd.timeout_ns = 30000000000
+            p.submitted = true
+            p.started = std.perf.now_ns()
+            // The note and the API key never appear in a command line or job file.
+            let body = p.original
+            pipe_config(cmd,"polish $body")
+        }
+        .Some(process) => {
+            let child = move process
+            p.phase = 4
+            if std.perf.now_ns()-p.started > 31000000000 { child.abort(); return .None }
+            let done = child.wait_within(1000000) catch { std.sys.IoError { .. } => { child.abort(); return .None } }
+            if done is .None { p.phase = 2; return .Some(move child) }
+            let reply = child.close() catch { std.sys.IoError { .. } => return .None }
+            if reply.status is .Code { code: 14 } { p.phase = 5 }
+            if !reply.timed_out && reply.status is .Code { code: 0 } {
+                p.result = polished(reply.stdout) ?? ""
+                if !p.result.is_empty() { p.phase = 3 }
+            }
+            .None
+        }
+    }
+}
+
+priv fn polish_action(mut s: State,step: u64,mut cmds: ui.Cmds<Msg>) {
+    if step == 0 || !(s.page is .Note) { s.polish = PolishJob {}; return }
+    if step == 1 && s.polish.phase == 0 {
+        if s.note.trim().is_empty() { s.status = "Нет текста для форматирования"; return }
+        if s.note.len() > 32000 { s.status = "Заметка больше 32 КБ"; return }
+        s.polish = PolishJob { phase: 2,day: s.date.clone(),original: s.note.clone() }
+    }
+    if s.polish.phase == 0 { return }
+    if s.polish.day != s.date || s.polish.original != s.note {
+        s.polish = PolishJob {}
+        s.status = "Текст изменился. Повторите форматирование"
+        return
+    }
+    if s.polish.phase >= 4 {
+        s.status = if s.polish.phase == 5 { tx(s.english,"Добавьте ключ OpenCode Go","Add your OpenCode Go key") } else { tx(s.english,"Нет полного ответа. Проверьте сеть и ключ","Incomplete response. Check your connection and key.") }
+        s.polish = PolishJob {}
+        return
+    }
+    if s.polish.phase == 3 {
+        let patch = replacing(Span { caret: s.note.len() },s.polish.result)
+        s.polish = PolishJob {}
+        if splice_draft(mut s.draft,mut s.note,move patch,0) {
+            s.draft.preview = false
+            s.dirty = true
+            s.seq += 1
+            s.offer = prune_offers(mut s.pending,s.offer,s.note)
+            cmds.after(std.time.millis(350),.Auto { seq: s.seq })
+            cmds.focus(note_id())
+        }
+    }
+}

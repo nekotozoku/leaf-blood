@@ -1,0 +1,193 @@
+namespace leaf
+
+// Isolated regression/benchmark path. All records and dates here are synthetic.
+priv fn verify_vault(path: str,count: u64) needs { std.sys.Fs,std.sys.Stdio } fails { bsqlite.Error } {
+    let empty = Library {}
+    let data = Library {}
+    for i in 0..count {
+        let n = i+1
+        let chapter = i%20
+        let url = "https://example.net/docs/$n"
+        data.links.push(Link { id: n,title: "Справочник $n",url: url.clone(),original: move url,group: "Глава $chapter",pinned: i < 8,source: "Учебник.md",tags: "пример" })
+    }
+    let day = "2024-02-29"
+    let text = "первое окно · 🌿"
+    set_note(mut data,day,text)
+    let begin = std.perf.now_ns()
+    vault_update(path,empty,mut data,true,1000)?
+    let loaded = std.perf.now_ns()
+    {
+        let after = open_vault(path)?
+        if after != data || after.revision != 1 { fail bsqlite.Error.Corrupt }
+    }
+    let fetched = std.perf.now_ns()
+    if count >= 1500 { check_projection(path,count)? }
+    let t_lookup = std.perf.now_ns()
+    let prev = lookup_day(path,day)?
+    let q = std.perf.now_ns()
+    let change = DayEdit { date: day.clone(),original: prev.clone(),body: "второе окно" }
+    let rev = update_one_day(path,change)?
+    let r = std.perf.now_ns()
+    if rev != 2 || prev != text || lookup_day(path,day)? != "второе окно" { fail bsqlite.Error.Corrupt }
+    if (try update_one_day(path,change)).is_ok() { fail bsqlite.Error.Transaction }
+    let stale = data.clone()
+    stale.links[0].pinned = false
+    if (try vault_update(path,data,mut stale,false,2000)).is_ok() { fail bsqlite.Error.Transaction }
+    let reset = open_vault(path)?
+    let original = prior_vault(path,reset)?
+    data.revision = 2
+    if data != original { fail bsqlite.Error.Corrupt }
+    let save_start = std.perf.now_ns()
+    original.links[0].pinned = false
+    original.links[1].title = "Справочник №2"
+    original.links.retain { link => link.id != 7 }
+    vault_update(path,reset,mut original,false,2000)?
+    let save_end = std.perf.now_ns()
+    let restored = open_vault(path)?
+    if restored != original || restored.revision != 3 { fail bsqlite.Error.Corrupt }
+    let undo = prior_vault(path,restored)?
+    reset.revision = 3
+    if undo != reset { fail bsqlite.Error.Corrupt }
+    verify_one(path,restored)?
+    let bulk = (loaded-begin)/1000000
+    let read = (fetched-loaded)/1000000
+    let note = (q-t_lookup)/1000
+    let update = (r-q)/1000
+    let save = (save_end-save_start)/1000000
+    if (try std.sys.Stdio.write_out("rows=$count import_ms=$bulk full_read_ms=$read note_us=$note save_us=$update edit_ms=$save cas=ok undo=ok\n")).is_err() { fail bsqlite.Error.Io }
+}
+
+priv fn check_vault(large: bool) -> u8 needs { std.sys.Env,std.sys.Fs,std.sys.Stdio } {
+    let dir = folder()
+    if dir.is_empty() || (try std.sys.Fs.make_dir_all("$dir/tests")).is_err() { return 61 }
+    let n = std.perf.now_ns()
+    let path = "$dir/tests/fixture-$n.db"
+    if std.sys.Fs.exists(path) ?? true { return 62 }
+    if (try verify_vault(path,if large { 100000 } else { 350 })) is .Err { error } {
+        if (try std.sys.Stdio.write_out("fixture: $error\n")).is_err() { return 64 }
+        return 63
+    }
+    if (try std.sys.Fs.remove(path)).is_err() { return 65 }
+    0
+}
+
+priv fn check_projection(path: str,count: u64) needs { std.sys.Fs,std.sys.Stdio } fails { bsqlite.Error } {
+    let slim = Library {}
+    let catalog = Catalog {}
+    let cache = SearchCache {}
+    let t = std.perf.now_ns()
+    if !compact_library(path,mut slim,mut catalog)? { fail bsqlite.Error.Corrupt }
+    if !catalog.has_head || catalog.inbox != count || catalog.loaded { fail bsqlite.Error.Corrupt }
+    let front = first_matches(catalog)
+    fill_page(path,mut slim,front,0,mut cache)?
+    let ready = (std.perf.now_ns()-t)/1000
+    if front.len() != count || slim.links.len() != 50 || slim.links[49].id != 50 { fail bsqlite.Error.Corrupt }
+    if pinned_matches(slim).len() != 8 { fail bsqlite.Error.Corrupt }
+    let before_turn = std.perf.now_ns()
+    project_inbox(path,slim.revision,mut front,50)?
+    fill_page(path,mut slim,front,50,mut cache)?
+    let turn = (std.perf.now_ns()-before_turn)/1000
+    if front[50] != 51 || front[99] != 100 || front[100] != 0 || catalog.loaded || slim.links.len() != 50 || slim.links[49].id != 100 { fail bsqlite.Error.Corrupt }
+    project_inbox(path,slim.revision,mut front,182)?
+    if front[181] != 182 || front[231] != 232 || front[232] != 0 { fail bsqlite.Error.Corrupt }
+    if (try project_inbox(path,slim.revision+1,mut front,232)).is_ok() { fail bsqlite.Error.Transaction }
+    let base = std.perf.now_ns()
+    load_index(path,slim.revision,mut catalog)?
+    let t_index = std.perf.now_ns()
+    let results = catalog_query(slim,catalog,.Library,0,"","")
+    fill_page(path,mut slim,results,0,mut cache)?
+    let render = std.perf.now_ns()
+    if results.len() != count || slim.links.len() != 50 || slim.links[0].id != 1 { fail bsqlite.Error.Corrupt }
+    fill_page(path,mut slim,results,50,mut cache)?
+    if slim.links.len() != 50 || slim.links[0].id != 51 || cache.results[50] != 0 { fail bsqlite.Error.Corrupt }
+    let fragment = slim.clone()
+    if (try vault_update(path,slim,mut fragment,false,2020)).is_ok() { fail bsqlite.Error.Transaction }
+    let times: Vec<u64> = []
+    let hits: u64 = 0
+    for i in 0..40 {
+        let q = ["справочник 9","нет совпадений","пример","https://example.net/docs/906","/docs/9876","глава 15","учебник","с"][i%8].clone()
+        let start = std.perf.now_ns()
+        let matches = catalog_query(slim,catalog,.Library,0,q,"")
+        fill_page(path,mut slim,matches,0,mut cache)?
+        times.push((std.perf.now_ns()-start)/1000)
+        hits += matches.len()
+        if i%8 == 3 && (matches.len() < 1 || slim.links[0].id != 906) { fail bsqlite.Error.Corrupt }
+    }
+    times.sort()
+    let p95 = times[37]
+    let index = (t_index-base)/1000
+    let all = (render-base)/1000
+    if (try std.sys.Stdio.write_out("index_us=$index first_page_us=$ready next_page_us=$turn indexed_page_us=$all search_page_p95_us=$p95 hits=$hits fragment_blocked=ok\n")).is_err() { fail bsqlite.Error.Io }
+}
+
+priv fn verify_one(path: str,lib: Library) needs { std.sys.Fs,std.sys.Stdio } fails { bsqlite.Error } {
+    let date = "2024-02-29"
+    let edit = DayEdit { original: daily(lib,date),body: "URL https://example.net/docs/2",date: date.clone() }
+    let first = ChangeOne { id: 2,revision: 3,original: "https://example.net/docs/2",day: .Some(edit.clone()),action: .Source { date: date.clone() } }
+    let t = std.perf.now_ns()
+    if vault_one(path,first,3000)? != 4 { fail bsqlite.Error.Corrupt }
+    let first_ms = (std.perf.now_ns()-t)/1000000
+    let snapshot = open_vault(path)?
+    if snapshot.order != lib.order || snapshot.links[1].origins.len() != 2 || snapshot.links[1].title != lib.links[1].title || daily(snapshot,date) != edit.body { fail bsqlite.Error.Corrupt }
+    let before = prior_vault(path,snapshot)?
+    before.revision = 3
+    if before != lib { fail bsqlite.Error.Corrupt }
+    if (try vault_one(path,ChangeOne { revision: 4,..first.clone() },3001)).is_ok() { fail bsqlite.Error.Transaction }
+    if open_vault(path)? != snapshot { fail bsqlite.Error.Transaction }
+    let change = ChangeOne { id: 1,revision: 4,action: .Trash }
+    let t2 = std.perf.now_ns()
+    if vault_one(path,change,4000)? != 5 { fail bsqlite.Error.Corrupt }
+    let trash_ms = (std.perf.now_ns()-t2)/1000000
+    let change2 = ChangeOne {
+        revision: 5,original: "https://example.net/inserted",action: .Edit { title: "Новая",group: "Дом",description: "",tags: "",pin: true }
+    }
+    if vault_one(path,change2,5000)? != 6 || (try vault_one(path,change2,5001)).is_ok() { fail bsqlite.Error.Transaction }
+    {
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        let hdr = vault_header(mut db)?
+        if hdr.head[0] != 2 || hdr.inbox != lib.links.len() || hdr.links != lib.links.len()+1 { fail bsqlite.Error.Corrupt }
+        let .Some(row) = item_at(mut db,change2.original)? else { fail bsqlite.Error.Corrupt }
+        if row.group != "Дом" || row.id != hdr.meta.order[hdr.meta.order.len()-1] { fail bsqlite.Error.Corrupt }
+    }
+    verify_rail(path)?
+    if (try std.sys.Stdio.write_out("attach_ms=$first_ms trash_ms=$trash_ms one_undo=ok conflict=ok\n")).is_err() { fail bsqlite.Error.Io }
+}
+
+
+priv fn verify_rail(path: str) needs { std.sys.Fs,std.sys.Stdio } fails { bsqlite.Error } {
+    let base = open_vault(path)?
+    let undo = UndoDrop {}
+    let change = RailChange.Drop {
+        urls: ["https://example.net/docs/1","https://example.org/a","https://example.org/b","https://example.org/a"]
+        title: "",place: Placement { before: 2,pin: true }
+    }
+    let start = std.perf.now_ns()
+    vault_rail(path,change,mut undo,6000)?
+    let insert_ms = (std.perf.now_ns()-start)/1000000
+    if undo.before.len() != 1 || undo.added.len() != 2 || undo.revision != 7 { fail bsqlite.Error.Corrupt }
+    let more = open_vault(path)?
+    if more.links.len() != base.links.len()+2 || more.order.len() != base.order.len()+3 || more.order[0] != 1 || !front_visible(more.links[0]) { fail bsqlite.Error.Corrupt }
+    let initial = prior_vault(path,more)?
+    if initial.next_id != more.next_id || initial.next_id <= base.next_id { fail bsqlite.Error.Constraint }
+    initial.revision = 6
+    initial.next_id = base.next_id
+    if initial != base { fail bsqlite.Error.Transaction }
+    let other = UndoDrop {}
+    let revert = RailChange.Revert { undo: move undo }
+    let r = std.perf.now_ns()
+    vault_rail(path,revert,mut other,7000)?
+    let undo_ms = (std.perf.now_ns()-r)/1000000
+    if (try vault_rail(path,revert,mut other,7001)).is_ok() { fail bsqlite.Error.Transaction }
+    let result = open_vault(path)?
+    if result.order != base.order || result.links.len() != base.links.len() || !result.links[0].trashed { fail bsqlite.Error.Corrupt }
+    for i in 1..base.links.len() { if result.links[i] != base.links[i] { fail bsqlite.Error.Corrupt } }
+    vault_rail(path,.Move { id: 2,target: 3,into: false },mut other,8000)?
+    vault_rail(path,.Remove { id: 2,group: false,trash: false },mut other,9000)?
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let hdr = vault_header(mut db)?
+    if hdr.meta.order[0] != 3 || hdr.meta.order.contains(2) || hdr.links != base.links.len() || hdr.inbox != base.links.len()-1 ||
+        hdr.head[0] != 2 || hdr.meta.revision != 10 || link_by_id(mut db,2)?.pinned { fail bsqlite.Error.Corrupt }
+    if (try std.sys.Stdio.write_out("drop_ms=$insert_ms undo_ms=$undo_ms rail=ok\n")).is_err() { fail bsqlite.Error.Io }
+}

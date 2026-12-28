@@ -1,0 +1,179 @@
+namespace leaf
+
+@derive(std.Json)
+priv struct ReferenceIndex {
+    edition: u64 = 0
+    folders: Vec<RecordFolder> = []
+    settings: ReferenceSettings = ReferenceSettings {}
+    stats: ReferenceStats = ReferenceStats {}
+    generation: u64 = 0
+}
+
+@derive(std.Json)
+priv struct BookRequest {
+    created: i64
+    generation: u64
+    settings: ReferenceSettings
+    rebuild: bool = false
+    follow: bool = false
+}
+
+@derive(std.Json)
+priv struct BookReply {
+    ok: bool = false
+    message: str
+    hits: Vec<ReferenceHit> = []
+}
+
+priv fn reference_index(base: str) -> ReferenceIndex needs { std.sys.Fs } {
+    if base.is_empty() { return ReferenceIndex {} }
+    let raw = std.sys.Fs.read_text("$base/knowledge.json") ?? ""
+    std.json.decode<ReferenceIndex>(raw) ?? ReferenceIndex {}
+}
+
+priv fn index_file(base: str,id: u64) -> str {
+    if id == 0 || base.is_empty() { return "" }
+    "$base/knowledge-$id.db"
+}
+
+priv fn book_stem(base: str,id: u64) -> str {
+    if id == 0 || base.is_empty() { return "" }
+    "$base/jobs/book-$id"
+}
+
+priv fn delete_derived(path: str) needs { std.sys.Fs } {
+    if path.is_empty() { return }
+    if (std.sys.Fs.exists(path) ?? false) && (try std.sys.Fs.remove(path)).is_err() { return }
+}
+
+priv fn clear_book(stem: str) needs { std.sys.Fs } {
+    if stem.is_empty() { return }
+    for ext in [".request",".request.progress",".reply"] { delete_derived("$stem$ext") }
+}
+
+priv fn remove_index(path: str) needs { std.sys.Fs } {
+    if path.is_empty() { return }
+    delete_derived(path)
+    delete_derived("$path-journal")
+}
+
+priv fn valid_reference_folders(base: str,cfg: ReferenceSettings) -> bool needs { std.sys.Fs } {
+    if cfg.roots.len() > 16 || cfg.ignore.len() > 64 { return false }
+    let check = ReferenceSettings {}
+    for value in cfg.roots {
+        if reference_path(value) != value || !connect_root(mut check,value,base) { return false }
+        let stat = std.sys.Fs.stat(value) catch { std.sys.IoError { .. } => return false }
+        if !(stat.kind is .Dir) { return false }
+    }
+    for part in cfg.ignore {
+        if part.is_empty() || part.len() > 240 || part.contains("/") || part.contains("\\") || !clean(part) { return false }
+    }
+    true
+}
+
+priv fn stage_references(base: str,id: u64,request: BookRequest) -> BookReply needs { std.sys.Fs,std.sys.Clock,std.sys.Env,std.sys.Process } {
+    let path = book_stem(base,id)
+    if path.is_empty() || id == request.generation { return BookReply { message: "Недопустимый номер задания" } }
+    let input = "$path.request"
+    if !valid_reference_folders(base,request.settings) { return BookReply { message: "Проверьте доступ к выбранным локальным папкам" } }
+    let fd = std.sys.Fs.open("$base/knowledge.lock",.ReadWriteCreate) catch {
+        std.sys.IoError { .. } => return BookReply { message: "Нет доступа к локальному индексу" }
+    }
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    if (try std.sys.Fs.lock(fd,.ExclusiveNonBlocking)).is_err() { return BookReply { message: "Обновление уже выполняется" } }
+    let old = reference_index(base)
+    if request.follow && (old.edition != 2 || !old.settings.automatic || old.settings != request.settings) {
+        return BookReply { message: "Настройки автоматического обновления изменились" }
+    }
+    if old.generation != request.generation { return BookReply { message: "Список папок изменился. Откройте настройки заново." } }
+    let origin = index_file(base,old.generation)
+    let target = index_file(base,id)
+    if std.sys.Fs.exists(target) ?? true { return BookReply { message: "Повторите обновление" } }
+    let published = false
+    defer { if !published { remove_index(target) } }
+    let plan = ReferencePlan { settings: request.settings.clone(),request: input.clone() }
+    if !plan.settings.roots.is_empty() {
+        let first = old.edition < 2 || request.rebuild || origin.is_empty() || !(std.sys.Fs.exists(origin) ?? false) || old.settings.roots != request.settings.roots || old.settings.ignore != request.settings.ignore
+        if !first {
+            let .Ok { value: changed } = (try probe_records(origin,mut plan)) else { return BookReply { message: "Папка недоступна. Последние данные сохранены." } }
+            if !changed {
+                if old.settings.automatic != request.settings.automatic {
+                    old.settings.automatic = request.settings.automatic
+                    if (try replace_text("$base/knowledge.json",std.json.encode(old))).is_err() { return BookReply { message: "Не удалось записать настройки" } }
+                }
+                return BookReply { ok: true,message: "Папки без изменений" }
+            }
+        }
+        if !first && (try std.sys.Fs.copy_file(origin,target)).is_err() { return BookReply { message: "Не удалось создать рабочую копию индекса" } }
+        if (try build_references(target,mut plan,first)).is_err() {
+            return BookReply { message: "Индекс не изменён. Проверьте доступ, размер и кодировку файлов." }
+        }
+    }
+    if !(std.sys.Fs.exists(input) ?? false) { return BookReply { message: "Обновление отменено" } }
+    plan.stats.time = std.sys.Clock.wall().ns
+    if old.edition < 2 && old.generation != 0 {
+        let saved = "$base/knowledge-legacy.json"
+        if !(std.sys.Fs.exists(saved) ?? true) && (try std.sys.Fs.copy_file("$base/knowledge.json",saved)).is_err() {
+            return BookReply { message: "Не удалось сохранить прежний список папок" }
+        }
+    }
+    let rows: Vec<RecordRow> = []
+    if !plan.settings.roots.is_empty() {
+        let .Ok { value: data } = (try record_rows(target,"")) else { return BookReply { message: "Не удалось проверить документы или превышен лимит ссылок" } }
+        rows = move data
+        if !plan.todo.is_empty() && (try records_consume(mut rows,plan,target)).is_err() { return BookReply { message: "Разбор не завершён" } }
+    }
+    let cards = records_summary(rows,request.settings)
+    let updated = ReferenceIndex { edition: 2,folders: move cards,generation: id,settings: request.settings.clone(),stats: plan.stats }
+    if !record_sync(rows,input) { return BookReply { message: "Закладки заняты. Повторите обновление папки." } }
+    if (try replace_text("$base/knowledge.json",std.json.encode(updated))).is_err() { return BookReply { message: "Не удалось сохранить список папок" } }
+    published = true
+    go_prune(request.settings.roots)
+    if old.edition >= 2 && !origin.is_empty() { remove_index(origin) }
+    let count = plan.stats.total
+    let new = plan.stats.added
+    let old_count = plan.stats.reused
+    BookReply { ok: true,message: "Документов $count   ·   обработано $new   ·   без изменений $old_count" }
+}
+
+priv fn search_references(base: str,generation: u64,query: str) -> BookReply needs { std.sys.Fs } {
+    let hits: Vec<ReferenceHit> = []
+    let index = reference_index(base)
+    if index.generation != generation || query.len() > 2000 { return BookReply { message: "Повторите поиск" } }
+    if !index.settings.roots.is_empty() {
+        let path = index_file(base,index.generation)
+        if path.is_empty() || (try find_references(path,query,mut hits)).is_err() {
+            return BookReply { message: "Не удалось открыть индекс. Пересоберите его в разделе «Записи»." }
+        }
+    }
+    let lib = Library {}
+    if std.sys.Fs.exists("$base/library.db") ?? true {
+        let parsed = try read_search_days("$base/library.db",mut lib)
+        if parsed.is_err() { return BookReply { message: "Дневник занят. Повторите поиск." } }
+    } else if legacy(base) is .Some(data) { lib.notes = data.notes.clone() }
+    daily_hits(lib,query,mut hits)
+    let _ranked = ranked_context(mut hits)
+    BookReply { ok: true,message: if hits.is_empty() { "Нет совпадений" } else { "" },hits: move hits }
+}
+
+priv fn read_search_days(path: str,mut data: Library) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    read_days(mut db,mut data)?
+}
+
+priv fn reference_worker(number: str) -> u8 needs { std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Process } {
+    let id = scan_number(number)
+    let base = folder()
+    let stem = book_stem(base,id)
+    if stem.is_empty() { return 81 }
+    let raw = std.sys.Fs.read_text("$stem.request") ?? ""
+    let job = std.json.decode<BookRequest>(raw) catch { std.json.Bad { .. } => return 82 }
+    let now = std.sys.Clock.wall().ns
+    if job.created > now+60000000000 || job.created < now-600000000000 { return 83 }
+    let result = stage_references(base,id,job)
+    if !(std.sys.Fs.exists("$stem.request") ?? false) { clear_book(stem); return 0 }
+    if (try replace_text("$stem.reply",std.json.encode(result))).is_err() { return 84 }
+    if !(std.sys.Fs.exists("$stem.request") ?? true) { clear_book(stem) }
+    if result.ok { 0 } else { 85 }
+}

@@ -1,0 +1,326 @@
+namespace leaf
+
+// Explorer owns notification callbacks. Use its XAML accessibility peers
+// instead of exposing the taskbar, redirecting input or moving the cursor.
+pub extern service TrayApi {
+    fn popup_class(hwnd: u64,mut buf: [u16],size: i32) -> i32 = "GetClassNameW"
+    fn window_menu(hwnd: u64,reset: i32) -> u64 = "GetSystemMenu"
+    fn show_async(hwnd: u64,action: i32) -> i32 = "ShowWindowAsync"
+    @indirect fn element(fp: u64,obj: u64,hwnd: u64,mut out: Tick) -> i32
+    @indirect fn children(fp: u64,obj: u64,scope: u32,condition: u64,mut out: Tick) -> i32
+    @indirect fn property(fp: u64,obj: u64,id: i32,mut out: PropVariant) -> i32
+    @indirect fn invoke(fp: u64,obj: u64) -> i32
+    @indirect fn bounds(fp: u64,obj: u64,mut out: Bounds) -> i32
+}
+
+priv struct TrayRelay {
+    name: str = ""
+    started: u64 = 0
+    expected: u64 = 0
+    before: Vec<u64> = []
+    pid: u64 = 0
+    target: u64 = 0
+    moved: u64 = 0
+    right: bool = false
+}
+
+priv fn anchored_menu(menu: u64,owner: u64,x: i32,y: i32) -> u32 needs { Win,Desk } {
+    let bar = Bounds {}
+    let screen = screen_at(desktop_point(x,y)).bounds
+    if Desk.rect(owner,mut bar) == 0 { return Win.track(menu,0x182,x,y,0,owner,0) }
+    let top = bar.top-screen.top < screen.bottom-bar.bottom
+    Win.track(menu,if top { 0x182 } else { 0x1a2 },x,if top { bar.bottom+6 } else { bar.top-6 },0,owner,0)
+}
+
+priv fn window_alive(item: Badge) -> bool needs { Desk,Win } {
+    let pid = Tick {}
+    item.window != 0 && item.pid != 0 && Desk.window_pid(item.window,mut pid) != 0 &&
+        pid.value == item.pid && task_window(item.window)
+}
+
+priv fn task_action(item: Badge,owner: u64,x: i32,y: i32,right: bool) -> str needs { TrayApi,Desk,Win } {
+    if !window_alive(item) { return "Окно уже закрыто" }
+    let w = item.window
+    if !right {
+        if w == Desk.front() && Desk.minimized(w) == 0 && (Win.get_attr(w,-16) & 0x20000) != 0 {
+            if TrayApi.show_async(w,6) == 0 { return "Не удалось свернуть окно" }
+            return ""
+        }
+        if belongs_to_leaf(w) { activate_leaf(w,false); return "" }
+        if Desk.minimized(w) != 0 { let _ = TrayApi.show_async(w,9) }
+        if Win.focus(w) == 0 && Desk.front() != w { return "Windows ограничила переход" }
+        return ""
+    }
+    let pt = desktop_point(x,y)
+    let coords = (pt & 65535) | ((pt >> 16) & 0xffff0000)
+    // Borrow the application's own system menu, including custom entries.
+    // The target window retains ownership. Never modify or free its HMENU.
+    let menu = TrayApi.window_menu(w,0)
+    if menu == 0 {
+        if Win.post(w,0x7b,w,coords) == 0 { return "Меню окна недоступно" }
+        return ""
+    }
+    let _ = Win.focus(owner)
+    let command = anchored_menu(menu,owner,x,y)
+    let _ = Win.post(owner,0,0,0)
+    if command == 0 { return "" }
+    if !window_alive(item) || TrayApi.window_menu(w,0) != menu { return "Окно изменилось" }
+    if Win.post(w,0x112,command.to_u64(),coords) == 0 { return "Команда недоступна" }
+    ""
+}
+
+priv fn tray_point(r: Bounds) -> u64 {
+    let w = r.right-r.left
+    let h = r.bottom-r.top
+    if w < 8 || h < 8 || w > 192 || h > 192 { return 0 }
+    desktop_point(r.left+w/2,r.top+h/2)
+}
+
+priv fn tray_axis(word32: u64) -> i32 {
+    let value = (word32 & 0xffffffff).to_i64()
+    if value > 2147483647 { (value-4294967296).to_i32() } else { value.to_i32() }
+}
+
+// IUIAutomationElement::GetCurrentPropertyValue(UIA_NamePropertyId).
+priv fn tray_property(button: u64,id: i32) -> str needs { Ole,TrayApi,std.Unsafe } {
+    let value = PropVariant {}
+    if TrayApi.property(word(word(button,0),10),button,id,mut value) < 0 { return "" }
+    defer { let _ = Ole.clear_variant(mut value) }
+    if (value.header & 65535) != 8 { return "" }
+    std.text.lower(com_string(value.value).trim())
+}
+
+// Query only the notification buttons in Explorer's own content bridge.
+// A hidden top-level HWND has no UIA descendants on recent Windows 11.
+priv fn tray_identity(value: str) -> str {
+    let name = std.text.lower(value.trim()).replace("-","").replace("_","").replace(" ","").replace(".","")
+    // Companion executables often append this suffix to the product name.
+    if name.ends_with("ipn") && name.len() > 7 { return name[0..name.len()-3].clone() }
+    name
+}
+
+@derive(Copy)
+priv struct TrayChoice { button: u64 = 0,rank: u64 = 0,ambiguous: bool = false }
+
+priv fn tray_peer(item: Badge,flyout: u64,point: u64,mut choice: TrayChoice) needs { Desk,TrayApi,Ole,std.Unsafe } {
+    if flyout == 0 { return }
+    let owner = Tick {}
+    let shell = Tick {}
+    let primary = Desk.by_class(wide("Shell_TrayWnd"),0)
+    if Desk.window_pid(primary,mut shell) == 0 || Desk.window_pid(flyout,mut owner) == 0 || owner.value != shell.value { return }
+    let bridge = Desk.next_class(flyout,0,wide("Windows.UI.Composition.DesktopWindowContentBridge"),0)
+    if bridge == 0 { return }
+    let class_id = Guid { a: 0xff48dba4,b: 0x420160ef,c: 0x4e59ef3e105487aa }
+    let iid = Guid { a: 0x30cbe57d,b: 0x452ad9d0,c: 0xee2548acc57a13ab }
+    let ptr = Tick {}
+    if Ole.instance(class_id,0,1,iid,mut ptr) < 0 || ptr.value == 0 { return }
+    let api = ptr.value
+    defer com_free(api)
+    let target = Tick {}
+    if TrayApi.element(word(word(api,0),6),api,bridge,mut target) < 0 || target.value == 0 { return }
+    let root = target.value
+    defer com_free(root)
+    let filter = Tick {}
+    if Ole.audio_value(word(word(api,0),21),api,mut filter) < 0 || filter.value == 0 { return }
+    defer com_free(filter.value)
+    let list = Tick {}
+    if TrayApi.children(word(word(root,0),6),root,4,filter.value,mut list) < 0 || list.value == 0 { return }
+    defer com_free(list.value)
+    let count = audio_number(list.value,3)
+    if count == 0 || count > 512 { return }
+    let name = std.text.lower(item.name.trim())
+    let identity = tray_identity(name)
+    let hint = std.text.lower(item.tray_label.trim())
+    let first = hint.split("\n")[0].trim()
+    let found = count
+    for i in 0..count {
+        let button = audio_object(list.value,4,i.to_u32())
+        if button == 0 { continue }
+        defer com_free(button)
+        if audio_number(button,21) != 50000 || audio_number(button,28) != 1 { continue }
+        if tray_property(button,30012) != "systemtray.normalbutton" { continue }
+        if tray_property(button,30011) != "notifyitemicon" { continue }
+        let label = tray_property(button,30005)
+        let rect = Bounds {}
+        let exact = point != 0 && TrayApi.bounds(word(word(button,0),43),button,mut rect) >= 0 && tray_point(rect) == point
+        let text: u64 = if !hint.is_empty() && label == hint { 8 } else if label == name { 6 }
+            else if first.len() >= 3 && first == label.split("\n")[0].trim() { 5 }
+            else if name.len() >= 3 && (label.starts_with("$name ") || label.starts_with("$name\n") || label.starts_with("$name:") || label.starts_with("$name -")) { 4 }
+            else if identity.len() >= 5 && tray_identity(label).starts_with(identity) { 3 }
+            else if exact && name == "explorer" && item.promoted { 2 }
+            else { 0 }
+        // Explorer reports a shared placeholder rectangle for collapsed
+        // icons. Geometry may only break ties between matching identities.
+        let rank = if text == 0 { 0u64 } else { text*2+(if exact { 1u64 } else { 0u64 }) }
+        if rank == 0 || rank < choice.rank { continue }
+        if rank == choice.rank { choice.ambiguous = true; continue }
+        choice.ambiguous = false
+        choice.rank = rank
+        found = i
+    }
+    if found < count {
+        if choice.button != 0 { com_free(choice.button) }
+        choice.button = audio_object(list.value,4,found.to_u32())
+    }
+}
+
+priv fn tray_invoke(item: Badge,over: u64,primary: u64,point: u64,right: bool) -> bool needs { Desk,TrayApi,Ole,std.Unsafe } {
+    let choice = TrayChoice {}
+    tray_peer(item,primary,point,mut choice)
+    tray_peer(item,over,point,mut choice)
+    let button = choice.button
+    if button == 0 { return false }
+    defer com_free(button)
+    if choice.ambiguous { return false }
+    // IUIAutomationElement3::ShowContextMenu or InvokePattern::Invoke.
+    let action = if right {
+        audio_cast(button,Guid { a: 0x8471df34,b: 0x4a01aee0,c: 0x96c212afb97ddea7 })
+    } else { audio_object(button,16,10000) }
+    if action == 0 { return false }
+    defer com_free(action)
+    TrayApi.invoke(word(word(action,0),if right { 91 } else { 3 }),action) == 0
+}
+
+priv fn end_relay(mut p: TrayRelay,hwnd: u64) needs { Desk } {
+    if p.started != 0 { let _ = Desk.stop_timer(hwnd,19) }
+    p = TrayRelay {}
+}
+
+// A matched down/up pair has already committed the click. Dispatch it
+// directly, even if the pointer leaves the icon while Explorer responds.
+priv fn tray_click(mut p: TrayRelay,item: Badge,hwnd: u64,x: i32,y: i32,right: bool) -> str needs { Desk,Win,Ole,TrayApi,std.Unsafe } {
+    if item.registration.len() != 5 { return "Значок недоступен" }
+    let rect = Bounds {}
+    let point = if Desk.icon_rect(item.registration,mut rect) >= 0 { tray_point(rect) } else { 0 }
+    let pid = Tick {}
+    if item.registration[1] != 0 { let _ = Desk.window_pid(item.registration[1],mut pid) }
+    let before = popup_windows()
+    let primary = Desk.by_class(wide("Shell_TrayWnd"),0)
+    let over = Desk.by_class(wide("TopLevelWindowForOverflowXamlIsland"),0)
+    if !tray_invoke(item,over,primary,point,right) {
+        return "Приложение не открыло меню трея"
+    }
+    // Only positioning a menu created by another process is asynchronous.
+    if Win.timer(hwnd,19,16,0) != 0 {
+        p = TrayRelay { name: item.name.clone(),started: Desk.uptime_ms(),expected: desktop_point(x,y),before: move before,pid: pid.value,right }
+        position_tray_menu(mut p,hwnd)
+    }
+    ""
+}
+
+// Keep menu IDs aligned with the actual badges even after Shift+click paging.
+priv fn pick_badge(items: Vec<Badge>,page: u64,first: u64,hwnd: u64,x: i32,y: i32) -> u64 needs { Desk,Win } {
+    let menu = Win.menu()
+    if menu == 0 { return std.u64.MAX }
+    defer { let _ = Win.free_menu(menu) }
+    let foreground = Desk.front()
+    for n in first..items.len() {
+        let i = (page+n)%items.len()
+        let item = items[i]
+        let caption = item.name.clone()
+        if item.window != 0 && window_alive(item) {
+            let buffer = Vec.filled<u16>(160,0)
+            if Win.read_text(item.window,mut buffer.items.slice_mut(0,160),160) > 0 {
+                let title = std.sys.utf16_slice_to_utf8(buffer) ?? ""
+                if !title.is_empty() && clean(title) && title != caption {
+                    caption.push("   ·   ")
+                    caption.push(short_label(title,48))
+                }
+            }
+        }
+        let flags: u32 = if item.window != 0 && item.window == foreground { 8 } else { 0 }
+        let _ = Win.append(menu,flags,i+1,wide(caption.replace("&","&&")))
+    }
+    let _ = Win.focus(hwnd)
+    let choice = anchored_menu(menu,hwnd,x,y).to_u64()
+    let _ = Win.post(hwnd,0,0,0)
+    if choice == 0 || choice > items.len() { std.u64.MAX } else { choice-1 }
+}
+
+priv fn strip_action(mut s: Strip,mut relay: TrayRelay,hit: u64,hwnd: u64,x: i32,y: i32,right: bool) -> str needs { Win,Desk,TrayApi,Ole,std.Unsafe } {
+    end_relay(mut relay,hwnd)
+    if hit == std.u64.MAX { return "" }
+    let tray = hit >= 100
+    let at = if tray { hit-100 } else { hit }
+    let slots = if tray { s.tray_slots } else { s.task_slots }
+    let count = if tray { s.tray.len() } else { s.tasks.len() }
+    if at >= slots || at >= count { return "" }
+    let index = if tray { (s.tray_page+at)%count } else { (s.page+at)%count }
+    let point = Tick { value: desktop_point(x,y) }
+    if at+1 == slots && count > slots {
+        if slots > 1 && !right && Win.key(16) < 0 { strip_next(mut s,hit); return "" }
+        index = if tray { pick_badge(s.tray,s.tray_page,at,hwnd,x,y) } else { pick_badge(s.tasks,s.page,at,hwnd,x,y) }
+        if index >= count || Desk.cursor(mut point) == 0 { return "" }
+    }
+    let px = tray_axis(point.value)
+    let py = tray_axis(point.value>>32)
+    if tray { return tray_click(mut relay,s.tray[index],hwnd,px,py,right) }
+    task_action(s.tasks[index],hwnd,px,py,right)
+}
+
+// Compare the visible set, not just the first HWND of the standard menu
+// class. Several toolkits reuse a hidden popup for the lifetime of the app.
+priv fn popup_windows() -> Vec<u64> needs { Desk,Win } {
+    let list: Vec<u64> = []
+    let w = Desk.top_window(0)
+    for _i in 0..768 {
+        if w == 0 { break }
+        let current = w
+        w = Desk.relative(current,2)
+        if Desk.visible(current) == 0 { continue }
+        let style = Win.get_attr(current,-16)
+        if (style & 0x80000000) == 0 || (style & 0x00c00000) == 0x00c00000 { continue }
+        list.push(current)
+    }
+    list
+}
+
+priv fn tray_target(p: TrayRelay,w: u64) -> bool needs { Desk,Win,TrayApi } {
+    if p.before.contains(w) { return false }
+    let pid = Tick {}
+    if Desk.window_pid(w,mut pid) == 0 || pid.value == 0 { return false }
+    if p.pid != 0 && pid.value != p.pid { return false }
+    if p.pid == 0 && std.text.lower(app_name(process_path(pid.value.to_u32()))) != std.text.lower(p.name) { return false }
+    let buf = Vec.filled<u16>(160,0)
+    if TrayApi.popup_class(w,mut buf.items.slice_mut(0,160),160) == 0 { return false }
+    let cls = std.text.lower(std.sys.utf16_slice_to_utf8(buf) ?? "")
+    if cls == "#32768" { return true }
+    if cls.contains("tooltip") || cls.contains("shadow") || cls == "#32770" || cls.contains("notification") || cls.contains("traywnd") || cls.contains("xamlisland") { return false }
+    let ex = Win.get_attr(w,-20)
+    if (ex & 0x40000) != 0 { return false }
+    let menu = cls.contains("popup") || cls.contains("menu") || cls.starts_with("windowsforms") || cls.starts_with("chrome_widgetwin") || cls.starts_with("hwndwrapper") || cls.starts_with("qt")
+    menu || (p.right && (ex & 0x80) != 0 && Desk.relative(w,4) != 0)
+}
+
+priv fn position_tray_menu(mut p: TrayRelay,hwnd: u64) needs { Desk,Win,TrayApi } {
+    let now = Desk.uptime_ms()
+    if p.started == 0 || now-p.started > 1700 || (p.moved != 0 && now-p.moved > 220) {
+        end_relay(mut p,hwnd)
+        return
+    }
+    let bar = Bounds {}
+    if Desk.rect(hwnd,mut bar) == 0 { end_relay(mut p,hwnd); return }
+    let screen = screen_at(desktop_point(bar.left+(bar.right-bar.left)/2,bar.top)).bounds
+    let candidates: Vec<u64> = []
+    if p.target != 0 {
+        if Desk.visible(p.target) == 0 { end_relay(mut p,hwnd); return }
+        candidates.push(p.target)
+    } else { candidates = popup_windows() }
+    for w in candidates {
+        if !tray_target(p,w) { continue }
+        let box = Bounds {}
+        if Desk.rect(w,mut box) == 0 { continue }
+        let width = box.right-box.left
+        let height = box.bottom-box.top
+        if width < 40 || height < 16 || width > (screen.right-screen.left)*3/4 || height > screen.bottom-screen.top { continue }
+        let gap = std.num.max(4,(bar.bottom-bar.top)/10)
+        let x = std.num.clamp(tray_axis(p.expected)-width/2,screen.left+gap,std.num.max(screen.left+gap,screen.right-gap-width))
+        let top = bar.top-screen.top < screen.bottom-bar.bottom
+        let y = std.num.clamp(if top { bar.bottom+gap } else { bar.top-gap-height },screen.top,std.num.max(screen.top,screen.bottom-height))
+        // SWP_ASYNCWINDOWPOS avoids waiting on another application's modal loop.
+        if box.left != x || box.top != y { let _ = Win.move_bar(w,0,x,y,0,0,0x4015) }
+        p.target = w
+        if p.moved == 0 { p.moved = now }
+        return
+    }
+}

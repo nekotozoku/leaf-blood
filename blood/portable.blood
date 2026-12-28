@@ -1,0 +1,136 @@
+namespace leaf
+
+priv fn add_payload(mut archive: zip.Archive,path: str,move body: str) fails { zip.Error } {
+    let buf = std.text.into_bytes(move body)
+    archive.put(path,buf.view_of(),.Deflated)?
+}
+
+priv fn export_zip(lib: Library,json: [u8],html: [u8]) -> Vec<u8> fails { zip.Error } {
+    let out = zip.Archive.new()
+    add_payload(mut out,"leaf-format.txt","LEAF/2\n")?
+    out.put("library.json",json,.Deflated)?
+    out.put("Bookmarks.html",html,.Deflated)?
+    for entry in lib.notes {
+        let day = entry.date
+        if !valid_day(day) { fail zip.Error.Malformed }
+        add_payload(mut out,"notes/$day.md",document_text(entry))?
+    }
+    zip.Archive.to_bytes(out)
+}
+
+priv fn import_zip(data: [u8]) -> str fails { zip.Error } {
+    let opts = zip.Options { max_entries: 32768,max_entry_bytes: 268435456,max_inflate_bytes: 268435456,max_inflated_bytes: 402653184 }
+    let archive = zip.Archive.from_bytes_with(data,opts)?
+    if archive.find("leaf-format.txt").is_none() { fail zip.Error.Missing }
+    let format = archive.bytes("leaf-format.txt",zip.Options { max_inflate_bytes: 32 })?
+    if std.text.from_utf8_lossy(format) != "LEAF/2\n" { fail zip.Error.Malformed }
+    let json = archive.bytes("library.json",opts)?
+    std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move json)) catch { std.Malformed { .. } => fail zip.Error.Malformed }
+}
+
+priv fn export_all(dir: str,data: Library) -> ScanResponse needs { std.sys.Fs } {
+    let rev = data.revision
+    if dir.is_empty() || (try std.sys.Fs.make_dir_all("$dir/export")).is_err() { return ScanResponse { message: "Папка экспорта недоступна" } }
+    let base = "$dir/export/leaf-$rev"
+    // Compress and write the very same byte buffers, including large source lists.
+    let json = std.text.into_bytes(std.json.encode(data))
+    if (try std.sys.Fs.write_atomic("$base.json",json.view_of())).is_err() { return ScanResponse { message: "Не удалось записать копию JSON" } }
+    let html = std.text.into_bytes(export_html(data))
+    if (try std.sys.Fs.write_atomic("$base.html",html.view_of())).is_err() { return ScanResponse { message: "Сохранён JSON. Не удалось записать HTML." } }
+    let archive = try export_zip(data,json.view_of(),html.view_of())
+    let .Ok { value: bytes } = move archive else { return ScanResponse { message: "Сохранены JSON и HTML. Не удалось создать ZIP." } }
+    if (try std.sys.Fs.write_atomic("$base.zip",bytes)).is_err() { return ScanResponse { message: "Сохранены JSON и HTML. Не удалось записать ZIP." } }
+    ScanResponse { ok: true,message: "Копия $rev   ·   HTML, JSON и ZIP сохранены" }
+}
+
+priv fn netscape_link(row: Link) -> str {
+    let url = html_escape(row.url)
+    let title = html_escape(row.title)
+    let tags = html_escape(row.tags)
+    let stamp = row.created/1000
+    let when = if stamp > 0 { " ADD_DATE=\"$stamp\"" } else { "" }
+    let labels = if tags.is_empty() { "" } else { " TAGS=\"$tags\"" }
+    "<DT><A HREF=\"$url\"$when$labels>$title</A>\n"
+}
+
+test "portable ZIP keeps exact folders, links and UTF-8 day text without device settings" {
+    let lib = Library {}
+    assert add(mut lib,"https://Example.net/?a=1&b=2#C","Проверка",true)
+    assert place_in(mut lib,0,"Работа",0)
+    assert place_in(mut lib,0,"Отчёты",0)
+    set_note(mut lib,"2025-11-02","Не менять 🌿\n")
+    assert reconcile(mut lib)
+    let book = export_html(lib)
+    assert book.contains("<H3>Работа</H3>") && book.contains("<H3>Отчёты</H3>")
+    let json = std.text.into_bytes(std.json.encode(lib))
+    let html = std.text.into_bytes(move book)
+    let bytes = export_zip(lib,json.view_of(),html.view_of())?
+    let text = import_zip(bytes.view_of())?
+    assert decode(text) == .Some(lib)
+    let zip_file = zip.Archive.from_bytes(bytes.view_of())?
+    assert zip_file.entries().len() == 4 && zip_file.find("notes/2025-11-02.md").is_some()
+    let content = zip_file.bytes("notes/2025-11-02.md",zip.Options {})?
+    assert std.text.from_utf8_lossy(content) == "Не менять 🌿\n"
+}
+
+// Keep the complete snapshot and compression buffers out of the window
+// process. The worker receives only a number and cannot choose its output.
+priv struct ExportTask {
+    stem: str = ""
+    started: u64 = 0
+    message: str = ""
+    ok: bool = false
+}
+
+priv fn copy_library(revision: u64) -> ScanResponse needs { std.sys.Env,std.sys.Fs } {
+    let before = version_stamp()
+    let .Some(snapshot) = load_library() else { return ScanResponse { message: "Не удалось прочитать библиотеку" } }
+    if snapshot.revision != revision || before != version_stamp() {
+        return ScanResponse { message: "Библиотека изменилась. Обновите окно и повторите экспорт." }
+    }
+    export_all(folder(),snapshot)
+}
+
+priv fn start_copy(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
+    if !s.copying.stem.is_empty() { return }
+    if s.locked || s.dirty { s.status = "Сначала сохраните изменения и обновите библиотеку"; return }
+    let base = folder()
+    let id = std.perf.now_ns()
+    let stem = job_stem(base,id)
+    if stem.is_empty() || (try std.sys.Fs.make_dir_all("$base/jobs")).is_err() { s.status = "Нет доступа к папке экспорта"; return }
+    prune_scans(base)
+    let request = ScanInput { revision: s.data.revision,created: std.sys.Clock.wall().ns,source: "",diary: false,export_only: true }
+    if (std.sys.Fs.exists("$stem.request") ?? true) || (try replace_text("$stem.request",std.json.encode(request))).is_err() {
+        s.status = "Не удалось создать задание экспорта"
+        return
+    }
+    if !launch_worker(id,false) { discard_scan(stem); s.status = "Не удалось запустить экспорт"; return }
+    s.copying = ExportTask { stem: move stem,started: id }
+    s.status = ""
+}
+
+priv fn poll_copy(mut s: State) needs { std.sys.Fs } {
+    let stem = s.copying.stem
+    if stem.is_empty() { return }
+    let path = "$stem.result"
+    if !(std.sys.Fs.exists(path) ?? false) && std.perf.now_ns()-s.copying.started < 1200000000000 { return }
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let result = std.json.decode<ScanResponse>(text) ?? ScanResponse { message: "Нет ответа. Проверьте LeafBlood/export." }
+    discard_scan(stem)
+    s.copying = ExportTask { ok: result.ok,message: move result.message }
+}
+
+priv fn reveal_copies() -> bool needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let base = folder()
+    if base.is_empty() || !(std.sys.Fs.exists("$base/export") ?? false) { return false }
+    let win = std.os.target() is .Windows
+    let exe = if win {
+        let root = std.sys.Env.var("SystemRoot") ?? ""
+        if root.is_empty() { return false }
+        "$root/explorer.exe"
+    } else { "/usr/bin/open" }
+    let command = std.sys.command(exe)
+    let dir = "$base/export"
+    command.args = [if win { dir.replace("/","\\") } else { dir.clone() }]
+    detached(command)
+}

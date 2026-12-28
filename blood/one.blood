@@ -1,0 +1,355 @@
+namespace leaf
+
+// Indexed mutations use the same transaction, undo log and stable IDs
+// as whole-library edits. Unrelated bookmarks never enter this process.
+priv enum OneAction {
+    Collect
+    ArchiveMissing { changed: i64 }
+    Pin
+    Trash
+    Order { up: bool }
+    Source { date: str }
+    Edit { title: str,group: str,tags: str,description: str,pin: bool }
+}
+
+priv struct ChangeOne {
+    revision: u64 = std.u64.MAX
+    id: u64 = 0
+    original: str = ""
+    action: OneAction
+    day: Option<DayEdit> = .None
+}
+
+priv fn item_at(mut db: bsqlite.Database,url: str) -> Option<Link> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let stmt = db.prepare("SELECT id,url,data FROM leaf_links WHERE url=? LIMIT 1")?
+    defer { finish_statement(move stmt,mut db) }
+    stmt.bind(1,bsqlite.OwnedVal.text(url))?
+    if !(stmt.step(mut db)? is .Row) { return .None }
+    .Some(read_link(stmt)?)
+}
+
+priv fn stored_item(path: str,url: str,id: u64) -> Option<Link> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    if id != 0 { return .Some(link_by_id(mut db,id)?) }
+    item_at(mut db,url)?
+}
+
+priv fn find_item(raw: str,id: u64) -> Option<Link> needs { std.sys.Env,std.sys.Fs } {
+    let dir = folder()
+    let url = bookmark_address(raw)
+    if dir.is_empty() || (url.is_empty() && id == 0) || id >= 0x7fffffffffffffff { return .None }
+    let path = "$dir/library.db"
+    if std.sys.Fs.exists(path) ?? true { return stored_item(path,url,id) ?? .None }
+    let .Some(snapshot) = legacy(dir) else { return .None }
+    for link in snapshot.links {
+        if (id > 0 && link.id == id) || (id == 0 && link.url == url) { return .Some(link.clone()) }
+    }
+    .None
+}
+
+priv fn saved_id(raw: str) -> u64 needs { std.sys.Env,std.sys.Fs } {
+    if !raw.is_empty() && find_item(raw,0) is .Some(row) && !row.trashed && !row.candidate { return row.id }
+    0
+}
+
+priv fn front_visible(item: Link) -> bool { !item.candidate && !item.trashed }
+
+priv fn refresh_head(mut db: bsqlite.Database,mut hdr: VaultHeader) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !hdr.has_head { return }
+    hdr.head = []
+    let n = std.num.min(hdr.inbox,50)
+    if n == 0 { return }
+    let sel = db.prepare("SELECT id,substr(terms,1,1) FROM leaf_search ORDER BY id")?
+    defer { finish_statement(move sel,mut db) }
+    while sel.step(mut db)? is .Row {
+        let flags = sel.column(1)?.as_str() ?? ""
+        if flags.is_empty() { fail bsqlite.Error.Corrupt }
+        if (flags.byte(0) & 6) != 0 { continue }
+        let id = sel.column(0)?.as_i64() ?? -1
+        if id <= 0 { fail bsqlite.Error.Corrupt }
+        hdr.head.push(id.to_u64())
+        if hdr.head.len() == n { return }
+    }
+    fail bsqlite.Error.Corrupt
+}
+
+priv fn sync_pin(mut lib: Library,item: Link) {
+    let id = item.id
+    if item.trashed || !item.pinned { lib.order.retain { v => v != id } }
+    else if !lib.order.contains(id) { lib.order.push(id) }
+}
+
+priv fn apply_one(mut data: Library,change: ChangeOne) -> bool {
+    if data.links.len() > 1 { return false }
+    let url = bookmark_address(change.original)
+    if data.links.is_empty() {
+        if change.id != 0 || url.is_empty() || !(change.action is .Source { .. } || change.action is .Edit { .. } || change.action is .Collect) { return false }
+        let id = take_id(mut data)
+        if id == 0 { return false }
+        data.links.push(Link { id,original: change.original.trim(),url: url.clone(),pinned: false,title: url_title(url) })
+    }
+    if change.id > 0 && change.id != data.links[0].id { return false }
+    let key = data.links[0].id
+    let collecting = change.action is .Collect
+    match change.action {
+        .ArchiveMissing { changed } => {
+            if !front_visible(data.links[0]) || data.links[0].url != url || data.links[0].changed != changed { return false }
+            data.links[0].candidate = true
+            data.links[0].pinned = false
+        }
+        .Collect => {
+            if data.links[0].url != url { return false }
+            data.links[0].trashed = false
+            data.links[0].candidate = false
+        }
+        .Pin => {
+            if !front_visible(data.links[0]) { return false }
+            data.links[0].pinned = !data.links[0].pinned
+        }
+        .Trash => {
+            data.links[0].trashed = !data.links[0].trashed
+            data.links[0].pinned = false
+        }
+        .Order { up } => {
+            if !step_reference(mut data.order,key,up) { return false }
+        }
+        .Source { date } => {
+            if url != data.links[0].url || !valid_day(date) { return false }
+            data.links[0].candidate = false
+            data.links[0].trashed = false
+            if !note_source(mut data,url,date) { return false }
+        }
+        .Edit { title,group,tags,description,pin } => {
+            if url.is_empty() || !clean(title) || title.len() > 512 || !clean(description) || description.len() > 1024 || !clean(tags) || tags.len() > 320 { return false }
+            if !set_primary(mut data,0,group) { return false }
+            data.links[0].url = url.clone()
+            data.links[0].original = change.original.trim()
+            data.links[0].title = if title.trim().is_empty() { url_title(url) } else { title.trim() }
+            data.links[0].description = description.trim()
+            data.links[0].tags = tags.trim()
+            if change.id == 0 { data.links[0].trashed = false }
+            data.links[0].pinned = pin && !data.links[0].trashed
+            data.links[0].candidate = false
+        }
+    }
+    data.links[0].batch = 0
+    if !collecting { data.links[0].pin_batch = 0 }
+    data.links[0].confirmed_batch = 0
+    let row = data.links[0].clone()
+    sync_pin(mut data,row)
+    true
+}
+
+test "phone collection preserves pin state until explicitly toggled" {
+    let lib = Library {}
+    let collect = ChangeOne { original: "https://example.org/",action: .Collect }
+    assert apply_one(mut lib,collect)
+    assert lib.links.len() == 1 && !lib.links[0].pinned && lib.order.is_empty()
+    let id = lib.links[0].id
+    assert apply_one(mut lib,ChangeOne { id,action: .Pin })
+    assert apply_one(mut lib,collect)
+    assert lib.links.len() == 1 && lib.links[0].pinned && lib.order.len() == 1 && lib.order[0] == id
+    assert apply_one(mut lib,ChangeOne { id,action: .Pin }) && lib.order.is_empty()
+}
+
+priv fn vault_one(path: str,change: ChangeOne,now: i64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let hdr = vault_header(mut db)?
+    if !hdr.indexed || hdr.meta.revision >= 0x7ffffffffffffffe || (change.revision != std.u64.MAX && hdr.meta.revision != change.revision) { fail bsqlite.Error.Busy }
+    let inverse = Inverse { old: hdr.meta.clone() }
+    let partial = hdr.meta.clone()
+    let was = false
+    if change.id > 0 {
+        let old = link_by_id(mut db,change.id)?
+        was = front_visible(old)
+        partial.links.push(move old)
+    }
+    if !change.original.is_empty() {
+        let url = bookmark_address(change.original)
+        if url.is_empty() { fail bsqlite.Error.Usage }
+        if item_at(mut db,url)? is .Some(found) {
+            if change.id != 0 && found.id != change.id { fail bsqlite.Error.Constraint }
+            if change.id == 0 {
+                if change.action is .Edit { .. } && front_visible(found) { fail bsqlite.Error.Constraint }
+                was = front_visible(found)
+                partial.links.push(found.clone())
+            }
+        }
+    }
+    if !partial.links.is_empty() { inverse.old.links.push(partial.links[0].clone()) }
+    if !apply_one(mut partial,change) || !valid_item(partial.links[0]) { fail bsqlite.Error.Constraint }
+    let item = partial.links[0]
+    let id = item.id
+    let visible = front_visible(item)
+    if inverse.old.links.is_empty() {
+        match try link_by_id(mut db,id) {
+            .Ok { .. } => fail bsqlite.Error.Constraint
+            .Err { error: .NotFound } => {}
+            .Err { error } => fail error
+        }
+        if !collection_name(partial,id).is_empty() { fail bsqlite.Error.Constraint }
+        hdr.links += 1
+        inverse.added.push(id)
+    }
+    partial.links[0].changed = now
+    if partial.links[0].created == 0 { partial.links[0].created = now }
+    write_links(mut db,partial,[0])?
+    write_index(mut db,partial,[0])?
+    hdr.meta = metadata(partial)
+    if hdr.has_head && was != visible {
+        if visible { hdr.inbox += 1 }
+        else if hdr.inbox > 0 { hdr.inbox -= 1 }
+        else { fail bsqlite.Error.Corrupt }
+        if hdr.head.len() < 50 || id <= hdr.head[49] { refresh_head(mut db,mut hdr)? }
+    }
+    if change.day is .Some(edit) { update_day_row(mut db,mut hdr,mut inverse,edit)? }
+    hdr.meta.revision += 1
+    vault_put(mut db,hdr,inverse)?
+    let _ = db.exec("COMMIT")?
+    hdr.meta.revision
+}
+
+priv fn save_item_with_files(change: ChangeOne) -> DayResult needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    let dir = folder()
+    if dir.is_empty() { return DayResult {} }
+    let path = "$dir/library.db"
+    if !(std.sys.Fs.exists(path) ?? false) { return DayResult {} }
+    let fd = std.sys.Fs.open("$dir/write.lock",.ReadWriteCreate) catch { std.sys.IoError { .. } => return DayResult {} }
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    if (try std.sys.Fs.lock(fd,.ExclusiveNonBlocking)).is_err() { return DayResult {} }
+    let revision = vault_one(path,change,std.sys.Clock.wall().ns/1000000) ?? 0
+    let saved = DayResult { revision,markdown: revision > 0 }
+    if revision > 0 && change.day is .Some(edit) { saved.markdown = mirror_one(dir,edit,revision) ?? false }
+    if revision != 0 && (try fast_panel(path,version_stamp())) is .Ok { value: panel } {
+        if (try replace_text("$dir/panel.json",std.json.encode(panel))).is_err() { return saved }
+    }
+    saved
+}
+
+priv fn save_item(change: ChangeOne) -> u64 needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    let saved = save_item_with_files(change)
+    saved.revision
+}
+
+// A quick entry can replace the editor contents or be appended to today's
+// existing page. Keep the opening text stable across periodic diary writes.
+priv fn quick_input(opening: str,original: str,value: str) -> str {
+    if value == original { return "" }
+    if !opening.is_empty() && original == opening && value.starts_with(opening) {
+        return value[opening.len()..value.len()].trim()
+    }
+    value.trim()
+}
+
+priv fn quick_url(opening: str,original: str,value: str) -> str {
+    let candidate = quick_input(opening,original,value)
+    capture_site(candidate)
+}
+
+priv fn url_prefix(input: str) -> bool {
+    if input.is_empty() || input.len() > 8 { return false }
+    let prefix = lower(input)
+    "https://".starts_with(prefix) || "http://".starts_with(prefix)
+}
+
+priv fn save_quick_url(url: str) -> bool needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    let dir = folder()
+    if dir.is_empty() || address(url).is_empty() { return false }
+    if std.sys.Fs.exists("$dir/library.db") ?? true {
+        return save_item(ChangeOne { original: url.clone(),action: .Collect }) != 0
+    }
+    let .Some(old) = legacy(dir) else { return false }
+    let next = old.clone()
+    add(mut next,url,"",false) && persist(old,mut next)
+}
+
+priv fn write_from_note(raw: str,id: u64,edit: DayEdit) -> DayResult needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    let dir = folder()
+    if dir.is_empty() || !valid_day(edit.date) || address(raw).is_empty() { return DayResult {} }
+    if std.sys.Fs.exists("$dir/library.db") ?? true {
+        let change = ChangeOne {
+            id,original: raw.clone(),action: .Source { date: edit.date.clone() },day: .Some(DayEdit { stamp: diary_stamp(),..edit.clone() })
+        }
+        return save_item_with_files(change)
+    } else {
+        let .Some(old) = legacy(dir) else { return DayResult {} }
+        if daily(old,edit.date) != edit.original { return DayResult {} }
+        let next = old.clone()
+        set_note(mut next,edit.date,edit.body)
+        if !add(mut next,raw,"",false) || !note_source(mut next,raw,edit.date) { return DayResult {} }
+        return persist_with_files(old,mut next)
+    }
+}
+
+priv fn single_action(mut s: State,msg: Msg) -> bool needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    if !s.catalog.active { return false }
+    let index = affected_index(msg)
+    if index >= s.data.links.len() { return false }
+    let item = s.data.links[index]
+    let action: OneAction = match msg {
+        .Pin { .. } => .Pin
+        .Trash { .. } => .Trash
+        .Order { up,.. } => .Order { up }
+        _ => return false
+    }
+    let id = item.id
+    let label = match action {
+        .Pin => if item.pinned { "Осталось в библиотеке" } else { "Закреплено" }
+        .Trash => if item.trashed { "Восстановлено" } else { "В корзине" }
+        _ => "Порядок обновлён"
+    }
+    let change = ChangeOne { revision: s.data.revision,id,action }
+    if s.locked || save_item(change) == 0 { s.status = "Изменение не сохранено. Обновите список."; return true }
+    let start = s.start
+    refresh(mut s)
+    if !s.locked { s.status = label; s.start = start }
+    true
+}
+
+priv fn save_card(mut s: State,mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
+    let url = capture_site(s.url)
+    if url.is_empty() || !clean(s.title) || s.title.len() > 512 || !clean(s.group) || s.group.len() > 4096 ||
+        !clean(s.tags) || s.tags.len() > 320 || !clean(s.description) || s.description.len() > 1024 {
+        s.status = "Проверьте адрес HTTP(S), название и папку"
+        return
+    }
+    let id = if s.editing < s.data.links.len() { s.data.links[s.editing].id } else { 0u64 }
+    if find_item(url,0) is .Some(entry) && entry.id != id {
+        if id > 0 { s.status = "Такой адрес уже есть"; return }
+        if front_visible(entry) {
+            let at = s.data.links.len()
+            s.data.links.push(entry.clone())
+            s.cache.ready = false
+            merge_card(mut s,at)
+            s.status = "Уже в библиотеке. Можно изменить закладку."
+            return
+        }
+    }
+    let action: OneAction = .Edit { title: s.title.clone(),group: s.group.clone(),tags: s.tags.clone(),description: s.description.clone(),pin: s.pin_new }
+    let change = ChangeOne { revision: s.data.revision,id,original: url.clone(),action }
+    if s.locked || save_item(change) == 0 { s.status = "Запись отклонена. Обновите список."; return }
+    begin_inspect(mut s,url,false)
+    clear_card(mut s)
+    refresh(mut s)
+    if s.capture { cmds.send(.EndCapture); return }
+    s.status = "Сохранено в Leaf"
+    navigate(mut s,.Library)
+}
+
+priv fn reveal_saved(mut s: State,id: u64) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    if id == 0 { return }
+    if s.dirty { save_day(mut s,false); if s.dirty { return } }
+    let .Some(link) = find_item("",id) else { s.status = "Ссылка больше недоступна"; return }
+    if version_stamp() != s.stamp { refresh(mut s) }
+    if s.locked { return }
+    navigate(mut s,.Library)
+    s.filter = if link.trashed { 4 } else if link.candidate { 3 } else { 0 }
+    s.query = link.url.clone()
+    update_results(mut s)
+    s.detail = full_index(s.data,id)
+    s.card_more = 0
+    s.card_only = true
+}

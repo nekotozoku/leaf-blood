@@ -1,0 +1,150 @@
+namespace leaf
+
+@derive(std.Json)
+priv struct ReferenceHit {
+    id: u64 = 0
+    day: str = ""
+    label: str
+    piece: str
+    score: i32
+    similar: bool = false
+}
+
+@derive(Copy)
+priv struct CandidateHit {
+    id: u64
+    score: i32
+    literal: bool
+}
+
+priv fn lexical_refs(mut db: bsqlite.Database,tokens: Vec<str>,all: bool) -> Map<u64,i32> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let literal = Map.new<u64,i32>()
+    let phrase = prefix_query(tokens)
+    if all { phrase = phrase.replace(" OR "," AND ") }
+    if phrase.is_empty() { return literal }
+    let sel = db.prepare("SELECT rowid FROM book_text WHERE book_text MATCH ?")?
+    defer { finish_statement(move sel,mut db) }
+    sel.bind(1,bsqlite.OwnedVal.text(phrase))?
+    let rank: i32 = 18600
+    while sel.step(mut db)? is .Row {
+        let n = sel.column(0)?.as_i64() ?? -1
+        if n <= 0 { fail bsqlite.Error.Corrupt }
+        let _ = literal.insert(n.to_u64(),rank)
+    }
+    literal
+}
+
+priv fn matched_piece(body: str,tokens: Vec<str>) -> str {
+    let best = ""
+    let weight: u64 = 0
+    for line in body.split("\n") {
+        let text = line.trim()
+        if text.is_empty() || text.starts_with("---") { continue }
+        let folded = std.text.lower(text)
+        let count: u64 = 1
+        let first = text.len()
+        for token in tokens {
+            let pos = folded.find(token) ?? std.u64.MAX
+            if pos != std.u64.MAX { count += 1; first = std.num.min(first,pos) }
+        }
+        if count <= weight { continue }
+        weight = count
+        let start = if count > 1 && first > 130 { std.text.floor_char_boundary(text,first-130) } else { 0u64 }
+        let end = std.text.floor_char_boundary(text,std.num.min(start+560,text.len()))
+        let short = text[start..end].clone()
+        best = if start != 0 { "…$short" } else { move short }
+        if count > tokens.len() { break }
+    }
+    best
+}
+
+priv fn read_reference(mut db: bsqlite.Database,id: u64) -> (str,str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let lookup = db.prepare("SELECT title,body FROM book_text WHERE rowid=?")?
+    defer { finish_statement(move lookup,mut db) }
+    lookup.bind(1,.Int(id.to_i64()))?
+    if !(lookup.step(mut db)? is .Row) { fail bsqlite.Error.NotFound }
+    let title = lookup.column(0)?.as_str() ?? ""
+    let body = lookup.column(1)?.as_str() ?? ""
+    if title.is_empty() || body.len() > 18874368 { fail bsqlite.Error.Corrupt }
+    (move title,move body)
+}
+
+priv fn find_references(path: str,question: str,mut hits: Vec<ReferenceHit>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let tokens = lexical_tokens(question,16)
+    if tokens.is_empty() { return }
+    let q = text_sketch(question)
+    let query = std.text.lower(question.trim())
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let literal = lexical_refs(mut db,tokens,false)?
+    let ranked: Vec<CandidateHit> = []
+    {
+        let sel = db.prepare("SELECT id,vec FROM book_sources ORDER BY id")?
+        defer { finish_statement(move sel,mut db) }
+        while sel.step(mut db)? is .Row {
+            let item = sel.column(0)?.as_i64() ?? -1
+            if item <= 0 { fail bsqlite.Error.Corrupt }
+            let id = item.to_u64()
+            let raw = sel.column(1)?
+            let .Some(blob) = raw.as_blob() else { fail bsqlite.Error.Corrupt }
+            let weight = literal.get(id) ?? 0
+            let dot = sketch_score(q,blob)
+            if weight == 0 && (dot < 4516 || query.char_count() < 3) { continue }
+            ranked.push(CandidateHit { id,score: weight+std.num.max(0,dot),literal: weight > 0 })
+        }
+    }
+    ranked.sort_by_key { match_row => 50000-match_row.score }
+    for i in 0..std.num.min(18,ranked.len()) {
+        let hit = ranked[i]
+        let (label,body) = read_reference(mut db,hit.id)?
+        let score = hit.score
+        if std.text.lower(label).contains(query) { score += 9200 }
+        let piece = matched_piece(body,tokens)
+        if std.text.lower(piece).contains(query) { score += 5200 }
+        hits.push(ReferenceHit { id: hit.id,label: move label,piece: move piece,score,similar: !hit.literal })
+    }
+}
+
+priv fn daily_hits(data: Library,question: str,mut hits: Vec<ReferenceHit>) {
+    let tokens = lexical_tokens(question,16)
+    if tokens.is_empty() { return }
+    let needle = std.text.lower(question.trim())
+    let q = text_sketch(question)
+    for j in 0..data.notes.len() {
+        let day = data.notes[data.notes.len()-1-j]
+        let combined = diary_search_text(day)
+        let text = std.text.lower(combined)
+        let rank: i32 = if day.date == needle { 56000 } else if text.contains(needle) { 23800 } else { 0 }
+        for word in tokens { if text.contains(word) || day.date.contains(word) { rank += 1800 } }
+        let embedding = text_sketch(combined)
+        let dot = sketch_score(q,embedding)
+        if rank == 0 && (dot < 4516 || needle.char_count() < 3) { continue }
+        let score = rank+std.num.max(0,dot)+(if rank > 0 && rank < 20000 { 14400 } else { 0 })
+        hits.push(ReferenceHit { day: day.date.clone(),label: day.date.clone(),piece: matched_piece(combined,tokens),score,similar: rank == 0 })
+    }
+}
+
+priv fn ranked_context(mut hits: Vec<ReferenceHit>) -> str {
+    hits.sort_by_key { hit => 200000-hit.score }
+    while hits.len() > 18 { if (try hits.pop()).is_err() { break } }
+    let text = ""
+    for i in 0..hits.len() {
+        let label = if hits[i].day.is_empty() {
+            let n = i+1
+            "Документ $n"
+        } else { hits[i].day.clone() }
+        let block = hits[i].piece
+        if text.len()+block.len()+label.len()+4 > 7000 { break }
+        text.push("[$label] $block\n")
+    }
+    text
+}
+
+test "context keeps date references and local paths out of document citations" {
+    let docs: Vec<ReferenceHit> = [ReferenceHit { id: 8,label: "Local/Secret Name.md",piece: "Текст",score: 8 }]
+    let lib = Library {}
+    set_note(mut lib,"2025-02-20","Один\nПроверка совпадений\nТри")
+    daily_hits(lib,"проверка",mut docs)
+    let text = ranked_context(mut docs)
+    assert text == "[2025-02-20] Проверка совпадений\n[Документ 2] Текст\n"
+}

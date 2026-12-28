@@ -1,0 +1,106 @@
+namespace leaf
+
+// Keep the OLE window and its hit area fixed. Moving or clipping that window
+// under the pointer would cause DragLeave and immediately cancel the drop.
+priv struct InkDrop {
+    x: i32 = 0
+    start: u64 = 0
+    finish: u64 = 0
+    landed: bool = false
+}
+
+priv fn ink_width(width: i32) -> i32 {
+    std.num.min(width/2-8,std.num.max(65,std.num.min(185,width/5)))
+}
+
+priv fn ink_frame(h: Hover,now: u64) -> bool {
+    h.outside || (h.motion && h.ink.finish != 0 && now-h.ink.finish < (if h.ink.landed { 440 } else { 145 }))
+}
+
+priv fn ink_fold(h: Hover,now: u64) -> i32 {
+    if !h.motion { return 100 }
+    if h.outside { return eased_pixels(now-h.ink.start,155,100) }
+    let hold: u64 = if h.ink.landed { 265 } else { 0 }
+    let elapsed = now-h.ink.finish
+    if elapsed < hold { return 100 }
+    100-eased_pixels(elapsed-hold,if h.ink.landed { 175 } else { 145 },100)
+}
+
+priv fn pool_point(dc: u64,x: i32,y: i32,w: i32,h: i32,brush: u64) needs { Win } {
+    let _ = Win.fill(dc,Bounds { left: x,top: y,right: x+w,bottom: y+h },brush)
+}
+
+priv fn ink_pool(dc: u64,width: i32,h: Hover,now: u64) needs { Win,Desk } {
+    let center = std.num.max(17,std.num.min(width-17,h.ink.x))
+    let ms = if !h.motion { 240u64 } else if h.outside { now-h.ink.start } else { now-h.ink.finish }
+    let spread = ink_width(width)
+    let target = std.num.max(spread+6,std.num.min(width-spread-6,center))
+    let age = if h.outside { 0u64 } else { ms }
+    let fold = if h.outside { eased_pixels(ms,210,100) } else { ink_fold(h,now) }
+    let fall = if h.ink.landed { eased_pixels(age,115,22) } else { 0 }
+    let wave = if h.motion { ((now/42)%120).to_i32() } else { 0 }
+    let left = (target-spread)*fold/100
+    let right = width-(width-target-spread)*fold/100
+    let dark = Win.brush(bgr(0x57121e))
+    let red = Win.brush(bgr(blood_red()))
+    let mid = Win.brush(bgr(0x982c40))
+    let glint = Win.brush(bgr(0xe86a79))
+    defer { let _ = Win.delete(dark); let _ = Win.delete(red); let _ = Win.delete(mid); let _ = Win.delete(glint) }
+    let x = 5
+    while x < width-5 {
+        let d = if x < center { center-x } else { x-center }
+        let a = std.num.max(0,100-d*d*100/std.num.max(1,spread*spread))
+        let noise = (x*37+x*x%97)%13
+        let peak = std.num.max(0,5-std.num.max((x/5+wave)%12-6,6-(x/5+wave)%12))
+        let ripple = if h.ink.landed && age > 88 { std.num.max(0,11-std.num.max(d-(ms.to_i32()-88)/2,(ms.to_i32()-88)/2-d)/2) } else { 0 }
+        if x >= left && x <= right {
+            let depth = 1+(a*4/100)+(noise+peak)/10+ripple/4+(100-fold)/12
+            for j in 0..depth.to_u64() {
+                let row = j.to_i32()
+                let tint = if row == depth-1 && noise > 7 { red } else if row == 0 || noise < 3 { dark } else { mid }
+                pool_point(dc,x,44-row*4,4,3,tint)
+            }
+        } else if noise+peak >= 12 {
+            pool_point(dc,x,40-noise,2,2,dark)
+        }
+        x += 5
+    }
+    // Pixel silhouette with a small specular highlight, then two splash arcs.
+    if !h.ink.landed || age < 104 {
+        let y = 6+fall+(if h.motion && h.outside { std.num.min(wave%10,10-wave%10)/2 } else { 0 })
+        let row = 0
+        for radius in [1i32,1,2,3,4,5,5,4,3] {
+            pool_point(dc,center-radius*2+1,y+row*2,radius*4-2,2,if row > 6 { mid } else { red })
+            row += 1
+        }
+        pool_point(dc,center-4,y+9,2,4,glint)
+    } else {
+        let t = (age-104).to_i32()
+        for side in [-1i32,1] {
+            for j in 0..7 {
+                let k = j.to_i32()
+                let path = t-k*9
+                if path >= 0 && path < 210 {
+                    let px = center+side*(4+path*(4+k)/20)
+                    let y = 35-path*(210-path)*(12+k*3)/11025
+                    if px >= 6 && px < width-10 { pool_point(dc,px,y,4-k%3,4-k%3,if k%2 == 0 { red } else { mid }) }
+                }
+            }
+        }
+    }
+}
+
+priv fn undo_badge(dc: u64,width: i32,en: bool) needs { Win,Desk } {
+    let left = std.num.max(6,width-183)
+    round_box(dc,left,5,width-left-9,46,16,bgr(0x241217))
+    let font = Win.font(-14,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans SemiBold"))
+    let prior = Win.select(dc,font)
+    let top = Bounds { left,top: 7,right: width-9,bottom: 27 }
+    let bottom = Bounds { left,top: 26,right: width-9,bottom: 48 }
+    let _ = Win.ink(dc,0xf5f3f7)
+    let _ = Win.text(dc,wide(tx(en,"Сохранено","Saved")),-1,mut top,0x825)
+    let _ = Win.ink(dc,bgr(0xe86a79))
+    let _ = Win.text(dc,wide(tx(en,"Отменить","Undo")),-1,mut bottom,0x825)
+    let _ = Win.select(dc,prior)
+    let _ = Win.delete(font)
+}

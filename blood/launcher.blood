@@ -1,0 +1,201 @@
+namespace leaf
+
+priv struct AppEntry { link: AppLink,name: str,words: str,initials: str }
+@derive(Copy)
+priv struct AppHit { id: u64,score: u64 }
+priv struct AppImage { target: str,icon: u64 }
+priv struct LaunchPanel {
+    data: Vec<AppEntry> = []
+    shelf: AppShelf = AppShelf {}
+    hits: Vec<AppHit> = []
+    images: Vec<AppImage> = []
+    watches: Vec<u64> = []
+    keys: LaunchKeys = LaunchKeys {}
+    tone: Tints = Tints {}
+    shell: u64 = 0
+    edit: u64 = 0
+    module: u64 = 0
+    prev: u64 = 0
+    tooltip: u64 = 0
+    labels: Vec<u64> = []
+    layout: i32 = 0
+    scale: u32 = 100
+    query: str = ""
+    notice: str = ""
+    pos: u64 = 0
+    top: u64 = 0
+    first: u64 = 0
+    pressed: u64 = std.u64.MAX
+    hover: u64 = std.u64.MAX
+    tile: bool = false
+    opened: u64 = 0
+    scroll_ms: u64 = 0
+    scroll_up: bool = false
+    stride: u64 = 1
+    recent: bool = false
+    dirty: bool = false
+    mouse: u64 = std.u64.MAX
+}
+
+priv fn app_entry(link: AppLink) -> AppEntry {
+    let name = std.text.lower(link.title)
+    let words = app_aliases(name).clone()
+    let initials = ""
+    for part in name.split(" ") {
+        if !part.is_empty() { initials.push(part[0..part.next_grapheme(0)]) }
+    }
+    AppEntry { link: link.clone(),name: move name,words: move words,initials: move initials }
+}
+
+priv fn app_weight(row: AppEntry,q: str) -> u64 {
+    if q.is_empty() { return 0 }
+    if row.name == q { return 100 }
+    if row.name.starts_with(q) { return 90 }
+    if row.name.contains(" $q") { return 84 }
+    if row.initials.starts_with(q) { return 81 }
+    if row.name.contains(q) { return 76 }
+    if row.words.contains(q) { return 68 }
+    let i: u64 = 0
+    let n: u64 = 0
+    for ch in row.name.chars() {
+        let next = i+1
+        while next < q.len() && !q.is_char_boundary(next) { next += 1 }
+        let same = false
+        for v in q[i..next].chars() { same = v == ch }
+        if same {
+            n += 1
+            i = next
+            if i == q.len() { return if n >= 3 && row.name.len() <= q.len()*4 { 40 } else { 0 } }
+        }
+    }
+    0
+}
+
+priv fn app_pin(shelf: AppShelf,target: str) -> u64 {
+    for i in 0..shelf.pins.len() { if shelf.pins[i].target == target { return i } }
+    std.u64.MAX
+}
+
+priv fn app_tiles(p: LaunchPanel) -> u64 {
+    if !p.query.is_empty() { 0 } else { std.num.min(10u64,p.shelf.pins.len()-std.num.min(p.first,p.shelf.pins.len())) }
+}
+
+priv fn app_header(p: LaunchPanel) -> i32 {
+    let n = app_tiles(p)
+    if n == 0 { 78 } else if n <= 5 && p.shelf.pins.len() <= 5 { 194 } else { 278 }
+}
+
+priv fn launch_capacity(p: LaunchPanel) -> u64 {
+    if !p.query.is_empty() { 6 } else if app_header(p) == 278 { 3 } else { 4 }
+}
+
+priv fn app_height(p: LaunchPanel) -> i32 { app_header(p)+32+launch_capacity(p).to_i32()*50+51 }
+
+priv fn app_search(mut p: LaunchPanel) {
+    p.pos = 0
+    p.top = 0
+    p.tile = false
+    p.hover = std.u64.MAX
+    p.notice = ""
+    p.hits = []
+    let q = std.text.lower(p.query.trim())
+    let other = app_layout(q).trim().clone()
+    p.recent = false
+    if q.is_empty() {
+        for target in p.shelf.recent {
+            if app_pin(p.shelf,target) != std.u64.MAX { continue }
+            for i in 0..p.data.len() {
+                if p.data[i].link.target == target { p.hits.push(AppHit { id: i,score: 0 }); break }
+            }
+        }
+        p.recent = !p.hits.is_empty()
+        if p.recent { return }
+    }
+    for i in 0..p.data.len() {
+        let row = p.data[i]
+        let score = if q.is_empty() { 1u64 } else { app_weight(row,q) }
+        if !other.is_empty() && other != q && score < 97 {
+            let alt = app_weight(row,other)
+            if alt > 3 { score = std.num.max(score,alt-3) }
+        }
+        if score == 0 { continue }
+        let pinned = app_pin(p.shelf,row.link.target) != std.u64.MAX
+        if q.is_empty() {
+            if pinned || row.name.contains("uninstall") || row.name.contains("удалени") { continue }
+            if row.words.contains("explorer") { score = 10 }
+            if row.words.contains("taskmgr") { score = 9 }
+            if row.words.contains("calc") { score = 8 }
+            if row.words.contains("notepad") { score = 7 }
+        }
+        let rank = score*100+(if pinned { 40u64 } else { 0 })
+        for j in 0..p.shelf.recent.len() {
+            if p.shelf.recent[j] == row.link.target { rank += 20-std.num.min(20u64,j); break }
+        }
+        p.hits.push(AppHit { id: i,score: rank })
+    }
+    p.hits.sort_by_key { h => std.u64.MAX-h.score }
+}
+
+priv fn store_shelf(mut p: LaunchPanel) needs { std.sys.Env,std.sys.Fs } {
+    let dir = folder()
+    if dir.is_empty() || (try replace_text("$dir/launcher.json",std.json.encode(p.shelf))).is_err() {
+        p.notice = tx(p.tone.english,"Не удалось сохранить ярлыки","Cannot save shortcuts")
+    }
+}
+
+priv fn load_programs(mut p: LaunchPanel) needs { std.sys.Env,std.sys.Fs } {
+    let dir = folder()
+    let index = std.json.decode<AppIndex>(std.sys.Fs.read_text("$dir/programs.json") ?? "") ?? AppIndex {}
+    let saved = std.sys.Fs.read_text("$dir/launcher.json") ?? ""
+    p.shelf = std.json.decode<AppShelf>(saved) ?? AppShelf {}
+    let data: Vec<AppEntry> = []
+    for row in index.rows {
+        if app_local(row.target) || row.target.starts_with("shell:AppsFolder\\") { data.push(app_entry(row)) }
+    }
+    if saved.is_empty() && !data.is_empty() {
+        for term in ["brave","visual studio code","obsidian","telegram","терминал","file explorer","проводник","notepad","блокнот","калькулятор"] {
+            if p.shelf.pins.len() >= 5 { break }
+            for a in data {
+                if a.name == term || a.name.starts_with("$term ") { p.shelf.pins.push(a.link.clone()); break }
+            }
+        }
+        if !p.shelf.pins.is_empty() { store_shelf(mut p) }
+    }
+    for pin in p.shelf.pins {
+        if app_local(pin.target) && !(data.any { a => a.link.target == pin.target }) { data.push(app_entry(pin)) }
+    }
+    p.data = move data
+    p.dirty = false
+}
+
+priv fn pin_app(mut p: LaunchPanel,link: AppLink) needs { std.sys.Fs,std.sys.Env } {
+    let at = app_pin(p.shelf,link.target)
+    if at == std.u64.MAX {
+        p.shelf.pins.push(link.clone())
+        if !(p.data.any { a => a.link.target == link.target }) { p.data.push(app_entry(link)) }
+        p.first = if p.shelf.pins.len() > 10 { (p.shelf.pins.len()-6)/5*5 } else { 0 }
+    } else {
+        let keep: Vec<AppLink> = []
+        for i in 0..p.shelf.pins.len() { if i != at { keep.push(p.shelf.pins[i].clone()) } }
+        p.shelf.pins = move keep
+        if p.shelf.pins.len() <= p.first+5 { p.first -= std.num.min(p.first,5u64) }
+    }
+    let old = p.pos
+    app_search(mut p)
+    if !p.query.is_empty() {
+        p.pos = for n in 0..p.hits.len() { if p.data[p.hits[n].id].link.target == link.target { break n } } else { 0 }
+        p.top = p.pos-std.num.min(p.pos,launch_capacity(p)-1)
+    } else if old < p.hits.len() { p.pos = old }
+    store_shelf(mut p)
+}
+
+priv fn arrange_apps(mut p: LaunchPanel,from: u64,to: u64) needs { std.sys.Fs,std.sys.Env } {
+    if from >= p.shelf.pins.len() || to >= p.shelf.pins.len() { return }
+    let i = from
+    while i != to {
+        let next = if i < to { i+1 } else { i-1 }
+        p.shelf.pins.swap(i,next)
+        i = next
+    }
+    store_shelf(mut p)
+}

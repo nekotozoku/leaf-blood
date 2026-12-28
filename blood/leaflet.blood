@@ -1,0 +1,51 @@
+namespace leaf
+
+// Local, idempotent Markdown cleanup. Preserve the unchanged prefix and
+// suffix, literal code, indentation, manual hard breaks and inline URLs.
+priv fn format_leaflet(opening: str,value: str) -> str {
+    if opening == value || value.is_empty() { return value.clone() }
+    let old = opening.split("\n")
+    let fresh = value.split("\n")
+    let same = std.num.min(old.len(),fresh.len())
+    let a: u64 = 0
+    while a < same && old[a] == fresh[a] { a += 1 }
+    let tail: u64 = 0
+    while tail < same-a && old[old.len()-1-tail] == fresh[fresh.len()-1-tail] { tail += 1 }
+    let body = ""
+    let fenced = false
+    let blank = false
+    let written = false
+    for i in 0..fresh.len() {
+        let line = fresh[i].clone()
+        let marker = fence_line(line)
+        if marker { fenced = !fenced }
+        if !marker && !fenced && i >= a && i < fresh.len()-tail && !line.starts_with("    ") && !line.starts_with("\t") {
+            if line.trim().is_empty() {
+                if blank || !written { continue }
+                line = ""
+            } else {
+                if line.starts_with("• ") || line.starts_with("– ") || line.starts_with("— ") {
+                    let pos = line.find(" ") ?? 0
+                    let rest = line[pos+1..line.len()].clone()
+                    line = "- $rest"
+                } else if line.starts_with("[] ") || line.starts_with("☐ ") {
+                    let pos = line.find(" ") ?? 0
+                    let rest = line[pos+1..line.len()].clone()
+                    line = "- [ ] $rest"
+                } else if line.starts_with("[ ] ") || line.starts_with("[x] ") || line.starts_with("[X] ") {
+                    line = "- $line"
+                } else if line.starts_with("☑ ") || line.starts_with("✅ ") {
+                    let pos = line.find(" ") ?? 0
+                    let rest = line[pos+1..line.len()].clone()
+                    line = "- [x] $rest"
+                }
+                if line.ends_with(" ") && !line.ends_with("  ") { line = line[0..line.len()-1].clone() }
+            }
+        }
+        blank = line.is_empty()
+        if written { body.push("\n") }
+        body.push(line)
+        written = true
+    }
+    body
+}

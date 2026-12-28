@@ -1,0 +1,13 @@
+* text=auto eol=lf
+*.blood text
+*.fixture text
+*.lock text
+*.ps1 text
+*.sh text
+*.wxs text
+*.png binary
+*.ico binary
+*.icns binary
+*.gif binary
+*.mp4 binary
+*.ttf binary

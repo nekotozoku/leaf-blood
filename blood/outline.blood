@@ -1,0 +1,52 @@
+namespace leaf
+
+priv fn clip(s: str, limit: u64) -> str {
+    if s.len() <= limit { return s.clone() }
+    let end = std.text.floor_char_boundary(s,limit)
+    s[0..end].clone()
+}
+
+priv fn local_outline(raw: str) -> str {
+    let todo = ""
+    let ideas = ""
+    let sites = ""
+    let commands = ""
+    let fence = ""
+    for line in raw.split("\n") {
+        let t = line.trim()
+        if !fence.is_empty() {
+            ideas.push("$line\n")
+            if t.starts_with(fence) { fence = "" }
+            continue
+        }
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = t[0..3].clone()
+            ideas.push("$line\n")
+            continue
+        }
+        if t.is_empty() { continue }
+        let k = std.text.lower(t)
+        if k.starts_with("- [ ]") || k.starts_with("- [x]") { todo.push("$t\n") }
+        else if k.starts_with("[ ] ") || k.starts_with("[x] ") { todo.push("- $t\n") }
+        else if k.starts_with("todo:") || k.starts_with("todo ") || k.starts_with("сделать:") { todo.push("- [ ] $t\n") }
+        else if !address(t).is_empty() { sites.push("- $t\n") }
+        else if k.starts_with("$$ ") || k.starts_with("git ") || k.starts_with("docker ") || k.starts_with("ssh ") || k.starts_with("cargo ") || k.starts_with("bun ") || k.starts_with("blood ") {
+            commands.push("$t\n")
+        } else { ideas.push("$line\n") }
+    }
+    let output = ""
+    if !todo.is_empty() { output.push("## Задачи\n$todo\n") }
+    if !ideas.is_empty() { output.push("## Записи\n$ideas\n") }
+    if !sites.is_empty() { output.push("## Ссылки\n$sites\n") }
+    if !commands.is_empty() { output.push("## Команды\n```shell\n$commands```\n") }
+    output.trim()
+}
+
+test "local Markdown keeps completed tasks and code blocks intact" {
+    let source = "[ ] Забрать книгу\n- [x] Сверить цену\n~~~text\nTODO: this stays code\n~~~\nhttps://example.org/\n#Обзор\n$$ git status"
+    let output = local_outline(source)
+    assert output.contains("- [ ] Забрать книгу\n- [x] Сверить цену")
+    assert output.contains("~~~text\nTODO: this stays code\n~~~")
+    assert !output.contains("- [ ] TODO: this stays code")
+    assert output.contains("## Ссылки") && output.contains("## Команды") && output.contains("#Обзор")
+}

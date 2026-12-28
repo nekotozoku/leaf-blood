@@ -1,0 +1,316 @@
+namespace leaf
+
+// Keep only live handles and notification identities for each badge. No
+// window titles, tooltip contents or executable paths are persisted.
+priv struct Badge {
+    name: str
+    icon: u64
+    window: u64 = 0
+    pid: u64 = 0
+    registration: Vec<u64> = []
+    tray_label: str = ""
+    promoted: bool = false
+}
+priv struct Strip {
+    tasks: Vec<Badge> = []
+    tray: Vec<Badge> = []
+    page: u64 = 0
+    tray_page: u64 = 0
+    tray_limit: u64 = 99
+    hidden_tools: u32 = 0
+    meter: BarMeter = BarMeter {}
+    task_slots: u64 = 0
+    tray_slots: u64 = 0
+    hover: u64 = std.u64.MAX
+}
+priv struct Owner { name: str, hwnd: u64 }
+
+priv fn free_badges(items: Vec<Badge>) needs { Desk } {
+    for entry in items { if entry.icon != 0 { let _ = Desk.destroy_icon(entry.icon) } }
+}
+
+priv fn app_name(path: str) -> str {
+    let parts = path.split("\\")
+    if parts.is_empty() { return "" }
+    let file = parts[parts.len()-1].clone()
+    if std.text.lower(file).ends_with(".exe") { return file[0..file.len()-4].clone() }
+    file
+}
+
+priv fn process_path(pid: u32) -> str needs { Desk, Win } {
+    let handle = Desk.query_process(0x1000,0,pid)
+    if handle == 0 { return "" }
+    defer { let _ = Win.release(handle) }
+    let buf = Vec.filled<u16>(1024,0)
+    let size = Tick { value: 1024 }
+    if Desk.image_name(handle,0,mut buf.items.slice_mut(0,1024),mut size) == 0 { return "" }
+    std.sys.utf16_slice_to_utf8(buf) ?? ""
+}
+
+priv fn task_window(w: u64) -> bool needs { Desk, Win } {
+    if Desk.visible(w) == 0 || Win.length(w) < 1 { return false }
+    let ex = Win.get_attr(w,-20)
+    if ex & 0x08000080 != 0 || (Desk.relative(w,4) != 0 && ex & 0x40000 == 0) { return false }
+    let hidden = Tick {}
+    Desk.cloaked(w,14,mut hidden,4) != 0 || hidden.value == 0
+}
+
+priv fn task_icon(w: u64,path: str) -> u64 needs { Desk } {
+    let result = Tick {}
+    if Desk.get_icon(w,0x7f,1,0,3,12,mut result) == 0 { result.value = 0 }
+    if result.value == 0 { result.value = Desk.class_icon(w,-14) }
+    if result.value == 0 { result.value = Desk.class_icon(w,-34) }
+    if result.value != 0 {
+        let copy = Desk.duplicate_icon(result.value)
+        if copy != 0 { return copy }
+    }
+    // Only the image path returned for this active process, never an imported URL.
+    if path.len() < 4 || path.byte(1) != 58 || path.byte(2) != 92 || !lower(path).ends_with(".exe") { return 0 }
+    let file = Vec.filled<u64>(87,0)
+    if Desk.file_info(wide(path),0,mut file.items.slice_mut(0,87),696,0x100) == 0 { return 0 }
+    file[0]
+}
+
+priv fn reg_text(key: u64,field: str) -> str needs { Desk } {
+    let buf = Vec.filled<u16>(1024,0)
+    let size = Tick { value: 2048 }
+    if Desk.reg_str(key,0,wide(field),2,0,mut buf.items.slice_mut(0,1024),mut size) != 0 { return "" }
+    std.sys.utf16_slice_to_utf8(buf) ?? ""
+}
+
+priv fn registration_id(key: u64,name: str,owners: Vec<Owner>) -> Vec<u64> needs { Desk } {
+    let raw = reg_text(key,"IconGuid")
+    let rect = Bounds {}
+    if !raw.is_empty() {
+        let guid = Guid { a: 0 }
+        if Desk.parse_guid(wide(raw),mut guid) != 0 { return [] }
+        let id = Vec.filled<u64>(5,0)
+        id[0] = 40
+        id[2] = guid.a.to_u64() << 32
+        id[3] = guid.b.to_u64() | (guid.c << 32)
+        id[4] = guid.c >> 32
+        if Desk.icon_rect(id,mut rect) >= 0 { return move id }
+        return []
+    }
+    let size = Tick { value: 4 }
+    let uid = Tick {}
+    if Desk.reg_num(key,0,wide("UID"),16,0,mut uid,mut size) != 0 { return [] }
+    let low = std.text.lower(name)
+    for owner in owners {
+        if owner.name != low { continue }
+        let id: Vec<u64> = [40u64,owner.hwnd,uid.value,0,0]
+        if Desk.icon_rect(id,mut rect) >= 0 { return move id }
+    }
+    []
+}
+
+priv fn snapshot_icon(key: u64,mut bytes: Vec<u8>) -> u64 needs { Desk } {
+    let size = Tick { value: bytes.len() }
+    if Desk.reg_bytes(key,0,wide("IconSnapshot"),8,0,mut bytes.items.slice_mut(0,bytes.len()),mut size) != 0 { return 0 }
+    if size.value < 33 || size.value > bytes.len() || bytes[0] != 137 || bytes[1] != 80 || bytes[2] != 78 || bytes[3] != 71 { return 0 }
+    for i in [16u64,20] {
+        if bytes[i] != 0 || bytes[i+1] != 0 || bytes[i+2] > 1 { return 0 }
+    }
+    Desk.png_icon(bytes,size.value.to_u32(),1,0x30000,64,64,0)
+}
+
+priv fn scan_tray(owners: Vec<Owner>) -> Vec<Badge> needs { Desk } {
+    let out: Vec<Badge> = []
+    let root = Tick {}
+    if Desk.reg_open(0xffffffff80000001,wide("Control Panel\\NotifyIconSettings"),0,9,mut root) != 0 { return out }
+    defer { let _ = Desk.reg_close(root.value) }
+    let buf = Vec.filled<u16>(128,0)
+    let image = Vec.filled<u8>(131072,0)
+    for i in 0..2048 {
+        if Desk.reg_enum(root.value,i.to_u32(),mut buf.items.slice_mut(0,128),128) != 0 { break }
+        let key = Tick {}
+        if Desk.reg_open(root.value,buf,0,1,mut key) != 0 { continue }
+        let name = app_name(reg_text(key.value,"ExecutablePath"))
+        if !name.is_empty() && std.text.lower(name) != "leaf" {
+            let registration = registration_id(key.value,name,owners)
+            if registration.len() == 5 {
+                let duplicate = for item in out {
+                    if item.registration == registration { break true }
+                } else { false }
+                if !duplicate {
+                    let icon = snapshot_icon(key.value,mut image)
+                    let mark = Tick {}
+                    let size = Tick { value: 4 }
+                    let promoted = Desk.reg_num(key.value,0,wide("IsPromoted"),16,0,mut mark,mut size) == 0 && mark.value == 1
+                    out.push(Badge { name: name.clone(),icon,promoted,registration: move registration,tray_label: reg_text(key.value,"InitialTooltip").trim() })
+                }
+            }
+        }
+        let _ = Desk.reg_close(key.value)
+    }
+    out
+}
+
+priv fn refresh_strip(mut strip: Strip,opts: DeskOptions,icons: bool) needs { Desk, Win } {
+    let owners: Vec<Owner> = []
+    let tasks: Vec<Badge> = []
+    let names: Map<u64,str> = Map.new<u64,str>()
+    let seen: Set<u64> = Set.new<u64>()
+    let w = if opts.apps || (icons && opts.tray_icons) { Desk.top_window(0) } else { 0u64 }
+    while w != 0 && seen.len() < 4096 && seen.insert(w) {
+        let current = w
+        w = Desk.relative(current,2)
+        let task = opts.apps && task_window(current)
+        if !task && !(icons && opts.tray_icons) { continue }
+        let pid = Tick {}
+        if Desk.window_pid(current,mut pid) == 0 { continue }
+        if task && !icons {
+            let old = for i in 0..strip.tasks.len() {
+                if strip.tasks[i].window == current && strip.tasks[i].pid == pid.value && strip.tasks[i].icon != 0 { break i }
+            } else { std.u64.MAX }
+            if old < strip.tasks.len() {
+                tasks.push(strip.tasks[old].clone())
+                strip.tasks[old].icon = 0
+                continue
+            }
+        }
+        if !names.contains(pid.value) { names.insert(pid.value,process_path(pid.value.to_u32())) }
+        let path = names.get(pid.value) ?? ""
+        let name = app_name(path)
+        // Protected windows may expose a title and an HICON but no process path.
+        if name.is_empty() {
+            if task { tasks.push(Badge { name: "Окно",icon: task_icon(current,""),window: current,pid: pid.value }) }
+            continue
+        }
+        if icons && opts.tray_icons { owners.push(Owner { name: std.text.lower(name),hwnd: current }) }
+        if task { tasks.push(Badge { name: name.clone(),icon: task_icon(current,path),window: current,pid: pid.value }) }
+    }
+    // Enumerating in z-order is efficient, but letting it dictate layout would
+    // move the clicked app under the pointer. Retain each surviving slot.
+    let ordered: Vec<Badge> = []
+    let positions = Map.new<u64,u64>()
+    for i in 0..tasks.len() { positions.insert(tasks[i].window,i) }
+    for previous in strip.tasks {
+        let index = positions.get(previous.window) ?? std.u64.MAX
+        if index < tasks.len() && tasks[index].pid == previous.pid {
+            ordered.push(tasks[index].clone())
+            tasks[index].window = 0
+        }
+    }
+    for task in tasks { if task.window != 0 { ordered.push(task.clone()) } }
+    free_badges(strip.tasks)
+    strip.tasks = move ordered
+    if icons {
+        let fresh = if opts.tray_icons { scan_tray(owners) } else { [] }
+        let stable: Vec<Badge> = []
+        for prior in strip.tray {
+            for i in 0..fresh.len() {
+                if fresh[i].registration != prior.registration { continue }
+                stable.push(fresh[i].clone())
+                fresh[i].registration = []
+                break
+            }
+        }
+        for item in fresh { if !item.registration.is_empty() { stable.push(item.clone()) } }
+        free_badges(strip.tray)
+        strip.tray = move stable
+    }
+}
+
+// Respect the tray preference and reserve a slot for its overflow menu.
+priv fn layout_strip(mut s: Strip,space: i32) -> i32 {
+    let room = std.num.max(0,space).to_u64()
+    let both = !s.tray.is_empty() && !s.tasks.is_empty() && room >= 120
+    let sep: u64 = if both { 28 } else { 14 }
+    let slots = (room-std.num.min(room,sep))/46
+    let wanted = if s.tray.len() > s.tray_limit { s.tray_limit+1 } else { s.tray.len() }
+    let keep = if both { std.num.min(wanted,std.num.min(4,slots/2)) } else { 0 }
+    s.task_slots = std.num.min(std.num.min(99,s.tasks.len()),slots-keep)
+    s.tray_slots = std.num.min(wanted,slots-s.task_slots)
+    if s.page >= s.tasks.len() || s.tasks.len() <= s.task_slots { s.page = 0 }
+    if s.tray_page >= s.tray.len() || s.tray.len() <= s.tray_slots { s.tray_page = 0 }
+    let amount = s.task_slots+s.tray_slots
+    if amount == 0 { 0 } else { (amount*46+sep).to_i32() }
+}
+
+priv fn strip_hit(s: Strip,edge: u64,x: u64) -> u64 {
+    if x >= edge { return std.u64.MAX }
+    let tray = edge-s.tray_slots*46
+    if x >= tray { return 100+(x-tray)/46 }
+    let boundary = if s.tray_slots > 0 && s.task_slots > 0 { tray-14 } else { tray }
+    if x >= boundary { return std.u64.MAX }
+    let start = boundary-s.task_slots*46
+    if x < start { std.u64.MAX } else { (x-start)/46 }
+}
+
+priv fn badge_group(dc: u64,start: i32,items: Vec<Badge>,count: u64,page: u64,hover: u64,small: bool,lift: i32,collapsed: bool) needs { Win, Desk } {
+    if count == 0 || items.is_empty() { return }
+    let size: i32 = if small { 28 } else { 32 }
+    let offset: u64 = if small { 100 } else { 0 }
+    rail_divider(dc,start)
+    let front = Desk.front()
+    for i in 0..count {
+        let x = start+i.to_i32()*46
+        let cx = x+23
+        let hot = i+offset == hover
+        let up = if hot { lift } else { 0 }
+        let current = !small && items[(page+i)%items.len()].window == front && !(i+1 == count && items.len() > count)
+        if current && !hot { round_box(dc,cx-20,8,40,40,18,bgr(Tints {}.selected)) }
+        rail_hover(dc,cx,hot,false)
+        if i+1 == count && (items.len() > count || collapsed) {
+            let more = items.len()-count+1
+            label(dc,"+$more",x,46,if hot { bgr(Tints {}.accent_hover) } else { 0xbfb8c8 })
+            continue
+        }
+        let item = items[(page+i)%items.len()]
+        if item.icon != 0 {
+            let _ = Win.draw_icon(dc,cx-size/2,(56-size)/2-up,item.icon,size,size,0,0,3)
+        } else if !item.name.is_empty() {
+            label(dc,item.name[0..std.text.next_grapheme(item.name,0)],x,46,0xddd4e0)
+        }
+    }
+}
+
+priv fn strip_next(mut s: Strip,hit: u64) {
+    if hit >= 100 && hit+1 == 100+s.tray_slots && s.tray_slots > 0 && s.tray.len() > s.tray_slots {
+        s.tray_page = (s.tray_page+std.num.max(1,s.tray_slots-1))%s.tray.len()
+    } else if hit < 100 && hit+1 == s.task_slots && s.task_slots > 0 && s.tasks.len() > s.task_slots {
+        s.page = (s.page+std.num.max(1,s.task_slots-1))%s.tasks.len()
+    }
+}
+
+test "shell groups stay inside available space and hit targets never overlap pins" {
+    let s = Strip {}
+    for i in 0..20 { s.tasks.push(Badge { name: "app",icon: 0 }); s.tray.push(Badge { name: "tray",icon: 0 }) }
+    for i in 0..700 {
+        let used = layout_strip(mut s,i.to_i32())
+        assert used <= i.to_i32()
+        assert strip_hit(s,1000,999-used.to_u64()) == std.u64.MAX
+        assert strip_hit(s,1000,1000) == std.u64.MAX
+    }
+    let all = layout_strip(mut s,2100)
+    assert s.task_slots == 20 && s.tray_slots == 20 && all == 1868
+    let _some = layout_strip(mut s,488)
+    strip_next(mut s,103)
+    assert s.tray_page == 3 && s.page == 0
+    assert app_name("C:\\Apps\\Demo.exe") == "Demo"
+}
+
+priv fn test_strip() -> u8 needs { Win,Desk,std.sys.Env,std.sys.Fs,std.sys.Stdio } {
+    let strip = Strip {}
+    defer { free_badges(strip.tasks); free_badges(strip.tray) }
+    let opts = DeskOptions {}
+    let hover = Hover {}
+    let pins = current_pins(8,mut hover)
+    let before = std.perf.now_ns()
+    refresh_strip(mut strip,opts,true)
+    let cold = std.perf.now_ns()
+    for _i in 0..10 { refresh_strip(mut strip,opts,false) }
+    let warm = std.perf.now_ns()
+    let time = (cold-before)/1000
+    let cached = (warm-cold)/10000
+    let tasks = strip.tasks.len()
+    let tray = strip.tray.len()
+    let count = pins.len()
+    let app_icons: u64 = 0
+    let registrations: u64 = 0
+    for item in strip.tasks { if item.icon != 0 { app_icons += 1 } }
+    for item in strip.tray { if item.icon != 0 { registrations += 1 } }
+    if (try std.sys.Stdio.write_out("windows=$tasks app_icons=$app_icons tray=$tray tray_icons=$registrations pins=$count full_us=$time cached_us=$cached\n")).is_err() { return 66 }
+    0
+}

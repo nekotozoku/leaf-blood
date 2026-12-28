@@ -1,0 +1,134 @@
+namespace leaf
+
+@derive(std.Json,Eq)
+pub struct ReadSummary {
+    file: str
+    format: str
+    found: u64 = 0
+    duplicates: u64 = 0
+    skipped: u64 = 0
+    errors: u64 = 0
+}
+
+@derive(std.Json,Eq)
+pub struct Related { index: u64,first: str,other: str }
+
+priv fn scan_format(name: str) -> str {
+    let n = lower(name)
+    if n == "bookmarks" { return "Brave" }
+    if n.ends_with(".zip") { return "ZIP" }
+    if n.ends_with(".pdf") { return "PDF" }
+    if n.ends_with(".md") || n.ends_with(".markdown") { return "Markdown" }
+    if n.ends_with(".json") { return "JSON" }
+    if n.ends_with(".html") || n.ends_with(".htm") { return "HTML" }
+    if office_file(n) { return "Office" }
+    if n.ends_with(".url") || n.ends_with(".webloc") { return "URL" }
+    if n.ends_with(".txt") { return "TXT" }
+    "Другое"
+}
+
+priv fn before_file(p: Plan,file: str,name: str) -> ReadSummary {
+    ReadSummary {
+        file: short_label(file,512),format: scan_format(name),found: p.rows.len()-p.reused
+        duplicates: p.duplicates,skipped: p.skipped,errors: p.unreadable
+    }
+}
+
+priv fn after_file(mut p: Plan,move before: ReadSummary) {
+    if p.read.len() >= 25000 { return }
+    p.read.push(ReadSummary {
+        found: p.rows.len()-p.reused-before.found,duplicates: p.duplicates-before.duplicates
+        skipped: p.skipped-before.skipped,errors: p.unreadable-before.errors,..move before
+    })
+}
+
+// Similarity is exclusively a review hint. Never use this value as
+// the bookmark key, a launch URL, or the basis of an automatic merge.
+priv fn without_tracking(url: str) -> str {
+    let split = url.find("?") ?? url.len()
+    let hash = url.find("#") ?? url.len()
+    if split >= hash { return url.clone() }
+    let out = url[0..split].clone()
+    let any = false
+    for part in url[split+1..hash].clone().split("&") {
+        let field = lower(part.split("=")[0])
+        if field.starts_with("utm_") || field == "gclid" || field == "fbclid" || field == "yclid" || field == "mc_cid" || field == "mc_eid" { continue }
+        out.push(if any { "&" } else { "?" })
+        out.push(part)
+        any = true
+    }
+    out.push(url[hash..url.len()])
+    out
+}
+
+priv fn related_links(mut p: Plan) {
+    let variants = Map.new<str,u64>()
+    for i in 0..p.rows.len() {
+        let raw = p.rows[i].url
+        if !raw.contains("?") { continue }
+        let simpler = without_tracking(raw)
+        if simpler == raw { continue }
+        let prior = variants.get(simpler) ?? std.u64.MAX
+        let first = if p.seen.contains(simpler) || (p.index.get(simpler) ?? std.u64.MAX) < p.rows.len() { simpler.clone() }
+            else if prior < p.rows.len() { p.rows[prior].url.clone() }
+            else { "" }
+        if first.is_empty() { let _ = variants.insert(simpler,i); continue }
+        if p.related.len() >= 5000 { scan_issue(mut p,"Похожие ссылки",0,"Показаны первые 5 000 совпадений"); break }
+        p.related.push(Related { index: i,first: short_label(first,240),other: short_label(raw,240) })
+    }
+}
+
+priv fn origin_day(src: SourceRef) -> str {
+    if src.kind != "note" || !src.path.starts_with("notes/") || !src.path.ends_with(".md") || src.path.len() != 19 { return "" }
+    let date = src.path[6..16].clone()
+    if valid_day(date) { date } else { "" }
+}
+
+priv fn source_caption(src: SourceRef) -> str {
+    let n = src.line
+    if n == 0 { return "" }
+    if src.kind == "pdf-link" { return "Страница $n" }
+    if src.kind == "html" { return "Закладка $n" }
+    "Строка $n"
+}
+
+priv fn draw_sources(english: bool,mut v: ui.View<Msg>,link: Link,ink: ui.StyleId,dim: ui.StyleId,plain: ui.StyleId,width: f32) {
+    if link.origins.is_empty() {
+        if !link.source.is_empty() { v.text("from",tx(english,"Источник","Source"),dim); v.col("origin",ui.Box {}) { mut v => site_lines(mut v,link.source,width,ink,14.0) } }
+        return
+    }
+    let n = link.origins.len()
+    v.text("from",if n == 1 { tx(english,"Источник","Source") } else { tx(english,"Источники   ·   $n","Sources   ·   $n") },dim)
+    for j in 0..n {
+        let src = link.origins[j]
+        let date = origin_day(src)
+        v.col_at("ref",j,ui.Box { gap: 2.0 }) { mut v =>
+            if src.kind == "records" {
+                v.col("record",ui.Box { w: .Fill,style: plain }) { mut v => site_lines(mut v,src.path,width-20.0,ink,14.0) }
+                v.on_click(.RecordSource { path: src.path.clone() })
+                v.describe_click_label(src.path)
+            } else if !date.is_empty() {
+                v.button_box("note",tx(english,"Заметка   ·   $date","Note   ·   $date"),.Fill,.Fixed(32.0),plain,.Date { date: date.clone() })
+            } else {
+                v.col("path",ui.Box {}) { mut v => site_lines(mut v,src.path,width,ink,14.0) }
+                let what = source_caption(src)
+                if !what.is_empty() { v.col("where",ui.Box {}) { mut v => site_lines(mut v,what,width,dim,14.0) } }
+                if !src.context.is_empty() { v.col("context",ui.Box {}) { mut v => site_lines(mut v,src.context,width,dim,14.0) } }
+            }
+        }
+    }
+}
+
+test "tracking similarity keeps anchors, query case and separate records" {
+    let p = Plan {}
+    for value in ["https://example.net/a?id=X&utm_source=leaf#A","https://example.net/a?id=X#A","https://example.net/a?id=x#A","https://example.net/a?id=X&gclid=y#B"] {
+        candidate(mut p,value,"",Origin { group: "Docs",source: "a" })
+    }
+    related_links(mut p)
+    assert p.related.len() == 1 && p.rows.len() == 4 && p.related[0].index == 0
+    assert p.related[0].first == "https://example.net/a?id=X#A" && p.related[0].other == p.rows[0].url
+    assert without_tracking("https://example.net/?utm_campaign=x") == "https://example.net/"
+    assert without_tracking("https://example.net/#?utm_campaign=x") == "https://example.net/#?utm_campaign=x"
+    assert origin_day(SourceRef { path: "notes/2025-01-03.md",kind: "note" }) == "2025-01-03"
+    assert origin_day(SourceRef { path: "notes/2025-13-03.md",kind: "note" }).is_empty()
+}

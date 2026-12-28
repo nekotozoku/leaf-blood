@@ -1,0 +1,85 @@
+namespace leaf
+
+priv struct Monitor {
+    tick: u64 = 0
+    idle: u64 = 0
+    cpu: Vec<u32> = []
+    ram: Vec<u32> = []
+    total: u64 = 0
+    used: u64 = 0
+    uptime: u64 = 0
+}
+
+priv fn record_sample(mut values: Vec<u32>,level: u32) {
+    if values.len() < 60 { values.push(level); return }
+    for i in 1..60 { values[i-1] = values[i] }
+    values[59] = level
+}
+
+priv fn tick_monitor(mut meter: Monitor) needs { Win,Desk } {
+    meter.uptime = Desk.uptime_ms()/1000
+    let ram = Ram {}
+    if Win.memory(mut ram) != 0 {
+        meter.total = ram.phys
+        meter.used = ram.phys-std.num.min(ram.avail,ram.phys)
+        record_sample(mut meter.ram,std.num.min(100,ram.load))
+    }
+    let idle = Tick {}
+    let kernel = Tick {}
+    let user = Tick {}
+    if Win.cpu(mut idle,mut kernel,mut user) == 0 { return }
+    let total = kernel.value+user.value
+    if meter.tick != 0 && total > meter.tick && idle.value >= meter.idle {
+        let span = total-meter.tick
+        let busy = span-std.num.min(span,idle.value-meter.idle)
+        record_sample(mut meter.cpu,((100*busy+span/2)/span).to_u32())
+    }
+    meter.tick = total
+    meter.idle = idle.value
+}
+
+priv fn uptime_text(seconds: u64) -> str {
+    let days = seconds/86400
+    let hours = (seconds/3600)%24
+    let minutes = (seconds/60)%60
+    if days > 0 { "$days д  $hours ч  $minutes мин" } else { "$hours ч  $minutes мин" }
+}
+
+priv fn gigabytes(bytes: u64) -> str {
+    let n = (bytes*10+536870912)/1073741824
+    let whole = n/10
+    let tenth = n%10
+    "$whole,$tenth"
+}
+
+priv fn plot(mut c: ui.canvas.Ctx,values: Vec<u32>) {
+    let grid = ui.canvas.StrokeStyle { width: 0.8,ink: ui.Color.srgb(51,42,49,1.0),caps: 1 }
+    for i in 0..5 {
+        let y = 4.0+i.to_f32()*21.0
+        stroke(mut c,2.0,y,397.0,y,grid)
+    }
+    for i in 0..7 {
+        let x = 2.0+65.8*i.to_f32()
+        stroke(mut c,x,4.0,x,88.0,grid)
+    }
+    let color = ui.canvas.StrokeStyle { width: 2.1,ink: blood_ink(1.0),caps: 1 }
+    let shade = ui.canvas.StrokeStyle { width: 5.2,ink: blood_ink(0.12),caps: 0 }
+    let x = 2.0
+    let y = 88.0
+    for i in 0..values.len() {
+        let xx = 397.0-(values.len()-1-i).to_f32()*6.68
+        let yy = 88.0-values[i].to_f32()*0.84
+        stroke(mut c,xx,yy,xx,88.0,shade)
+        if i > 0 { stroke(mut c,x,y,xx,yy,color) }
+        x = xx
+        y = yy
+    }
+}
+
+test "monitor uses a fixed history and handles large uptimes" {
+    let history: Vec<u32> = []
+    for i in 0..115 { record_sample(mut history,i.to_u32()) }
+    assert history.len() == 60 && history[0] == 55 && history[59] == 114
+    assert uptime_text(90060) == "1 д  1 ч  1 мин"
+    assert gigabytes(1610612736) == "1,5"
+}

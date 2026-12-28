@@ -1,0 +1,327 @@
+namespace leaf
+
+priv fn journal_terms(value: str) -> str {
+    std.text.lower(value).replace("ё","е").replace("\n"," ").replace("\t"," ")
+}
+
+// Cache only the visible page. Reading the local Markdown timestamp once on
+// navigation keeps file IO out of rendering and leaves plain notes untouched.
+priv fn note_times(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    if !(s.page is .Note) || !s.visible { return }
+    let count = s.data.notes.len()
+    if s.note_cursor >= count { s.note_cursor = 0 }
+    if s.time_revision == s.data.revision && s.time_cursor == s.note_cursor && s.time_count == count && s.time_feed == s.show_feed && s.journal_en == s.english { return }
+    let feed: Vec<u64> = []
+    let term = journal_terms(s.diary_query.trim()).split(" ")
+    if s.journal_rev != s.data.revision || s.journal_en != s.english {
+        s.journal_en = s.english
+        s.activity = Map.new<str,u64>()
+        s.journal_index = []
+        for day in s.data.notes {
+            let date = day.date
+            let volume = day.body.trim().char_count()
+            if volume > 0 { let _ = s.activity.insert(date.clone(),volume) }
+        }
+        s.journal_rev = s.data.revision
+    }
+    // Building a folded copy of every entry is only useful for a text query.
+    if s.diary_query.trim().is_empty() { s.journal_index = [] }
+    else if s.journal_index.len() != count {
+        s.journal_index = []
+        for day in s.data.notes {
+            let date = day.date
+            let label = friendly_day(s.english,date)
+            let raw = diary_search_text(day)
+            let local = if valid_day(date) { let dd = date[8..10]; let mm = date[5..7]; let yy = date[0..4]; "$dd.$mm.$yy" } else { "" }
+            s.journal_index.push(journal_terms("$date $label $local $raw"))
+        }
+    }
+    for i in 0..count {
+        let entry = s.data.notes[i]
+        if !s.activity.contains(entry.date) || !valid_day(entry.date) { continue }
+        let found = for part in term {
+            if !part.is_empty() && !s.journal_index[i].contains(part) { break false }
+        } else { true }
+        if !found { continue }
+        feed.push(i)
+    }
+    feed.sort_by_key { i => s.data.notes[i].date.clone() }
+    s.diary_slots = Map.new<str,u64>()
+    for j in 0..feed.len() {
+        let _ = s.diary_slots.insert(s.data.notes[feed[feed.len()-1-j]].date.clone(),j)
+    }
+    s.feed = move feed
+    if s.note_cursor >= s.feed.len() { s.note_cursor = 0 }
+    let base = folder()
+    s.times = Map.new<str,str>()
+    s.time_revision = s.data.revision
+    s.time_cursor = s.note_cursor
+    s.time_count = count
+    s.time_feed = s.show_feed
+    s.excerpts = Map.new<str,str>()
+    if !s.show_feed { return }
+    let end = std.num.min(s.note_cursor+s.feed_limit,s.feed.len())
+    for k in s.note_cursor..end {
+        let day = s.data.notes[s.feed[s.feed.len()-k-1]]
+        let date = day.date
+        let _ = s.excerpts.insert(date.clone(),clip(day_excerpt(day.body,s.diary_query),196))
+        if base.is_empty() { continue }
+        let info = std.sys.Fs.stat("$base/notes/$date.md") catch { std.sys.IoError { .. } => continue }
+        if !(info.kind is .File) { continue }
+        let local = std.time.local(info.modified) ?? std.time.utc(info.modified)
+        let iso = std.time.format_datetime_utc(local)
+        if iso.len() >= 16 { let _ = s.times.insert(date.clone(),iso[11..16].clone()) }
+    }
+}
+
+priv fn month_name(english: bool,date: str) -> str {
+    let d = std.time.parse_date(date) catch { std.Malformed { .. } => return date.clone() }
+    let names = [tx(english,"Январь","January"),tx(english,"Февраль","February"),tx(english,"Март","March"),tx(english,"Апрель","April"),tx(english,"Май","May"),tx(english,"Июнь","June"),tx(english,"Июль","July"),tx(english,"Август","August"),tx(english,"Сентябрь","September"),tx(english,"Октябрь","October"),tx(english,"Ноябрь","November"),tx(english,"Декабрь","December")]
+    let name = names[d.month.to_u64()-1]
+    let year = d.year
+    "$name   $year"
+}
+
+priv fn friendly_day(english: bool,date: str) -> str {
+    let d = std.time.parse_date(date) catch { std.Malformed { .. } => return date.clone() }
+    let names = [tx(english,"января","January"),tx(english,"февраля","February"),tx(english,"марта","March"),tx(english,"апреля","April"),tx(english,"мая","May"),tx(english,"июня","June"),tx(english,"июля","July"),tx(english,"августа","August"),tx(english,"сентября","September"),tx(english,"октября","October"),tx(english,"ноября","November"),tx(english,"декабря","December")]
+    let m = names[d.month.to_u64()-1]
+    let n = d.day.to_u64()
+    "$n $m"
+}
+
+// The composer edits just the new paragraph. The database, quick note,
+// Markdown mirror and recovery all continue to share one page per day.
+priv fn day_body(s: State) -> str {
+    if !(s.page is .Note) || s.memo_base is .None { return s.note.clone() }
+    let base = s.memo_base ?? ""
+    let text = s.note
+    if base.is_empty() { return text.clone() }
+    if text.is_empty() { return base.clone() }
+    let gap = if base.ends_with("\n\n") { "" } else if base.ends_with("\n") { "\n" } else { "\n\n" }
+    "$base$gap$text"
+}
+
+priv fn compose_day(mut s: State) {
+    s.memo_base = .Some(daily(s.data,s.date))
+    s.note = ""
+    s.draft = Draft {}
+    s.format_more = false
+    s.read_page = 0
+    s.offer = ""
+    s.pending = []
+    s.polish = PolishJob {}
+    s.saved_review = ""
+    s.seq += 1
+}
+
+// Measure whole runs to keep kerning intact. Binary search only when a
+// line is too long and keep every Unicode grapheme, including long URLs.
+priv fn fit_rows(mut v: ui.View<Msg>,body: str,width: f32,font: ui.Font) -> Vec<TextRow> {
+    fit_first(mut v,body,width,font,std.u64.MAX)
+}
+
+priv fn fit_first(mut v: ui.View<Msg>,body: str,width: f32,font: ui.Font,limit: u64) -> Vec<TextRow> {
+    let rows: Vec<TextRow> = []
+    let pos: u64 = 0
+    for part in body.split("\n") {
+        let end = pos+part.len()
+        let first = pos
+        loop {
+            let stop = end
+            if end-pos > 4096 || v.measure_text(body[pos..end],font) > width {
+                let lo = pos
+                let hi = std.num.min(end,pos+4096)
+                while lo+1 < hi {
+                    let mid = (lo+hi)/2
+                    while mid > lo && !body.is_char_boundary(mid) { mid -= 1 }
+                    if mid == lo { break }
+                    if v.measure_text(body[pos..mid],font) > width { hi = mid } else { lo = mid }
+                }
+                stop = pos
+                let split = pos
+                while stop < end {
+                    let next = body.next_grapheme(stop)
+                    if next > lo && stop > pos { break }
+                    if body.byte(stop) == 32 { split = next }
+                    stop = next
+                }
+                if split > pos && stop < end { stop = split }
+            }
+            rows.push(TextRow { start: pos,end: stop,number: 0,continued: pos != first })
+            if rows.len() >= limit { return rows }
+            pos = stop
+            if pos == end { break }
+        }
+        pos += 1
+    }
+    rows
+}
+
+priv fn feed_text(mut v: ui.View<Msg>,body: str,rows: Vec<TextRow>,t: Tints,italic: u8) {
+    for k in 0..rows.len() {
+        let row = rows[k]
+        let line = body[row.start..row.end]
+        v.col_ix(k,ui.Box { h: .Fixed(if line.is_empty() { 12.0 } else { 25.0 }),w: .Fill }) { mut v =>
+            if !line.is_empty() { draw_prose(mut v,line,italic,false,false,0,t) }
+        }
+    }
+}
+
+// Preview the most relevant paragraph, falling back to the latest one.
+priv fn day_excerpt(body: str,query: str) -> str {
+    let pick = ""
+    let term = journal_terms(query.trim()).split(" ")
+    let best: u64 = 0
+    for part in body.split("\n\n") {
+        let text = part.trim()
+        if text.is_empty() { continue }
+        let score: u64 = 0
+        if !query.is_empty() {
+            let searchable = journal_terms(text)
+            for word in term { if !word.is_empty() && searchable.contains(word) { score += 1 } }
+        }
+        if score >= best { pick = text.clone(); best = score }
+    }
+    clip(pick,1300).replace("**","").replace("## ","").replace("# ","").replace("\n"," ").trim()
+}
+
+priv fn chronology(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.StyleId) {
+    let t = tints(s.data.theme)
+    let head = v.style(ui.Style { color: .Some(color_of(t.ink)),font: ui.Font.sized(14.0,17) })
+    let surface = v.style(ui.Style { bg: .Some(color_of(t.panel)),border_w: 1.0,border: .Some(color_of(t.line)),hover_border: .Some(color_of(t.focus)),hover_bg: .Some(color_of(t.hover)),radius: 12.0,transition: fast_transition(use_motion(s)) })
+    let count = s.feed.len()
+    let start = std.num.min(s.note_cursor,count)
+    let end = std.num.min(count,start+s.feed_limit)
+    let width = std.num.max(112.0,workspace_width(v.width())-137.0)
+    let epoch = s.feed_epoch
+    pane(mut v,"timeline$epoch",ui.Box { h: .Fill,gap: 12.0 },|input| .Pane { input }) { mut v =>
+        for k in start..end {
+            let j = s.feed[count-k-1]
+            if j >= s.data.notes.len() { continue }
+            let entry = s.data.notes[j]
+            let date = entry.date
+            let text = brief_text(mut v,s.excerpts.get(date) ?? "",std.num.min(width,525.0),1)
+            let rows = fit_rows(mut v,text,width,ui.Font.sized(15.0,17))
+            let label = friendly_day(s.english,date)
+            let year = date[0..4]
+            let stamp = daily_field(entry.frame,"updated_at")
+            let timed = s.times.get(date) ?? ""
+            let clock = if !timed.is_empty() { timed.clone() } else if stamp.len() >= 16 && stamp.byte(10) == 84 && stamp.byte(13) == 58 && stamp.byte(15) < 128 { stamp[11..16].clone() } else { "" }
+            v.row_at("entry",j,ui.Box { style: surface,gap: 12.0,pad: ui.Insets.xy(16.0,14.0) }) { mut v =>
+                pixel_icon(mut v,date,s.settings_bar.values.marks.days)
+                v.col("post",ui.Box { w: .Fill,gap: 7.0 }) { mut v =>
+                    v.row("stamp",ui.Box { gap: 12.0,align: .Center }) { mut v =>
+                        v.text("date",if s.now.starts_with(year) { label } else { "$label $year" },head)
+                        if !clock.is_empty() { v.text("time",clock,dim) }
+                        v.spacer("air",.Fill,.Fixed(1.0))
+                        let volume = s.activity.get(date) ?? 0
+                        v.text("volume",tx(s.english,"$volume зн.","$volume chars"),dim)
+                    }
+                    v.col("text",ui.Box { w: .Fill }) { mut v => feed_text(mut v,text,rows,t,s.italic) }
+                    v.spacer("gap",.Fixed(1.0),.Fixed(3.0))
+                }
+            }
+            v.on_click(.Date { date: date.clone() })
+            v.describe_click_label(tx(s.english,"Открыть запись целиком","Open the full entry"))
+        }
+        if count == 0 { v.text("none",if s.diary_query.is_empty() { tx(s.english,"Пока нет записей","No entries yet") } else { tx(s.english,"Совпадений нет","No matches") },dim) }
+        if end < count { v.button_styled("older",tx(s.english,"Показать ещё","Load more"),normal,.MoreDays) }
+}
+}
+
+priv fn diary_index(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId) {
+    if !(s.page is .Note) || s.memo_base.is_none() {
+        side_link(mut v,s,81,tx(s.english,"К ленте","Back to diary"),20,false,if s.page is .Note { .SaveNote } else { .Go { page: .Note } })
+        return
+    }
+    let today = std.time.parse_date(s.now) catch { std.Malformed { .. } => return }
+    let offset: i64 = match std.time.weekday(today) { .Mon => 0,.Tue => 1,.Wed => 2,.Thu => 3,.Fri => 4,.Sat => 5,.Sun => 6 }
+    let width = side_width(v.width())-(if v.width() < 670.0 { 14.0 } else { 26.0 })
+    let stride = (width+3.0)/7.0
+    let cell = stride-3.0
+    let room = v.height()-389.0
+    if room < 75.0 { return }
+    let weeks = std.num.clamp((room/stride).to_u64(),3u64,53u64)
+    let h = std.num.min(room/weeks.to_f32()-3.0,cell+4.0)
+    let monday = std.time.add_days(today,-offset-(weeks.to_i64()-1+s.weeks_back)*7)
+    let t = tints(s.data.theme)
+    let names = if s.english { ["M","T","W","T","F","S","S"] } else { ["П","В","С","Ч","П","С","В"] }
+    let datefont = ui.Font.sized(if cell < 18.0 { 9.0 } else { 11.0 },17)
+    let weekday = v.style(ui.Style { color: .Some(color_of(t.dim)),font: datefont })
+    let intensity = [0.0f32,0.22,0.40,0.58,0.78,1.0]
+    let end = std.time.format_date(std.time.add_days(today,-7*s.weeks_back))
+    let first = std.time.format_date(monday)
+    let months = if s.english { ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"] } else { ["Янв","Фев","Мар","Апр","Май","Июн","Июл","Авг","Сен","Окт","Ноя","Дек"] }
+    let m1 = months[monday.month.to_u64()-1]
+    let m2 = months[(std.num.parse_u64(end[5..7]) ?? 1)-1]
+    let year = end[0..4]
+    let period = if first[0..7] == end[0..7] { month_name(s.english,end) } else { "$m1 – $m2   $year" }
+    v.text_box("period",period,.Fill,.Fixed(22.0),ink)
+    v.row("days",ui.Box { gap: 3.0,h: .Fixed(16.0) }) { mut v =>
+        for k in 0..7 {
+            v.col_ix(k,ui.Box { w: .Fixed(cell),align: .Center }) { mut v => v.text("day",names[k],weekday) }
+        }
+    }
+    v.col("cells",ui.Box { gap: 3.0 }) { mut v =>
+        for week in 0..weeks {
+            v.row_ix(week,ui.Box { gap: 3.0 }) { mut v =>
+                for n in 0..7 {
+                    let k = week*7+n
+                    let d = std.time.add_days(monday,k.to_i64())
+                    let date = std.time.format_date(d)
+                    if date > s.now { v.spacer("future$n",.Fixed(cell),.Fixed(h)); continue }
+                    let volume = s.activity.get(date) ?? 0
+                    let level: u64 = if volume == 0 { 0 } else if volume < 100 { 1 } else if volume < 400 { 2 } else if volume < 1000 { 3 } else if volume < 2500 { 4 } else { 5 }
+                    let start = s.diary_slots.get(date) ?? std.u64.MAX
+                    let focus = s.show_feed && start == s.note_cursor && level > 0
+                    let day = d.day.to_u64()
+                    let current = date == s.now
+                    let tile = v.style(ui.Style { bg: .Some(if level == 0 { color_of(t.panel) } else { blood_ink(intensity[level]) }),radius: 5.0,
+                        hover_bg: if level > 0 { .Some(color_of(t.accent_hover)) } else { .None },
+                        border: if current || focus { .Some(color_of(if focus { t.ink } else { blood_red() })) } else { .None },
+                        border_w: if current || focus { 1.4 } else { 0.0 },transition: fast_transition(use_motion(s)) })
+                    let label = v.style(ui.Style { color: .Some(color_of(if level > 0 { 0xffffff } else if current || day == 1 { blood_red() } else { t.dim })),font: datefont })
+                    v.col_ix(n,ui.Box { w: .Fixed(cell),h: .Fixed(h),align: .Center,justify: .Center,style: tile }) { mut v =>
+                        v.text_box("day","$day",.Fixed(if day < 10 { 7.0 } else { 14.0 }),.Fixed(15.0),label)
+                        v.decorative()
+                    }
+                    if level > 0 {
+                        v.on_click(.Timeline { date: date.clone() })
+                        let text = tx(s.english,"$date   ·   символов $volume","$date   ·   characters $volume")
+                        v.describe_click_label(text)
+                        v.describe(0,text)
+                    }
+                }
+            }
+        }
+    }
+    v.row("range",ui.Box { gap: 4.0 }) { mut v =>
+        v.button_box("older",tx(s.english,"Раньше","Earlier"),.Fill,.Fixed(30.0),normal,.Heat { weeks: s.weeks_back+weeks.to_i64() })
+        if s.weeks_back > 0 { v.button_box("newer",tx(s.english,"Позже","Later"),.Fill,.Fixed(30.0),normal,.Heat { weeks: std.num.max(0,s.weeks_back-weeks.to_i64()) }) }
+    }
+}
+
+priv fn daily_workspace(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,card: ui.StyleId) {
+    let feed = s.show_feed
+    let en = s.english
+    v.col("diary",ui.Box { h: .Fill,gap: 12.0 }) { mut v =>
+        v.row("tabs",ui.Box { align: .Center,gap: 6.0 }) { mut v =>
+            v.button_box("write",if s.memo_base.is_none() { tx(en,"Правка записи","Edit entry") } else { tx(en,"Новая запись","New entry") },.Fixed(142.0),.Fixed(38.0),if feed { normal } else { active },.DiaryTab { feed: false,search: false })
+            v.button_box("feed",tx(en,"Таймлайн","Timeline"),.Fixed(124.0),.Fixed(38.0),if feed { active } else { normal },.DiaryTab { feed: true,search: false })
+        }
+        v.col("editor",ui.Box { w: .Fill,h: .Fill,gap: 8.0 }) { mut v =>
+            if feed {
+                v.row("lookup",ui.Box { gap: 7.0,align: .Center }) { mut v =>
+                    v.field("findDay",tx(en,"Поиск по тексту и дате","Search by text or date"),s.diary_query,ui.FieldSpec { style: normal,h: .Fixed(40.0) }) { move value => .Text { slot: 22,value: move value } }
+                    if !s.diary_query.is_empty() { v.button_styled("clear",tx(en,"Сбросить","Clear"),normal,.Text { slot: 22,value: "" }) }
+                }
+                chronology(mut v,s,dim,normal)
+            } else { note_body(mut v,s,ink,dim,normal,active,card) }
+        }
+        for by in [ui.Mods { ctrl: true },ui.Mods { cmd: true }] {
+            v.key(.Char { ch: 'f' },by,.DiaryTab { feed: true,search: true })
+            v.key(.Char { ch: 'h' },by,.DiaryTab { feed: true,search: true })
+        }
+    }
+}

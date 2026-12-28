@@ -1,0 +1,371 @@
+namespace leaf
+
+// AppKit routes registered window drags to the window's delegate.
+// Add methods only to Leaf's Blood UI delegate in our own process.
+pub extern service Cocoa {
+    @c_symbol("leaf_mac_status") fn status_click() -> std.ffi.CFn<u64>
+    @indirect fn scalar(fnptr: u64,obj: u64,selector: u64,length: f64) -> u64
+    @indirect fn resize(fnptr: u64,obj: u64,selector: u64,width: f64,height: f64)
+    @indirect fn pair(fnptr: u64,obj: u64,selector: u64,a: u64,b: u64) -> u64
+    @indirect fn triple(fnptr: u64,obj: u64,selector: u64,a: u64,b: u64,c: u64) -> u64
+    fn color_space() -> u64 = "CGColorSpaceCreateDeviceRGB"
+    fn release_space(space: u64) = "CGColorSpaceRelease"
+    fn bitmap(data: u64,w: u64,h: u64,bits: u64,stride: u64,space: u64,info: u32) -> u64 = "CGBitmapContextCreate"
+    fn release_bitmap(bitmap: u64) = "CGContextRelease"
+    fn pixels(bitmap: u64) -> u64 = "CGBitmapContextGetData"
+    fn smooth(bitmap: u64,quality: i32) = "CGContextSetInterpolationQuality"
+    fn draw_image(bitmap: u64,x: f64,y: f64,w: f64,h: f64,image: u64) = "CGContextDrawImage"
+    fn associated(obj: u64,key: u64) -> u64 = "objc_getAssociatedObject"
+    fn associate(obj: u64,key: u64,value: u64,policy: u64) = "objc_setAssociatedObject"
+    @indirect fn unbox(fnptr: u64,obj: u64,selector: u64,@ptr mut xy: [u64],n: u64)
+    @c_symbol("leaf_mac_depart") fn depart() -> std.ffi.CFn<u64>
+    fn cls(@ptr name: [u8]) -> u64 = "objc_getClass"
+    fn sel(@ptr name: [u8]) -> u64 = "sel_registerName"
+    fn install(cls: u64, sel: u64, callback: u64, @ptr types: [u8]) -> i32 = "class_addMethod"
+    fn push() -> u64 = "objc_autoreleasePoolPush"
+    fn pop(pool: u64) = "objc_autoreleasePoolPop"
+    @c_symbol("objc_msgSend") fn send() -> std.ffi.CFn<u64>
+    @c_symbol("leaf_mac_drag") fn entered() -> std.ffi.CFn<u64>
+    @c_symbol("leaf_mac_accept") fn accept() -> std.ffi.CFn<u64>
+    @indirect fn get(fnptr: u64,obj: u64,selector: u64) -> u64
+    @indirect fn arg(fnptr: u64,obj: u64,selector: u64,value: u64) -> u64
+    @indirect fn text(fnptr: u64,obj: u64,selector: u64,@ptr value: [u8]) -> u64
+}
+
+priv fn c_name(s: str) -> Vec<u8> {
+    let b = s.clone().into_bytes()
+    b.push_byte(0)
+    b.into_vec()
+}
+
+priv fn ns(obj: u64,name: str) -> u64 needs { Cocoa } {
+    Cocoa.get(Cocoa.send().raw(),obj,Cocoa.sel(c_name(name)))
+}
+priv fn ns_arg(obj: u64,name: str,arg: u64) -> u64 needs { Cocoa } {
+    Cocoa.arg(Cocoa.send().raw(),obj,Cocoa.sel(c_name(name)),arg)
+}
+priv fn ns_string(value: str) -> u64 needs { Cocoa } {
+    Cocoa.text(Cocoa.send().raw(),Cocoa.cls(c_name("NSString")),Cocoa.sel(c_name("stringWithUTF8String:")),c_name(value))
+}
+
+// Limit every pasteboard item before asking NSString for UTF-8 bytes.
+// Reject embedded NUL. The system string may not belong to this process.
+priv fn cocoa_text(value: u64,limit: u64) -> str needs { Cocoa,std.Unsafe } {
+    if value == 0 || ns_arg(value,"isKindOfClass:",Cocoa.cls(c_name("NSString"))) & 255 == 0 { return "" }
+    if ns(value,"length") > limit { return "" }
+    let count = ns_arg(value,"lengthOfBytesUsingEncoding:",4)
+    if count == 0 || count > limit { return "" }
+    let ptr = ns(value,"UTF8String")
+    if ptr == 0 { return "" }
+    let bytes = std.ffi.Ptr.from_raw<u8>(ptr)
+    let buffer = std.bytes.Bytes.new()
+    for i in 0..count {
+        let c = bytes.read_at(i)
+        if c == 0 { return "" }
+        buffer.push_byte(c)
+    }
+    buffer.to_str() ?? ""
+}
+
+// Ask KVC for an NSValue so objc_msgSend always returns an object. CGPoint
+// and CGRect have different native return conventions on Apple Silicon.
+priv fn cocoa_bounds(obj: u64,key: str,point: bool) -> ui.Rect needs { Cocoa } {
+    if obj == 0 || ns_arg(obj,"respondsToSelector:",Cocoa.sel(c_name(key))) & 255 == 0 { return ui.Rect { x: 0.0,y: 0.0,w: 0.0,h: 0.0 } }
+    let value = ns_arg(obj,"valueForKey:",ns_string(key))
+    let copy = Cocoa.sel(c_name("getValue:size:"))
+    if value == 0 || ns_arg(value,"respondsToSelector:",copy) & 255 == 0 { return ui.Rect { x: 0.0,y: 0.0,w: 0.0,h: 0.0 } }
+    let raw = [0u64,0,0,0]
+    Cocoa.unbox(Cocoa.send().raw(),value,copy,mut raw,if point { 16 } else { 32 })
+    ui.Rect { x: std.f64.from_bits(raw[0]).to_f32(),y: std.f64.from_bits(raw[1]).to_f32(),
+        w: std.f64.from_bits(raw[2]).to_f32(),h: std.f64.from_bits(raw[3]).to_f32() }
+}
+
+priv fn apple_screen() -> ui.Rect needs { Cocoa } {
+    let pool = Cocoa.push()
+    defer Cocoa.pop(pool)
+    let screens = ns(Cocoa.cls(c_name("NSScreen")),"screens")
+    cocoa_bounds(ns(screens,"firstObject"),"visibleFrame",false)
+}
+
+priv fn apple_window(host: u64) -> u64 needs { Cocoa } {
+    if host == 0 { return 0 }
+    let app = ns(Cocoa.cls(c_name("NSApplication")),"sharedApplication")
+    let windows = ns(app,"windows")
+    let delegate = Cocoa.cls(c_name("UiWinDelegate"))
+    if delegate == 0 { return 0 }
+    for i in 0..ns(windows,"count") {
+        let window = ns_arg(windows,"objectAtIndex:",i)
+        let owner = ns(window,"delegate")
+        if ns_arg(owner,"isKindOfClass:",delegate) & 255 != 0 && ns(owner,"shellHandle") == host { return window }
+    }
+    0
+}
+
+priv fn apple_array_size(value: u64) -> u64 needs { Cocoa } {
+    if value == 0 || ns_arg(value,"isKindOfClass:",Cocoa.cls(c_name("NSArray"))) & 255 == 0 { return 0 }
+    ns(value,"count")
+}
+
+priv fn apple_types() -> u64 needs { Cocoa } {
+    let types = ns(Cocoa.cls(c_name("NSMutableArray")),"array")
+    for mime in ["public.url","WebURLsWithTitlesPboardType","text/uri-list","public.utf8-plain-text"] {
+        let _ = ns_arg(types,"addObject:",ns_string(mime))
+    }
+    types
+}
+
+priv fn apple_paste(board: u64,mut transfer: AppleTransfer) needs { Cocoa,std.Unsafe } {
+    let items = ns(board,"pasteboardItems")
+    let size = apple_array_size(items)
+    if size > 99 { transfer.too_many = true; return }
+    let used: u64 = 0
+    // Prefer structured addresses. Safari can also publish the old two-array
+    // property list, with the same URLs and their titles in parallel.
+    for i in 0..size {
+        let item = ns_arg(items,"objectAtIndex:",i)
+        let url = cocoa_text(ns_arg(item,"stringForType:",ns_string("public.url")),8192)
+        let label = cocoa_text(ns_arg(item,"stringForType:",ns_string("public.url-name")),512)
+        append_apple(mut transfer,url,label)
+    }
+    if transfer.urls.is_empty() || size == 1 {
+        let pair = ns_arg(board,"propertyListForType:",ns_string("WebURLsWithTitlesPboardType"))
+        if apple_array_size(pair) == 2 {
+            let urls = ns_arg(pair,"objectAtIndex:",0)
+            let titles = ns_arg(pair,"objectAtIndex:",1)
+            let count = apple_array_size(urls)
+            if count > 99 { transfer.too_many = true; return }
+            if count == apple_array_size(titles) {
+                for j in 0..count {
+                    append_apple(mut transfer,cocoa_text(ns_arg(urls,"objectAtIndex:",j),8192),cocoa_text(ns_arg(titles,"objectAtIndex:",j),512))
+                }
+            }
+        }
+    }
+    for i in 0..size {
+        let item = ns_arg(items,"objectAtIndex:",i)
+        if !cocoa_text(ns_arg(item,"stringForType:",ns_string("public.url")),8192).is_empty() { continue }
+        if size == 1 && !transfer.urls.is_empty() { break }
+        for mime in ["text/uri-list","public.utf8-plain-text"] {
+            let raw = cocoa_text(ns_arg(item,"stringForType:",ns_string(mime)),1048576)
+            if raw.is_empty() { continue }
+            used += raw.len()
+            if used > 1048576 { transfer.too_many = true; return }
+            append_plain_apple(mut transfer,raw,mime == "text/uri-list")
+            break
+        }
+    }
+}
+
+// One coalescing hover slot and one accepted payload, both owned by the
+// delegate. The UI loop consumes a private wakeup, never the clipboard.
+priv fn send_apple(owner: u64,item: AppleTransfer,final_drop: bool) -> bool needs { Cocoa,ui.WindowHost } {
+    let key = Cocoa.sel(c_name(if final_drop { "leafPayload" } else { "leafHover" }))
+    let pending = Cocoa.associated(owner,key) != 0
+    if pending && final_drop { return false }
+    let encoded = ns_string(std.json.encode(item))
+    if encoded == 0 { return false }
+    Cocoa.associate(owner,key,encoded,1)
+    if !pending && ui.WindowHost.post_event(ns(owner,"shellHandle"),11,0,if final_drop { 4002 } else { 4001 },0) == 0 {
+        Cocoa.associate(owner,key,0,1)
+        return false
+    }
+    true
+}
+
+priv fn take_apple(host: u64,final_drop: bool) -> Option<AppleTransfer> needs { Cocoa,std.Unsafe } {
+    let pool = Cocoa.push()
+    defer Cocoa.pop(pool)
+    let owner = ns(apple_window(host),"delegate")
+    if owner == 0 { return .None }
+    let key = Cocoa.sel(c_name(if final_drop { "leafPayload" } else { "leafHover" }))
+    let raw = cocoa_text(Cocoa.associated(owner,key),2097152)
+    Cocoa.associate(owner,key,0,1)
+    try std.json.decode<AppleTransfer>(raw)
+}
+
+priv fn apple_destination(info: u64) -> AppleTransfer needs { Cocoa } {
+    let dest = ns(info,"draggingDestinationWindow")
+    let p = cocoa_bounds(dest,"mouseLocationOutsideOfEventStream",true)
+    AppleTransfer { x: std.num.clamp(p.x,0.0,32768.0).to_u64(),inside: true }
+}
+
+@target(os: "macos")
+@c_fn("leaf_mac_drag")
+pub fn mac_drag(owner: u64,_sel: u64,info: u64) -> u64 {
+    provide { std.Unsafe } { provide { std.sys.Host,ui.WindowHost,Cocoa } {
+        if ns(info,"draggingSourceOperationMask") & 1 == 0 { return 0 }
+        if ns_arg(ns(info,"draggingPasteboard"),"availableTypeFromArray:",apple_types()) == 0 { return 0 }
+        if send_apple(owner,apple_destination(info),false) { 1 } else { 0 }
+    } }
+}
+
+@target(os: "macos")
+@c_fn("leaf_mac_depart")
+pub fn mac_depart(owner: u64,_sel: u64,_info: u64) {
+    provide { std.Unsafe } { provide { std.sys.Host,ui.WindowHost,Cocoa } {
+        let _ = send_apple(owner,AppleTransfer {},false)
+    } }
+}
+
+@target(os: "macos")
+@c_fn("leaf_mac_accept")
+pub fn mac_accept(owner: u64,_sel: u64,info: u64) -> u8 {
+    provide { std.Unsafe } { provide { std.sys.Host,ui.WindowHost,Cocoa } {
+        if ns(info,"draggingSourceOperationMask") & 1 == 0 { return 0 }
+        let drop = apple_destination(info)
+        apple_paste(ns(info,"draggingPasteboard"),mut drop)
+        let _ = send_apple(owner,AppleTransfer {},false)
+        if send_apple(owner,drop,true) && !drop.urls.is_empty() && !drop.too_many { 1 } else { 0 }
+    } }
+}
+
+priv fn register_panel(host: u64) -> bool needs { Cocoa } {
+    let pool = Cocoa.push()
+    defer Cocoa.pop(pool)
+    let window = apple_window(host)
+    let owner = ns(window,"delegate")
+    let panel = Cocoa.cls(c_name("UiPanel"))
+    let delegate = Cocoa.cls(c_name("UiWinDelegate"))
+    if owner == 0 || panel == 0 || delegate == 0 || ns_arg(window,"isKindOfClass:",panel) & 255 == 0 { return false }
+    for op in ["draggingEntered:","draggingUpdated:","draggingExited:","performDragOperation:"] {
+        let sel = Cocoa.sel(c_name(op))
+        let cb = if op == "draggingExited:" { Cocoa.depart().raw() } else if op == "performDragOperation:" { Cocoa.accept().raw() } else { Cocoa.entered().raw() }
+        let types = if op == "draggingExited:" { "v@:@" } else if op == "performDragOperation:" { "B@:@" } else { "Q@:@" }
+        if ns_arg(owner,"respondsToSelector:",sel) & 255 == 0 && Cocoa.install(delegate,sel,cb,c_name(types)) & 255 == 0 { return false }
+    }
+    let _ = ns_arg(window,"registerForDraggedTypes:",apple_types())
+    let _ = ns_arg(window,"setMovableByWindowBackground:",0)
+    true
+}
+
+priv fn apple_front(host: u64,focus: bool) needs { Cocoa } {
+    let pool = Cocoa.push()
+    defer Cocoa.pop(pool)
+    let window = apple_window(host)
+    if window == 0 { return }
+    if focus {
+        let app = ns(Cocoa.cls(c_name("NSApplication")),"sharedApplication")
+        let _ = ns_arg(app,"activateIgnoringOtherApps:",1)
+        if ns(window,"isMiniaturized") & 255 != 0 { let _ = ns_arg(window,"deminiaturize:",0) }
+    }
+    let _ = ns_arg(window,"makeKeyAndOrderFront:",0)
+}
+
+// Physical ANSI positions in Carbon. Never treat a Windows virtual key
+// as a Mac key code. The key on the A position really has code zero.
+priv fn carbon_code(key: u32) -> Option<u64> {
+    let letters = [0u64,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6]
+    let digits = [29u64,18,19,20,21,23,22,26,28,25]
+    let function_keys = [122u64,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90]
+    if key >= 65 && key <= 90 { return .Some(letters[key.to_u64()-65]) }
+    if key >= 48 && key <= 57 { return .Some(digits[key.to_u64()-48]) }
+    if key >= 112 && key <= 131 { return .Some(function_keys[key.to_u64()-112]) }
+    let code: u64 = match key {
+        8 => 51,9 => 48,13 => 36,27 => 53,32 => 49,37 => 123,38 => 126,39 => 124,40 => 125,
+        46 => 117,186 => 41,187 => 24,188 => 43,189 => 27,190 => 47,191 => 44,192 => 50,
+        _ => return .None
+    }
+    .Some(code)
+}
+
+priv fn mac_caption(opts: DeskOptions) -> str {
+    shortcut_caption(opts).replace("Win+","Cmd+").replace("Alt+","Option+")
+}
+
+priv fn apple_key(o: DeskOptions) -> Option<Shortcut> {
+    let key = Shortcut { mods: o.mods,key: o.key }
+    if !allowed_shortcut(key) || carbon_code(o.key).is_none() { .None } else { .Some(key) }
+}
+
+priv fn register_note_action(host: u64,id: u64,o: DeskOptions) -> bool needs { ui.WindowHost } {
+    let .Some(key) = apple_key(o) else { return false }
+    let .Some(code) = carbon_code(key.key) else { return false }
+    let mods = ui.engine.mac_mod_bits(ui.Mods { ctrl: key.mods & 2 != 0,opt: key.mods & 1 != 0,shift: key.mods & 4 != 0,cmd: key.mods & 8 != 0 })
+    ui.WindowHost.register_hotkey(host,id,code,mods.to_u64()) != 0
+}
+
+priv fn mac_help(r: Rail) -> str {
+    if !r.accepts_urls { return "Недоступен приём ссылок" }
+    if r.note_binding == 0 || !r.bar_binding { return "Часть сочетаний клавиш занята" }
+    let shortcut = mac_caption(r.apps.options)
+    "$shortcut   Заметка      ⌃⌥B   Панель"
+}
+
+priv fn save_apple_binding(mut s: State) needs { ui.WindowHost,std.sys.Env,std.sys.Fs } {
+    if !(std.os.target() is .MacOs) || !s.floating || s.bar_host == 0 { return }
+    let .Some(combo) = parse_shortcut(s.rail.shortcut) else { s.status = "Проверьте сочетание. Ctrl+Option+B управляет панелью."; return }
+    let next = DeskOptions { key: combo.key,mods: combo.mods,..s.rail.apps.options }
+    if apple_key(next).is_none() { s.status = "Клавиша не поддерживается на Mac"; return }
+    let old = s.rail.note_binding
+    if next == s.rail.apps.options && old != 0 {
+        s.rail.shortcut = mac_caption(next)
+        s.status = "Сочетание уже назначено"
+        return
+    }
+    // Register the new binding first. A collision or a write failure must
+    // leave the previous working shortcut in place.
+    let id = if old == 3001 { 3004u64 } else { 3001u64 }
+    if !register_note_action(s.bar_host,id,next) { s.status = "Сочетание занято"; return }
+    if !remember(next) {
+        let _ = ui.WindowHost.unregister_hotkey(s.bar_host,id)
+        s.status = "Не удалось сохранить сочетание"
+        return
+    }
+    if old != 0 { let _ = ui.WindowHost.unregister_hotkey(s.bar_host,old) }
+    s.rail.apps.options = next
+    s.rail.shortcut = mac_caption(next)
+    s.rail.note_binding = id
+    s.rail.help = mac_help(s.rail)
+    s.status = "Сочетание назначено"
+}
+
+priv fn prepare_apple_bar(mut s: State) needs { ui.WindowHost,Cocoa } {
+    s.rail.accepts_urls = register_panel(s.bar_host)
+    let mods = ui.engine.mac_mod_bits(ui.Mods { ctrl: true,opt: true }).to_u64()
+    s.rail.bar_binding = ui.WindowHost.register_hotkey(s.bar_host,3002,11,mods) != 0
+    s.rail.note_binding = if register_note_action(s.bar_host,3001,s.rail.apps.options) { 3001 } else { 0 }
+    s.rail.help = mac_help(s.rail)
+}
+
+test "Mac shortcut editor uses Carbon codes including zero and preserves the reserved panel key" {
+    assert mac_caption(DeskOptions {}) == "Ctrl+Option+L"
+    assert carbon_code(65) == .Some(0) && carbon_code(76) == .Some(37) && carbon_code(66) == .Some(11)
+    assert carbon_code(32) == .Some(49) && carbon_code(133).is_none()
+    assert apple_key(DeskOptions { key: 66 }).is_none()
+    for mods in [1u32,2,3,7,8,12] {
+        let settings = DeskOptions { mods,key: 32 }
+        assert parse_shortcut(mac_caption(settings)) == apple_key(settings)
+    }
+}
+
+// Exercise the AppKit bridge during a local Mac build. The named pasteboard
+// exists only for this process's test and is explicitly released at the end.
+priv fn verify_apple() -> u8 needs { Cocoa,std.Unsafe,std.sys.Stdio } {
+    let pool = Cocoa.push()
+    defer Cocoa.pop(pool)
+    let app = ns(Cocoa.cls(c_name("NSApplication")),"sharedApplication")
+    if app == 0 { return 81 }
+    let area = apple_screen()
+    if area.w < 1.0 || area.h < 1.0 { return 82 }
+    let board = ns(Cocoa.cls(c_name("NSPasteboard")),"pasteboardWithUniqueName")
+    if board == 0 { return 83 }
+    defer { let _ = ns(board,"releaseGlobally") }
+    let item = ns(Cocoa.cls(c_name("NSPasteboardItem")),"new")
+    if item == 0 { return 84 }
+    defer { let _ = ns(item,"release") }
+    let set = Cocoa.sel(c_name("setString:forType:"))
+    let url = "https://example.org/leaf#ok"
+    let title = "Тест · Leaf"
+    for mime in ["public.url","public.url-name","public.utf8-plain-text"] {
+        let value = if mime == "public.url" { url } else if mime == "public.url-name" { title } else { "https://example.net/unused" }
+        if Cocoa.pair(Cocoa.send().raw(),item,set,ns_string(value),ns_string(mime)) & 255 == 0 { return 85 }
+    }
+    let list = ns_arg(Cocoa.cls(c_name("NSArray")),"arrayWithObject:",item)
+    let _ = ns(board,"clearContents")
+    if ns_arg(board,"writeObjects:",list) & 255 == 0 { return 86 }
+    let transfer = AppleTransfer {}
+    apple_paste(board,mut transfer)
+    if transfer.too_many || transfer.urls.len() != 1 || transfer.urls[0] != url || transfer.title != title { return 87 }
+    if (try std.sys.Stdio.write_out("AppKit screen and private drag formats OK\n")).is_err() { return 88 }
+    0
+}

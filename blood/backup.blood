@@ -1,0 +1,192 @@
+namespace leaf
+
+priv struct RestoreItem {
+    title: str
+    file: str = ""
+    date: str = ""
+    draft: bool = false
+    stamp: i64 = 0
+}
+
+priv struct Recovery {
+    items: Vec<RestoreItem> = []
+    chosen: u64 = std.u64.MAX
+    rev: u64 = 0
+    preview: str = ""
+    text: str = ""
+}
+
+priv fn recoveries(revision: u64) -> Recovery needs { std.sys.Fs,std.sys.Env } {
+    let dir = folder()
+    let found = Recovery { rev: revision }
+    if dir.is_empty() { return found }
+    if (std.sys.Fs.exists("$dir/library.db") ?? false) && revision > 0 {
+        let prev = revision-1
+        found.items.push(RestoreItem { title: "До последнего изменения  ·  $prev" })
+    }
+    for path in [dir.clone(),"$dir/backups","$dir/export"] {
+        let files = std.sys.Fs.list(path) ?? []
+        for n in 0..files.len() {
+            let item = files[files.len()-1-n]
+            if !(item.kind is .File) { continue }
+            let name = item.name
+            let draft = path == dir && name.starts_with("draft-") && name.ends_with(".md")
+            if !draft && !(name.starts_with("leaf-") && name.ends_with(".json")) { continue }
+            let full = "$path/$name"
+            let stat = try std.sys.Fs.stat(full)
+            let stamp = if stat is .Ok { value: value } { value.modified.ns } else { continue }
+            let title = if draft { "Черновик" } else if path.ends_with("export") { "Экспорт" } else { "Копия" }
+            let day = if draft && name.len() > 19 && name.is_char_boundary(16) && valid_day(name[6..16]) { name[6..16].clone() } else { "" }
+            found.items.push(RestoreItem { title: "$title  ·  $name",file: full.clone(),date: move day,draft,stamp })
+        }
+    }
+    found
+}
+
+priv fn saved_library(item: RestoreItem,current: Library) -> Option<Library> needs { std.sys.Fs,std.sys.Env } {
+    if item.draft { return .None }
+    let dir = folder()
+    if item.file.is_empty() { return try prior_vault("$dir/library.db",current) }
+    if (try std.sys.Fs.stat(item.file)) is .Ok { value: stat } {
+        if stat.kind is .File && stat.modified.ns == item.stamp && stat.len <= 268435456 {
+            return decode(std.sys.Fs.read_text(item.file) ?? "")
+        }
+    }
+    .None
+}
+
+priv fn select_recovery(mut s: State,index: u64) needs { std.sys.Fs,std.sys.Env } {
+    if index >= s.restore.items.len() { return }
+    s.restore.preview = ""
+    s.restore.text = ""
+    s.restore.chosen = std.u64.MAX
+    let row = s.restore.items[index].clone()
+    if row.draft {
+        let text = std.sys.Fs.read_text(row.file) ?? ""
+        if text.is_empty() { s.status = "Черновик пуст или недоступен"; return }
+        s.restore.preview = short_label(text,900)
+        s.restore.text = move text
+    } else {
+        if !materialize(mut s) { return }
+        let .Some(snapshot) = saved_library(row,s.data) else { s.status = "Копия недоступна или проверка данных не прошла"; return }
+        let n = snapshot.links.len()
+        let m = snapshot.notes.len()
+        let pin = snapshot.order.len()
+        s.restore.preview = "Закладок $n    ·    Заметок $m    ·    На панели $pin\n\nТекущая версия сохранится в резервных копиях. Восстановление заменит библиотеку, дневник и порядок на панели."
+    }
+    s.restore.chosen = index
+    s.status = ""
+}
+
+priv fn mirror_restored(before: Library,after: Library,dir: str) -> bool needs { std.sys.Fs,std.sys.Env } {
+    let ok = true
+    let prior = Map.new<str,u64>()
+    for i in 0..before.notes.len() { let _ = prior.insert(before.notes[i].date.clone(),i) }
+    let present = Set.new<str>()
+    for entry in after.notes {
+        let date = entry.date
+        let _ = present.insert(date.clone())
+        let old = prior.get(date) ?? std.u64.MAX
+        if old < before.notes.len() && before.notes[old] == entry { continue }
+        let rendered = document_text(entry)
+        // Keep external edits intact, even if a Markdown mirror has diverged.
+        let path = "$dir/notes/$date.md"
+        if std.sys.Fs.exists(path) ?? true {
+            let file: Option<str> = try std.sys.Fs.read_text(path)
+            let .Some(copy) = file else { ok = false; continue }
+            if copy == rendered { continue }
+            if old >= before.notes.len() || document_text(before.notes[old]) != copy { ok = false; continue }
+        }
+        if !write_day(date,rendered) { ok = false }
+    }
+    for old in before.notes {
+        let date = old.date
+        if present.contains(date) { continue }
+        let path = "$dir/notes/$date.md"
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        let stamp = std.perf.now_ns()
+        let file: Option<str> = try std.sys.Fs.read_text(path)
+        let .Some(copy) = file else { ok = false; continue }
+        if copy != document_text(old) || (try std.sys.Fs.rename(path,"$dir/draft-$date-$stamp.md")).is_err() { ok = false }
+    }
+    ok
+}
+
+priv fn apply_recovery(mut s: State,append: bool) needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    let index = s.restore.chosen
+    if index >= s.restore.items.len() || s.data.revision != s.restore.rev || s.locked || s.stamp != version_stamp() {
+        s.status = "Данные изменились. Откройте список заново."
+        return
+    }
+    let item = s.restore.items[index].clone()
+    if item.draft {
+        let date = if valid_day(item.date) { item.date.clone() } else { today() }
+        let existing = daily(s.data,date)
+        let text = s.restore.text.clone()
+        if text.is_empty() { return }
+        if append && !existing.trim().is_empty() && existing != text {
+            text = "$existing\n\n$text"
+        }
+        s.date = date.clone()
+        s.follow_day = false
+        s.page = .Note
+        s.memo_base = .None
+        s.note = existing.clone()
+        s.draft = Draft {}
+        s.pending = []
+        s.offer = ""
+        s.read_page = 0
+        let selection = Span { anchor: 0,caret: s.note.len() }
+        if splice_draft(mut s.draft,mut s.note,replacing(selection,text),0) {
+            s.dirty = true
+            save_day(mut s,false)
+        } else { s.status = "Проверьте размер и содержимое черновика" }
+        s.restore = Recovery {}
+        return
+    }
+    if !materialize(mut s) { return }
+    let .Some(previous) = saved_library(item,s.data) else { s.status = "Не удалось проверить копию"; return }
+    let next = move previous
+    let dir = folder()
+    next.revision = s.data.revision
+    next.next_id = std.num.max(next.next_id,s.data.next_id)
+    let saved = if backup_before(dir,s.data) { persist_with_files(s.data,mut next) } else { DayResult {} }
+    if saved.revision == 0 { s.status = "Версия не изменена. Проверьте копию и свободное место."; return }
+    let mirrored = saved.markdown
+    s.restore = Recovery {}
+    refresh(mut s)
+    navigate(mut s,.Settings)
+    s.status = if mirrored { "Копия восстановлена" } else { "Копия восстановлена. Проверьте внешние Markdown-файлы." }
+}
+
+priv fn recovery_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,card: ui.StyleId,primary: ui.StyleId) {
+    v.row("top",ui.Box { gap: 12.0,align: .Center }) { mut v =>
+        v.button_styled("back",tx(s.english,"Настройки","Settings"),normal,.Go { page: .Settings })
+        v.text("hint",tx(s.english,"Выберите копию или черновик. Перед восстановлением проверьте содержимое.","Review before restoring."),dim)
+    }
+    v.row("restore",ui.Box { h: .Fill,gap: 12.0 }) { mut v =>
+        pane(mut v,"choices",ui.Box { w: .Fixed(305.0),h: .Fill,gap: 6.0 },|input| .Pane { input }) { mut v =>
+            if s.restore.items.is_empty() { v.text("empty",tx(s.english,"Пока нет сохранённых копий","No backups yet"),dim) }
+            for i in 0..s.restore.items.len() {
+                let item = s.restore.items[i]
+                v.row_ix(i,ui.Box {}) { mut v =>
+                    v.button_box("entry",short_label(item.title,35),.Fill,.Fixed(42.0),if i == s.restore.chosen { active } else { normal },.ChooseBackup { index: i })
+                }
+            }
+        }
+        v.col("summary",ui.Box { w: .Fill,h: .Fill,style: card,gap: 14.0,pad: ui.Insets.all(15.0) }) { mut v =>
+            if s.restore.chosen < s.restore.items.len() {
+                let item = s.restore.items[s.restore.chosen]
+                v.text("title",short_label(item.title,44),ink)
+                pane(mut v,"preview",ui.Box { h: .Fill },|input| .Pane { input }) { mut v => lines(mut v,s.restore.preview,41,dim) }
+                if item.draft {
+                    v.text("where",if item.date.is_empty() { tx(s.english,"В заметку за сегодня","Add to today") } else { item.date.clone() },dim)
+                    v.button_styled("append",tx(s.english,"Добавить в конец заметки","Append to note"),primary,.ConfirmBackup { append: true })
+                    v.button_styled("replace",tx(s.english,"Заменить текст заметки","Replace note"),normal,.ConfirmBackup { append: false })
+                } else {
+                    v.button_styled("restore",tx(s.english,"Восстановить эту версию","Restore this version"),primary,.ConfirmBackup { append: false })
+                }
+            } else { v.text("empty",tx(s.english,"Предпросмотр","Preview"),dim) }
+        }
+    }
+}

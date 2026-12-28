@@ -1,0 +1,205 @@
+namespace leaf
+
+// All offsets are UTF-8 byte positions on grapheme boundaries. Windows
+// RichEdit converts its UTF-16 offsets only at the native boundary.
+@derive(Copy,Eq)
+priv struct Span { anchor: u64 = 0,caret: u64 = 0 }
+priv fn span_start(s: Span) -> u64 { std.num.min(s.anchor,s.caret) }
+priv fn span_end(s: Span) -> u64 { std.num.max(s.anchor,s.caret) }
+priv fn here(pos: u64) -> Span { Span { anchor: pos,caret: pos } }
+
+priv struct Patch {
+    start: u64
+    end: u64
+    inserted: str
+    after: Span
+}
+
+priv fn replacing(span: Span,text: str) -> Patch {
+    Patch { start: span_start(span),end: span_end(span),inserted: text.clone(),after: here(span_start(span)+text.len()) }
+}
+
+priv fn patched(body: str,p: Patch) -> str {
+    let output = std.bytes.Bytes.with_capacity(body.len()-(p.end-p.start)+p.inserted.len())
+    output.push_str(body[0..p.start])
+    output.push_str(p.inserted)
+    output.push_str(body[p.end..body.len()])
+    output.to_str() ?? body.clone()
+}
+
+priv fn at_line(body: str,position: u64) -> u64 {
+    let i = std.num.min(body.len(),position)
+    while i > 0 && body.byte(i-1) != 10 { i -= 1 }
+    i
+}
+
+priv fn end_line(body: str,position: u64) -> u64 {
+    let i = std.num.min(body.len(),position)
+    while i < body.len() && body.byte(i) != 10 { i += 1 }
+    i
+}
+
+priv fn spaces(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && (line.byte(n) == 32 || line.byte(n) == 9) { n += 1 }
+    n
+}
+
+// Offset of the toggle character, never a partial match in prose.
+priv fn checkbox(line: str) -> Option<u64> {
+    let i = spaces(line)
+    if line.len() < i+5 { return .None }
+    let item = line[i..line.len()]
+    if !item.starts_with("- [") && !item.starts_with("* [") && !item.starts_with("+ [") { return .None }
+    if item.byte(4) != 93 || (item.len() > 5 && item.byte(5) != 32 && item.byte(5) != 9) { return .None }
+    let c = item.byte(3)
+    if c == 32 || c == 120 || c == 88 { .Some(i+3) } else { .None }
+}
+
+priv fn shifted(span: Span,start: u64,end: u64,added: u64) -> Span {
+    let a = span.anchor
+    let b = span.caret
+    if a >= start { a = if a >= end { a-(end-start)+added } else { start+added } }
+    if b >= start { b = if b >= end { b-(end-start)+added } else { start+added } }
+    Span { anchor: a,caret: b }
+}
+
+priv fn task_patch(body: str,span: Span,position: u64) -> Patch {
+    let from = at_line(body,position)
+    let line = body[from..end_line(body,from)]
+    if checkbox(line) is .Some(i) {
+        let start = from+i
+        return Patch { start,end: start+1,inserted: if line.byte(i) == 32 { "x" } else { " " },after: span }
+    }
+    let leading = spaces(line)
+    let start = from+leading
+    let rest = line[leading..line.len()]
+    let end = if rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("+ ") { start+2 } else { start }
+    Patch { start,end,inserted: "- [ ] ",after: shifted(span,start,end,6) }
+}
+
+priv fn enter_patch(body: str,span: Span) -> Patch {
+    let from = at_line(body,span_start(span))
+    let line = body[from..span_start(span)]
+    let n = spaces(line)
+    let indent = line[0..n]
+    let rest = line[n..line.len()]
+    let prefix = ""
+    let len: u64 = 0
+    if checkbox(rest).is_some() {
+        prefix = "- [ ] "
+        len = std.num.min(6,rest.len())
+    } else if rest.starts_with("- ") || rest.starts_with("+ ") || rest.starts_with("* ") || rest.starts_with("> ") {
+        prefix = rest[0..2].clone()
+        len = 2
+    } else {
+        let digits: u64 = 0
+        while digits < rest.len() && rest.byte(digits) >= 48 && rest.byte(digits) <= 57 { digits += 1 }
+        if digits >= 1 && digits < 10 && rest[digits..rest.len()].starts_with(". ") {
+            let number = (std.num.parse_u64(rest[0..digits]) ?? 0)+1
+            prefix = "$number. "
+            len = digits+2
+        }
+    }
+    if len != 0 && span.anchor == span.caret && rest[len..rest.len()].trim().is_empty() &&
+       body[span.caret..end_line(body,span.caret)].trim().is_empty() {
+        return replacing(Span { anchor: from,caret: span.caret },"")
+    }
+    replacing(span,"\n$indent$prefix")
+}
+
+priv fn wrapped(body: str,span: Span,marker: str) -> Patch {
+    let start = span_start(span)
+    let end = span_end(span)
+    let content = body[start..end]
+    let n = marker.len()
+    if start >= n && end+n <= body.len() && body.is_char_boundary(start-n) && body.is_char_boundary(end+n) &&
+       body[start-n..start] == marker && body[end..end+n] == marker {
+        return Patch { start: start-n,end: end+n,inserted: content.clone(),after: Span { anchor: span.anchor-n,caret: span.caret-n } }
+    }
+    Patch { start,end,inserted: "$marker$content$marker",after: Span { anchor: span.anchor+n,caret: span.caret+n } }
+}
+
+priv fn prefix_line(body: str,span: Span,prefix: str) -> Patch {
+    let from = at_line(body,span_start(span))
+    let part = body[from..end_line(body,from)]
+    let start = from+spaces(part)
+    if body[start..body.len()].starts_with(prefix) {
+        let end = start+prefix.len()
+        return Patch { start,end,inserted: "",after: shifted(span,start,end,0) }
+    }
+    if prefix == "## " {
+        let level = heading_level(body[start..end_line(body,from)])
+        if level > 0 {
+            let end = start+level.to_u64()+1
+            return Patch { start,end,inserted: prefix.clone(),after: shifted(span,start,end,prefix.len()) }
+        }
+    }
+    Patch { start,end: start,inserted: prefix.clone(),after: shifted(span,start,start,prefix.len()) }
+}
+
+@derive(Copy,Eq)
+priv enum Mark { Bold, Italic, Code, Strike, Heading, Task, List, Quote, Continue, Indent, Outdent }
+
+priv fn markdown_patch(body: str,span: Span,kind: Mark) -> Patch {
+    match kind {
+        .Bold => wrapped(body,span,"**")
+        .Italic => wrapped(body,span,"*")
+        .Code => wrapped(body,span,"`")
+        .Strike => wrapped(body,span,"~~")
+        .Heading => prefix_line(body,span,"## ")
+        .Task => task_patch(body,span,span_start(span))
+        .List => prefix_line(body,span,"- ")
+        .Quote => prefix_line(body,span,"> ")
+        .Continue => enter_patch(body,span)
+        .Indent => replacing(span,"  ")
+        .Outdent => {
+            let start = at_line(body,span_start(span))
+            let end = start+std.num.min(2,spaces(body[start..body.len()]))
+            Patch { start,end,inserted: "",after: shifted(span,start,end,0) }
+        }
+    }
+}
+
+test "continue ordered lists, nested tasks, quotes and clear empty items" {
+    let a = "Заголовок\n  - [x] готово"
+    let one = enter_patch(a,here(a.len()))
+    let second = patched(a,one)
+    assert second == "$a\n  - [ ] "
+    assert patched(second,enter_patch(second,one.after)) == "$a\n"
+    assert patched("9. task",enter_patch("9. task",here(7))) == "9. task\n10. "
+    assert patched("> note",enter_patch("> note",here(6))) == "> note\n> "
+    assert patched("ab",enter_patch("ab",Span { anchor: 2,caret: 1 })) == "a\n"
+}
+
+test "markdown preserves Unicode and directional selection when toggled twice" {
+    let body = "б🌿в"
+    let span = Span { anchor: 6,caret: 2 }
+    let p = wrapped(body,span,"**")
+    let next = patched(body,p)
+    assert next == "б**🌿**в"
+    let q = wrapped(next,p.after,"**")
+    assert q.after == span && patched(next,q) == body
+    assert patched(body,wrapped(body,here(2),"*")) == "б**🌿в"
+}
+
+test "toggle task on a single line without moving selection on another line" {
+    let s = "x\n - [ ] one\n - [x] two\n"
+    let p = task_patch(s,here(s.len()),4)
+    assert patched(s,p) == "x\n - [x] one\n - [x] two\n"
+    assert p.after == here(s.len())
+    assert checkbox("abc - [x] nope").is_none()
+    assert checkbox("- [x]bad").is_none()
+    assert patched("  - foo",task_patch("  - foo",here(7),6)) == "  - [ ] foo"
+}
+
+
+test "heading icon updates an existing Markdown heading without stacking prefixes" {
+    let line = "  ###### Leaf"
+    let p = markdown_patch(line,here(line.len()),.Heading)
+    let out = patched(line,p)
+    assert out == "  ## Leaf" && p.after == here(out.len())
+    assert patched(out,markdown_patch(out,p.after,.Heading)) == "  Leaf"
+    assert patched("# Leaf",markdown_patch("# Leaf",here(0),.Heading)) == "## Leaf"
+    assert heading_level("#tag") == 0 && heading_level("####### invalid") == 0
+}

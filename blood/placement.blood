@@ -1,0 +1,129 @@
+namespace leaf
+
+// Windows x64 APPBARDATA. The system owns the reserved rectangle. Never
+// change SPI_SETWORKAREA, which would overwrite other bars' reservations.
+@repr(C) @derive(Copy)
+pub struct AppBarData {
+    size: u32 = 48
+    pad: u32 = 0
+    hwnd: u64 = 0
+    message: u32 = 0x8065
+    edge: u32 = 3
+    rect: Bounds = Bounds {}
+    param: u64 = 0
+}
+
+@derive(Copy)
+priv struct Reservation {
+    active: bool = false
+    top: bool = false
+    scale: u32 = 0
+    screen: Bounds = Bounds {}
+    last: Bounds = Bounds {}
+    rect: Bounds = Bounds {}
+    failed: bool = false
+}
+
+priv fn equal_bounds(a: Bounds,b: Bounds) -> bool {
+    a.left == b.left && a.right == b.right && a.top == b.top && a.bottom == b.bottom
+}
+
+priv fn sized_for_monitor(preferred: DeskOptions,bounds: Bounds,dpi: u32) -> DeskOptions {
+    let o = preferred
+    let extent = std.num.max(1,bounds.right-bounds.left)
+    let room = std.num.max(1,extent*100/654).to_u32()
+    if o.autoscale { o.scale = (std.num.clamp(dpi,72,480)*100+48)/96 }
+    o.scale = std.num.min(room,o.scale)
+    o
+}
+
+priv fn options_at(o: DeskOptions,location: u64,screen: Screen) -> DeskOptions needs { Desk } {
+    let x = Tick {}
+    let y = Tick {}
+    if o.autoscale && Desk.dpi_at(Desk.monitor(location,1),0,mut x,mut y) == 0 {
+        return sized_for_monitor(o,screen.work,x.value.to_u32())
+    }
+    sized_for_monitor(o,screen.work,96)
+}
+
+priv fn release_space(hwnd: u64,mut reserved: Reservation) needs { Desk } {
+    if reserved.active {
+        let data = AppBarData { hwnd }
+        let _ = Desk.appbar(1,mut data)
+    }
+    reserved = Reservation {}
+}
+
+priv fn set_height(mut rect: Bounds,top: bool,scale: u32) {
+    let height = pixels(56,scale)+18
+    if top { rect.bottom = rect.top+height } else { rect.top = rect.bottom-height }
+}
+
+priv fn reserved_area(work: Bounds,slot: Bounds,top: bool) -> Bounds {
+    let area = work
+    area.left = std.num.max(work.left,slot.left)
+    area.right = std.num.min(work.right,slot.right)
+    if top { area.top = slot.top } else { area.bottom = slot.bottom }
+    area
+}
+
+priv fn place_panel(hwnd: u64,mut r: Reservation,screen: Screen,o: DeskOptions,visible: bool) -> Bounds needs { Desk } {
+    if !visible || !o.reserve {
+        if r.active || r.failed { release_space(hwnd,mut r) }
+        return screen.work
+    }
+    if r.active && r.scale == o.scale && r.top == o.top && equal_bounds(r.screen,screen.bounds) && equal_bounds(r.last,screen.work) {
+        return reserved_area(screen.work,r.rect,r.top)
+    }
+    let data = AppBarData { hwnd,rect: screen.bounds,edge: if o.top { 1 } else { 3 } }
+    if !r.active && Desk.appbar(0,mut data) == 0 { r.failed = true; return screen.work }
+    r.active = true
+    data.rect = screen.bounds
+    set_height(mut data.rect,o.top,o.scale)
+    if Desk.appbar(2,mut data) == 0 {
+        release_space(hwnd,mut r)
+        r.failed = true
+        return screen.work
+    }
+    set_height(mut data.rect,o.top,o.scale)
+    if data.rect.right <= data.rect.left || data.rect.top < screen.bounds.top || data.rect.bottom > screen.bounds.bottom ||
+       Desk.appbar(3,mut data) == 0 {
+        release_space(hwnd,mut r)
+        r.failed = true
+        return screen.work
+    }
+    r.failed = false
+    r.screen = screen.bounds
+    r.top = o.top
+    r.scale = o.scale
+    r.last = screen.work
+    r.rect = data.rect
+    reserved_area(screen.work,r.rect,r.top)
+}
+
+test "reservation never accumulates its margin on a second pass" {
+    let screen = Bounds { left: -1920,right: 0,top: -100,bottom: 980 }
+    let slot = screen
+    slot.bottom = 920
+    set_height(mut slot,false,125)
+    assert slot.top == 832
+    let work = screen
+    work.bottom = slot.top
+    let a = reserved_area(work,slot,false)
+    assert a.bottom == 920 && a.left == -1920
+    assert equal_bounds(reserved_area(a,slot,false),a)
+    set_height(mut slot,true,125)
+    assert slot.bottom-slot.top == 88
+}
+
+test "fit panel width to available pixels independently of user scale" {
+    let o = DeskOptions { autoscale: true }
+    let screen = Bounds { left: -1920,right: 0,bottom: 1080 }
+    assert sized_for_monitor(o,screen,144).scale == 150
+    for w in 300..3500 {
+        let area = Bounds { left: -200,right: w.to_i32()-200,bottom: 900 }
+        let scaled = sized_for_monitor(o,area,192)
+        assert scaled.scale > 0 && pixels(638,scaled.scale) <= w.to_i32()
+    }
+    assert sized_for_monitor(o,screen,192).scale == 200
+}

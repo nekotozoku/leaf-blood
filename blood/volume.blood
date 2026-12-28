@@ -1,0 +1,56 @@
+namespace leaf
+
+// Acquire the current multimedia endpoint on demand. A device switch between
+// menu invocations should never leave the bar controlling a stale endpoint.
+@repr(C) @derive(Copy)
+pub struct Scalar { value: f32 = 0.0 }
+
+priv fn endpoint_volume() -> u64 needs { Ole,std.Unsafe } {
+    let cls = Guid { a: 0xbcde0395,b: 0x467ce52f,c: 0x2e69919257c43d8e }
+    let iid = Guid { a: 0xa95664d2,b: 0x4f359614,c: 0xe61736b68dde46a7 }
+    let endpoint = Guid { a: 0x5cdf2c82,b: 0x4546841e,c: 0x9a227840f70c2297 }
+    let ptr = Tick {}
+    if Ole.instance(cls,0,1,iid,mut ptr) < 0 || ptr.value == 0 { return 0 }
+    let provider = ptr.value
+    defer { let _ = Ole.free_data(word(word(provider,0),2),provider) }
+    let device = Tick {}
+    if Ole.default_device(word(word(provider,0),4),provider,0,1,mut device) < 0 || device.value == 0 { return 0 }
+    let current = device.value
+    defer { let _ = Ole.free_data(word(word(current,0),2),current) }
+    let volume = Tick {}
+    if Ole.open_device(word(word(current,0),3),current,endpoint,1,0,mut volume) < 0 { return 0 }
+    volume.value
+}
+
+priv fn volume_menu(hwnd: u64,x: i32,y: i32) -> u32 needs { Desk,Ole, Win,std.Unsafe } {
+    let volume = endpoint_volume()
+    if volume == 0 { return 12 }
+    let v = word(volume,0)
+    defer { let _ = Ole.free_data(word(v,2),volume) }
+    let level = Scalar {}
+    let muted = Tick {}
+    if Ole.level(word(v,9),volume,mut level) < 0 || Ole.muted(word(v,15),volume,mut muted) < 0 { return 12 }
+    let m = Win.menu()
+    if m == 0 { return 12 }
+    defer { let _ = Win.free_menu(m) }
+    let percent = (std.num.clamp(level.value,0.0,1.0)*100.0+0.5).to_i32()
+    let _ = Win.append(m,1,0,wide("Громкость   $percent%"))
+    let _ = Win.append(m,0,1,wide("Громче"))
+    let _ = Win.append(m,0,2,wide("Тише"))
+    let _ = Win.append(m,0,3,wide(if muted.value != 0 { "Включить звук" } else { "Выключить звук" }))
+    let _ = Win.append(m,0x800,0,wide(""))
+    let _ = Win.append(m,0,35,wide("Микшер приложений"))
+    let _ = Win.append(m,0,33,wide("Устройства и звук"))
+    let _ = Win.focus(hwnd)
+    let choice = anchored_menu(m,hwnd,x,y)
+    if choice == 1 || choice == 2 {
+        let slot: u64 = if choice == 1 { 17 } else { 18 }
+        if Ole.step_volume(word(v,slot),volume,0) < 0 { return 12 }
+        return 0
+    }
+    if choice == 3 {
+        if Ole.toggle_mute(word(v,14),volume,if muted.value == 0 { 1 } else { 0 },0) < 0 { return 12 }
+        return 0
+    }
+    choice
+}

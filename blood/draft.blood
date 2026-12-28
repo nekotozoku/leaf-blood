@@ -1,0 +1,267 @@
+namespace leaf
+
+@derive(Copy)
+priv struct Paper {
+    cols: u64 = 70
+    rows: u64 = 15
+    cell: f32 = 9.0
+    pitch: f32 = 24.0
+}
+
+@derive(Copy)
+priv struct TextRow { start: u64,end: u64,number: u64,continued: bool }
+
+priv struct Draft {
+    selection: Span = Span {}
+    top: u64 = 0
+    focus: bool = false
+    dragging: bool = false
+    clicks: u32 = 0
+    preview: bool = false
+    composition: str = ""
+    undo: Vec<Patch> = []
+    redo: Vec<Patch> = []
+    last: u64 = 0
+    layout: Paper = Paper {}
+    preferred: u64 = std.u64.MAX
+    wheel: f32 = 0.0
+}
+
+priv fn visual_width(text: str,from: u64,to: u64) -> u64 {
+    if to <= from { return 0 }
+    std.text.str_width_range(text,from,to)
+}
+
+priv fn cell_width(text: str,from: u64,to: u64) -> u64 {
+    if text.byte(from) == 9 { 2 } else { std.num.max(1,visual_width(text,from,to)) }
+}
+
+priv fn wrap_note(text: str,columns: u64) -> Vec<TextRow> {
+    wrap_part(text,columns,std.u64.MAX)
+}
+
+priv fn wrap_part(text: str,columns: u64,limit: u64) -> Vec<TextRow> {
+    let rows: Vec<TextRow> = []
+    let start: u64 = 0
+    let pos: u64 = 0
+    let used: u64 = 0
+    let split: u64 = 0
+    let tail: u64 = 0
+    let number: u64 = 1
+    let continued = false
+    while pos < text.len() {
+        if rows.len() >= limit { return rows }
+        if text.byte(pos) == 10 {
+            rows.push(TextRow { start,end: pos,number,continued })
+            pos += 1
+            start = pos
+            used = 0
+            number += 1
+            split = pos
+            tail = 0
+            continued = false
+            continue
+        }
+        let end = text.next_grapheme(pos)
+        let n = cell_width(text,pos,end)
+        if used != 0 && used+n > columns {
+            let at = if split > start && split < pos && tail+n <= columns { split } else { pos }
+            rows.push(TextRow { start,end: at,number,continued })
+            start = at
+            used = if at == pos { 0 } else { tail }
+            continued = true
+        }
+        if text.byte(pos) == 32 || text.byte(pos) == 9 { split = end; tail = 0 } else { tail += n }
+        pos = end
+        used += n
+    }
+    if rows.len() < limit { rows.push(TextRow { start,end: text.len(),number,continued }) }
+    rows
+}
+
+priv fn locate_row(rows: Vec<TextRow>,pos: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = rows.len()
+    while lo+1 < hi {
+        let mid = lo+(hi-lo)/2
+        if rows[mid].start <= pos { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+priv fn column_to_char(text: str,row: TextRow,column: u64) -> u64 {
+    let i = row.start
+    let x: u64 = 0
+    while i < row.end {
+        let end = text.next_grapheme(i)
+        let n = cell_width(text,i,end)
+        if x+n > column { return i }
+        x += n
+        i = end
+    }
+    row.end
+}
+
+priv fn reveal_line(top: u64,len: u64,height: u64,line: u64) -> u64 {
+    if height == 0 || len <= height { return 0 }
+    if line < top { return line }
+    if line >= top+height { return line+1-height }
+    std.num.min(top,len-height)
+}
+
+priv fn show_caret(mut ed: Draft,text: str) {
+    let rows = wrap_note(text,ed.layout.cols)
+    ed.top = reveal_line(ed.top,rows.len(),ed.layout.rows,locate_row(rows,ed.selection.caret))
+}
+
+priv fn cap_patches(mut stack: Vec<Patch>) {
+    let bytes: u64 = 0
+    let count = stack.len()
+    let keep: u64 = 0
+    for i in 0..std.num.min(160,count) {
+        bytes += stack[count-1-i].inserted.len()
+        if bytes > 2097152 { break }
+        keep += 1
+    }
+    if keep == count { return }
+    let i: u64 = 0
+    stack.retain { _p => i += 1; i > count-keep }
+}
+
+priv fn inverse(body: str,p: Patch,span: Span) -> Patch {
+    Patch { start: p.start,end: p.start+p.inserted.len(),inserted: body[p.start..p.end].clone(),after: span }
+}
+
+priv fn splice_draft(mut ed: Draft,mut text: str,move p: Patch,time: u64) -> bool {
+    if p.start > p.end || p.end > text.len() || !text.is_char_boundary(p.start) || !text.is_char_boundary(p.end) { return false }
+    let size = text.len()-(p.end-p.start)+p.inserted.len()
+    if size > 4194304 && size > text.len() { return false }
+    let reversed = inverse(text,p,ed.selection)
+    let n = ed.undo.len()
+    if n > 0 && time != 0 && ed.last != 0 && time >= ed.last && time-ed.last < 700000000 &&
+       p.start == p.end && ed.undo[n-1].end == p.start && ed.undo[n-1].inserted.is_empty() {
+        ed.undo[n-1].end = reversed.end
+    } else {
+        ed.undo.push(move reversed)
+        cap_patches(mut ed.undo)
+    }
+    ed.redo = []
+    ed.last = time
+    ed.selection = p.after
+    ed.preferred = std.u64.MAX
+    ed.composition = ""
+    text = patched(text,p)
+    show_caret(mut ed,text)
+    true
+}
+
+priv fn travel_draft(mut ed: Draft,mut text: str,forward: bool) -> bool {
+    let moved = if forward { try ed.redo.pop() } else { try ed.undo.pop() }
+    let .Ok { value: step } = move moved else { return false }
+    if step.start > step.end || step.end > text.len() { return false }
+    let back = inverse(text,step,ed.selection)
+    if forward { ed.undo.push(move back); cap_patches(mut ed.undo) }
+    else { ed.redo.push(move back); cap_patches(mut ed.redo) }
+    ed.selection = step.after
+    ed.preferred = std.u64.MAX
+    ed.composition = ""
+    ed.last = 0
+    text = patched(text,step)
+    show_caret(mut ed,text)
+    true
+}
+
+priv fn space_at(text: str,at: u64) -> bool {
+    if at >= text.len() { return true }
+    let ch = text.byte(at)
+    ch == 32 || ch == 9 || ch == 10 || ch == 13
+}
+
+priv fn next_unit(text: str,pos: u64,forward: bool,word: bool) -> u64 {
+    let i = pos
+    if forward {
+        if i >= text.len() { return text.len() }
+        if !word { return text.next_grapheme(i) }
+        while i < text.len() && !space_at(text,i) { i = text.next_grapheme(i) }
+        while i < text.len() && space_at(text,i) { i = text.next_grapheme(i) }
+    } else {
+        if i == 0 { return 0 }
+        if !word { return text.prev_grapheme(i) }
+        while i > 0 && space_at(text,text.prev_grapheme(i)) { i = text.prev_grapheme(i) }
+        while i > 0 && !space_at(text,text.prev_grapheme(i)) { i = text.prev_grapheme(i) }
+    }
+    i
+}
+
+priv fn delete_patch(text: str,span: Span,forward: bool,word: bool) -> Patch {
+    let target = span
+    if span.anchor == span.caret { target.caret = next_unit(text,span.caret,forward,word) }
+    replacing(target,"")
+}
+
+priv fn move_selection(mut ed: Draft,text: str,key: ui.KeyIn,mods: ui.Mods) {
+    let sel = ed.selection
+    let i = sel.caret
+    let word = mods.ctrl || mods.opt
+    let next = i
+    let preferred = std.u64.MAX
+    if key is .Left || key is .Right {
+        let right = key is .Right
+        if sel.anchor != i && !mods.shift { next = if right { span_end(sel) } else { span_start(sel) } }
+        else if mods.cmd { next = if right { end_line(text,i) } else { at_line(text,i) } }
+        else { next = next_unit(text,i,right,word) }
+    } else if key is .Home || key is .End {
+        let home = key is .Home
+        if word || mods.cmd { next = if home { 0 } else { text.len() } }
+        else { next = if home { at_line(text,i) } else { end_line(text,i) } }
+    } else {
+        let up = key is .Up || key is .PageUp
+        let rows = wrap_note(text,ed.layout.cols)
+        let n = locate_row(rows,i)
+        preferred = if ed.preferred == std.u64.MAX { visual_width(text,rows[n].start,i) } else { ed.preferred }
+        let distance = if key is .PageUp || key is .PageDown { ed.layout.rows } else { 1u64 }
+        let target = if up { n-std.num.min(n,distance) } else { std.num.min(rows.len()-1,n+distance) }
+        if target == n || mods.cmd { next = if up { 0 } else { text.len() } }
+        else { next = column_to_char(text,rows[target],preferred) }
+    }
+    ed.selection = Span { anchor: if mods.shift { sel.anchor } else { next },caret: next }
+    ed.preferred = preferred
+    ed.last = 0
+    show_caret(mut ed,text)
+}
+
+test "visual wrapping, empty lines, soft boundaries and end position" {
+    let text = "ab🌿\n\nи\n"
+    let rows = wrap_note(text,3)
+    assert rows.len() == 5 && rows[1].continued && rows[2].start == rows[2].end
+    assert locate_row(rows,2) == 1
+    assert locate_row(rows,text.len()) == 4
+    assert column_to_char(text,rows[1],1) == 2
+    assert column_to_char(text,rows[1],2) == 6
+    assert reveal_line(0,20,5,8) == 4 && reveal_line(4,20,5,2) == 2
+}
+
+test "delta history coalesces typing and round trips multi-byte edits" {
+    let ed = Draft {}
+    let text = ""
+    for i in 0..3 {
+        let p = replacing(ed.selection,if i == 1 { "🌿" } else { "я" })
+        assert splice_draft(mut ed,mut text,move p,100+i)
+    }
+    assert text == "я🌿я" && ed.undo.len() == 1
+    let p = delete_patch(text,here(6),false,false)
+    assert splice_draft(mut ed,mut text,move p,0) && text == "яя"
+    assert travel_draft(mut ed,mut text,false) && text == "я🌿я"
+    assert travel_draft(mut ed,mut text,false) && text.is_empty()
+    assert travel_draft(mut ed,mut text,true) && text == "я🌿я"
+    assert travel_draft(mut ed,mut text,true) && text == "яя"
+    assert !travel_draft(mut ed,mut text,true)
+}
+
+test "wrap prefers whole words, but long unbroken tokens stay complete" {
+    let source = "Иди домой now"
+    let rows = wrap_note(source,7)
+    assert rows.len() == 3 && source[rows[1].start..rows[1].end] == "домой "
+    let more = wrap_note("abcdefgh",3)
+    assert more.len() == 3 && more[2].end == 8
+}

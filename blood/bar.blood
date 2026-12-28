@@ -1,0 +1,1332 @@
+namespace leaf
+
+// All handles and pointer-sized parameters below use the Win64 ABI.
+@repr(C) @derive(Copy)
+pub struct Event {
+    hwnd: u64 = 0, message: u32 = 0, pad: u32 = 0,
+    wp: u64 = 0, lp: u64 = 0, time: u32 = 0,
+    x: i32 = 0, y: i32 = 0, reserved: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Bounds { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct Ram {
+    length: u32 = 64, load: u32 = 0, phys: u64 = 0, avail: u64 = 0, page: u64 = 0,
+    page_avail: u64 = 0, virt: u64 = 0, virt_avail: u64 = 0, ext: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Tick { value: u64 = 0 }
+
+pub extern service Win {
+    fn set_request(hwnd: u64,@ptr key: [u16],data: u64) -> i32 = "SetPropW"
+    fn take_request(hwnd: u64,@ptr key: [u16]) -> u64 = "RemovePropW"
+    fn select_range(hwnd: u64,message: u32,wp: u64,mut range: NativeRange) -> u64 = "SendMessageW"
+    fn rich_replace(hwnd: u64,message: u32,wp: u64,@ptr value: [u16]) -> u64 = "SendMessageW"
+    fn client(hwnd: u64,mut area: Bounds) -> i32 = "GetClientRect"
+    fn adjust_dpi(mut rect: Bounds,flags: u32,menu: i32,ex: u32,dpi: u32) -> i32 = "AdjustWindowRectExForDpi"
+    fn dark(hwnd: u64, attr: u32, mut value: Tick, bytes: u32) -> i32 = "DwmSetWindowAttribute"
+    fn own_thread() -> u32 = "GetCurrentThreadId"
+    fn clipboard(hwnd: u64) -> i32 = "OpenClipboard"
+    fn empty_clipboard() -> i32 = "EmptyClipboard"
+    fn write_clipboard(fmt: u32, handle: u64) -> u64 = "SetClipboardData"
+    fn end_clipboard() -> i32 = "CloseClipboard"
+    fn rich(@ptr file: [u16], reserved: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    fn unload(mod: u64) -> i32 = "FreeLibrary"
+    fn hot(hwnd: u64) -> u64 = "SetFocus"
+    fn key(code: i32) -> i16 = "GetKeyState"
+    fn set_title(hwnd: u64, @ptr s: [u16]) -> i32 = "SetWindowTextW"
+    fn read_text(hwnd: u64, @ptr mut out: [u16], capacity: i32) -> i32 = "GetWindowTextW"
+    fn length(hwnd: u64) -> i32 = "GetWindowTextLengthW"
+    fn cpu(mut idle: Tick, mut kernel: Tick, mut user: Tick) -> i32 = "GetSystemTimes"
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn icon(module: u64, resource: u64, kind: u32, width: i32, height: i32, flags: u32) -> u64 = "LoadImageW"
+    fn draw_icon(dc: u64, x: i32, y: i32, icon: u64, w: i32, h: i32, step: u32, brush: u64, flags: u32) -> i32 = "DrawIconEx"
+    fn shell(hwnd: u64, verb: u64, @ptr file: [u16], args: u64, cwd: u64, show: i32) -> u64 = "ShellExecuteW"
+    fn move_bar(hwnd: u64, order: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn get_attr(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW"
+    fn set_attr(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW"
+    fn find(cls: u64, @ptr title: [u16]) -> u64 = "FindWindowW"
+    fn post(hwnd: u64, msg: u32, wp: u64, lp: u64) -> i32 = "PostMessageW"
+    fn create(ex: u32, @ptr cls: [u16], @ptr title: [u16], flags: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, data: u64) -> u64 = "CreateWindowExW"
+    fn close(hwnd: u64) -> i32 = "DestroyWindow"
+    fn show(hwnd: u64, how: i32) -> i32 = "ShowWindow"
+    fn exists(hwnd: u64) -> i32 = "IsWindow"
+    fn signal(hwnd: u64, event: u32, wp: u64, lp: u64) -> u64 = "SendMessageW"
+    fn get(mut event: Event, hwnd: u64, low: u32, high: u32) -> i32 = "GetMessageW"
+    fn translate(event: Event) -> i32 = "TranslateMessage"
+    fn dispatch(event: Event) -> u64 = "DispatchMessageW"
+    fn timer(hwnd: u64, id: u64, ms: u32, cb: u64) -> u64 = "SetTimer"
+    fn hotkey(hwnd: u64, id: i32, mods: u32, key: u32) -> i32 = "RegisterHotKey"
+    fn offkey(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey"
+    fn mutex(attr: u64, own: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn error() -> u32 = "GetLastError"
+    fn release(handle: u64) -> i32 = "CloseHandle"
+    fn env(@ptr key: [u16], @ptr val: [u16]) -> i32 = "SetEnvironmentVariableW"
+    fn dpi() -> i32 = "SetProcessDPIAware"
+    fn work(action: u32, p: u32, mut box: Bounds, flags: u32) -> i32 = "SystemParametersInfoW"
+    fn memory(mut info: Ram) -> i32 = "GlobalMemoryStatusEx"
+    fn get_dc(hwnd: u64) -> u64 = "GetDC"
+    fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn buffer(dc: u64) -> u64 = "CreateCompatibleDC"
+    fn free_dc(dc: u64) -> i32 = "DeleteDC"
+    fn bitmap(dc: u64, w: i32, h: i32) -> u64 = "CreateCompatibleBitmap"
+    fn select(dc: u64, obj: u64) -> u64 = "SelectObject"
+    fn delete(obj: u64) -> i32 = "DeleteObject"
+    fn brush(color: u32) -> u64 = "CreateSolidBrush"
+    fn fill(dc: u64, r: Bounds, brush: u64) -> i32 = "FillRect"
+    fn text(dc: u64, @ptr s: [u16], len: i32, mut r: Bounds, fmt: u32) -> i32 = "DrawTextW"
+    fn ink(dc: u64, color: u32) -> u32 = "SetTextColor"
+    fn bg(dc: u64, mode: i32) -> i32 = "SetBkMode"
+    fn private_font(@ptr path: [u16],flags: u32,reserved: u64) -> i32 = "AddFontResourceExW"
+    fn font(h: i32, w: i32, angle: i32, orientation: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, family: u32, @ptr name: [u16]) -> u64 = "CreateFontW"
+    fn round(x: i32, y: i32, w: i32, h: i32, ew: i32, eh: i32) -> u64 = "CreateRoundRectRgn"
+    fn mask_window(hwnd: u64, rgn: u64, repaint: i32) -> i32 = "SetWindowRgn"
+    fn menu() -> u64 = "CreatePopupMenu"
+    fn append(m: u64, flags: u32, id: u64, @ptr label: [u16]) -> i32 = "AppendMenuW"
+    fn track(m: u64, flags: u32, x: i32, y: i32, reserved: i32, hwnd: u64, rect: u64) -> u32 = "TrackPopupMenu"
+    fn free_menu(m: u64) -> i32 = "DestroyMenu"
+    fn focused() -> u64 = "GetFocus"
+    fn focus(hwnd: u64) -> i32 = "SetForegroundWindow"
+}
+
+priv fn brand(hwnd: u64) needs { Win } {
+    let dark = Tick { value: 1 }
+    let _ = Win.dark(hwnd,20,mut dark,4)
+    let _ = Win.signal(hwnd,0x80,0,Win.icon(Win.module(0),1,1,16,16,0x8000))
+    let _ = Win.signal(hwnd,0x80,1,Win.icon(Win.module(0),1,1,32,32,0x8000))
+}
+
+priv fn attach_window(capture: bool) -> bool needs { Win, Desk } {
+    let title = if capture { "Bookmark · Leaf" } else { "Leaf Bar · Blood" }
+    if !capture {
+        let workspace = leaf_window(title,true)
+        if workspace != 0 && Desk.subclass(workspace,Desk.panel_proc().raw(),3,0) != 0 { Desk.accept_folders(workspace,1) }
+    }
+    attach_popup(title,capture)
+}
+
+priv fn attach_popup(title: str,anchor: bool) -> bool needs { Win, Desk } {
+    let hwnd = leaf_window(title,true)
+    if hwnd == 0 { return false }
+    brand(hwnd)
+    place_leaf_window(hwnd,anchor,true)
+}
+
+priv fn copy_url(hwnd: u64,url: str) -> bool needs { Win, Ole, std.Unsafe } {
+    let units = wide(url)
+    let mem = Ole.alloc(66,units.len()*2)
+    if mem == 0 { return false }
+    let ptr = Ole.lock(mem)
+    if ptr == 0 { let _ = Ole.free(mem); return false }
+    for i in 0..units.len() { std.ffi.MutPtr.from_raw<u16>(ptr).write_at(i,units[i]) }
+    let _ = Ole.unlock(mem)
+    if Win.clipboard(hwnd) == 0 { let _ = Ole.free(mem); return false }
+    defer { let _ = Win.end_clipboard() }
+    if Win.empty_clipboard() == 0 || Win.write_clipboard(13,mem) == 0 { let _ = Ole.free(mem); return false }
+    true
+}
+
+priv fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
+
+priv fn label(dc: u64, text: str, x: i32, width: i32, color: u32) needs { Win } {
+    let area = Bounds { left: x + 3, top: 0, right: x + width - 3, bottom: 56 }
+    let _ = Win.ink(dc, color)
+    let _ = Win.text(dc, wide(text), -1, mut area, 0x825)
+}
+
+priv fn block(dc: u64, x: i32, y: i32, w: i32, h: i32, color: u32) needs { Win } {
+    let brush = Win.brush(color)
+    let _ = Win.fill(dc, Bounds { left: x, top: y, right: x + w, bottom: y + h }, brush)
+    let _ = Win.delete(brush)
+}
+
+priv fn clock_text() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let time = std.time.local(now) ?? std.time.utc(now)
+    let iso = std.time.format_datetime_utc(time)
+    iso[11..16].clone()
+}
+
+// Sampling is independent of hover animation and repaint frequency.
+@derive(Copy)
+priv struct BarMeter {
+    total: u64 = 0
+    busy: u64 = 0
+    cpu: u64 = 0
+    ready: bool = false
+    ram: u32 = 0
+}
+
+priv fn sample_bar(mut m: BarMeter) needs { Win } {
+    let mem = Ram {}
+    if Win.memory(mut mem) != 0 { m.ram = mem.load }
+    let idle = Tick {}
+    let kernel = Tick {}
+    let user = Tick {}
+    if Win.cpu(mut idle,mut kernel,mut user) == 0 { return }
+    let total = kernel.value+user.value
+    if idle.value > total { return }
+    let busy = total-idle.value
+    if m.total != 0 && total > m.total && busy >= m.busy {
+        let span = total-m.total
+        let now = std.num.min(100u64,((busy-m.busy)*100+span/2)/span)
+        m.cpu = if m.ready { (m.cpu*2+now+1)/3 } else { now }
+        m.ready = true
+    }
+    m.total = total
+    m.busy = busy
+}
+
+priv fn paint_meter(dc: u64,center: i32,m: BarMeter,hot: bool) needs { Win } {
+    let small = Win.font(-11,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans SemiBold"))
+    let prior = Win.select(dc,small)
+    let cpu = m.cpu
+    let ram = m.ram
+    for i in 0..2 {
+        let y = 12+i.to_i32()*16
+        let tag = Bounds { left: center-29,top: y,right: center-1,bottom: y+16 }
+        let number = Bounds { left: center-1,top: y,right: center+30,bottom: y+16 }
+        let _ = Win.ink(dc,if hot { bgr(Tints {}.accent_hover) } else { 0xa59da6 })
+        let _ = Win.text(dc,wide(if i == 0 { "CPU" } else { "RAM" }),-1,mut tag,0x824)
+        let _ = Win.ink(dc,0xf5f3f7)
+        let value = if i == 1 { "$ram%" } else if m.ready { "$cpu%" } else { "" }
+        let _ = Win.text(dc,wide(value),-1,mut number,0x826)
+    }
+    let _ = Win.select(dc,prior)
+    let _ = Win.delete(small)
+}
+
+// Retain the already downsampled bitmap on idle timer ticks. A changed
+// window, icon, live value or intervening hover paint invalidates the frame.
+@derive(Eq)
+priv struct RailFrame {
+    bitmap: u64 = 0
+    front: u64 = 0
+    cpu: u64 = 0
+    ram: u32 = 0
+    ready: bool = false
+    alerts: u32 = 0
+    layout: str = ""
+    clock: str = ""
+    tasks: Vec<u64> = []
+}
+
+priv fn rail_frame(hwnd: u64,strip: Strip,alerts: u32) -> RailFrame needs { Win,Desk,std.sys.Clock } {
+    let frame = RailFrame {
+        bitmap: Win.signal(hwnd,0x173,0,0),front: Desk.front(),alerts,
+        cpu: strip.meter.cpu,ram: strip.meter.ram,ready: strip.meter.ready,
+        layout: if tool_width(9,strip.hidden_tools) > 0 { layout_label() } else { "" },
+        clock: if tool_width(11,strip.hidden_tools) > 0 { clock_text() } else { "" }
+    }
+    for task in strip.tasks { frame.tasks.push(task.window); frame.tasks.push(task.icon) }
+    move frame
+}
+
+priv fn paint(strip: Strip,hwnd: u64, width: i32, pins: Vec<Link>, scale: u32, hover: Hover, note: str) needs { Win, Desk, std.sys.Clock } {
+    let desktop = Win.get_dc(0)
+    let dc = Win.buffer(desktop)
+    // Rasterize the entire strip at double resolution, including HICON
+    // edges, then downsample once to the monitor's actual pixel grid.
+    let w = pixels(width,scale)
+    let h = pixels(56,scale)
+    let img = Win.bitmap(desktop,w,h)
+    let hi = Win.bitmap(desktop,w*2,h*2)
+    let dest = Win.buffer(desktop)
+    let _ = Win.release_dc(0,desktop)
+    if dc == 0 || dest == 0 || img == 0 || hi == 0 {
+        if dc != 0 { let _ = Win.free_dc(dc) }
+        if dest != 0 { let _ = Win.free_dc(dest) }
+        if img != 0 { let _ = Win.delete(img) }
+        if hi != 0 { let _ = Win.delete(hi) }
+        return
+    }
+    let prev = Win.select(dc,hi)
+    let _ = Desk.mode(dc,8)
+    let _ = Desk.world(dc,width,56,0)
+    let _ = Desk.viewport(dc,w*2,h*2,0)
+    let face = Win.font(-16, 0, 0, 0, 550, 0, 0, 0, 1, 0, 0, 5, 0, wide("Leaf Sans SemiBold"))
+    let was = Win.select(dc, face)
+    let _ = Win.bg(dc, 1)
+    // The muted wine rim and dark glass are static. Only the hovered icon
+    // moves. Hit zones and the common 40x40 tile never shift with animation.
+    let now = Desk.uptime_ms()
+    let wet = ink_frame(hover,now)
+    let fold = if wet { ink_fold(hover,now) } else { 0 }
+    if wet {
+        block(dc,0,0,width,56,0x0b0909)
+        ink_pool(dc,width,hover,now)
+    }
+    if fold < 100 {
+        // Compress the real strip into the point of impact, retaining the
+        // physical OLE target. Reverse this transform on cancel and splash.
+        if fold > 0 {
+            let at = std.num.clamp(hover.ink.x,12,width-12)
+            let span = std.num.max(4,width*(100-fold)/100)
+            let high = std.num.max(3,56*(100-fold)/100)
+            let _ = Desk.origin(dc,pixels(at*fold/100,scale)*2,pixels(39*fold/100,scale)*2,0)
+            let _ = Desk.viewport(dc,pixels(span,scale)*2,pixels(high,scale)*2,0)
+        }
+        block(dc,0,0,width,56,bgr(blood_red()))
+        round_box(dc,1,1,width-2,54,30,0x0b0909)
+        rail_content(dc,face,strip,width,pins,hover,note)
+        if fold > 0 { let _ = Desk.origin(dc,0,0,0) }
+    }
+    let _ = Win.select(dc, was)
+    let _ = Win.delete(face)
+    let _ = Desk.mode(dc,1)
+    let original = Win.select(dest,img)
+    let _ = Desk.stretch_mode(dest,4)
+    let copied = Desk.resize_bitmap(dest,0,0,w,h,dc,0,0,w*2,h*2,0xcc0020)
+    let _ = Win.select(dest,original)
+    let _ = Win.free_dc(dest)
+    let _ = Win.select(dc,prev)
+    let _ = Win.free_dc(dc)
+    let _ = Win.delete(hi)
+    if copied == 0 { let _ = Win.delete(img); return }
+    let old = Win.signal(hwnd, 0x172, 0, img)
+    if old != 0 { let _ = Win.delete(old) }
+}
+
+priv fn rail_content(dc: u64,face: u64,strip: Strip,width: i32,pins: Vec<Link>,hover: Hover,note: str) needs { Win,Desk,std.sys.Clock } {
+    let scarlet: u32 = bgr(Tints {}.accent)
+    let white: u32 = 0xf5f3f7
+    let muted: u32 = 0xa59da6
+    let grid = rail_layout(strip,pins.len(),hover)
+    let elapsed = Desk.uptime_ms()-hover.entered
+    let lift = if hover.motion { eased_pixels(elapsed,110,2) } else { 0 }
+    let spread = if hover.motion { eased_pixels(elapsed,130,6) } else { 0 }
+    let tool = if hover.drag < pins.len() { 0u32 } else if hover.camera != 0 { hover.camera } else { hover.tool }
+    let status = hover.undo || !note.is_empty() || (hover.drag < pins.len() && hover.crossed)
+    if grid.apps > 115 { rail_divider(dc,115) }
+    if grid.system > grid.camera { rail_divider(dc,grid.camera) }
+    if grid.width > grid.system { rail_divider(dc,grid.system) }
+    if tool != 0 && !(status && tool >= 8 && tool <= 11) {
+        let center = rail_center(tool,grid)
+        if tool == 8 || tool == 11 {
+            let size = tool_width(tool,grid.mask)-4
+            round_box(dc,center-size/2,8,size,40,18,bgr(Tints {}.selected))
+        } else { rail_hover(dc,center,true,false) }
+    }
+    let icon = Win.icon(Win.module(0),1,1,64,64,0x8000)
+    if icon != 0 { let _ = Win.draw_icon(dc,15,if tool == 1 { 11-lift } else { 11 },icon,34,34,0,0,3) }
+    dock_symbols(dc,grid,tool,lift,hover,status)
+    let folder_face = Win.font(-12,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans SemiBold"))
+    let gap = panel_gap(hover,pins.len())
+    for i in 0..pins.len() {
+        let x = 115+i.to_i32()*46
+        if gap == i { x += spread }
+        else if gap == i+1 { x -= spread }
+        let hot = hover.slot == i && gap == std.u64.MAX
+        let up = if hot { lift } else { 0 }
+        rail_hover(dc,x+23,hot,hover.keyboard && hover.slot == i)
+        if hover.drag == i && hover.crossed {
+            round_box(dc,x+3,7,40,40,18,bgr(Tints {}.accent))
+            round_box(dc,x+5,9,36,36,16,0x0b0909)
+        }
+        if pins[i].url.is_empty() {
+            let title = pins[i].title
+            let fill = hot && hover.into
+            let tint = if hot { scarlet } else { bgr(Tints {}.dim) }
+            round_box(dc,x+9,15-up,14,9,5,tint)
+            round_box(dc,x+9,18-up,28,22,7,tint)
+            round_box(dc,x+11,20-up,24,18,5,if fill { scarlet } else { bgr(Tints {}.selected) })
+            let at = Bounds { left: x+11,top: 20-up,right: x+35,bottom: 38-up }
+            let _ = Win.ink(dc,if fill { 0xffffff } else { white })
+            let _ = Win.select(dc,folder_face)
+            if !title.is_empty() { let _ = Win.text(dc,wide(title[0..title.next_grapheme(0)]),-1,mut at,0x8825) }
+            let _ = Win.select(dc,face)
+        } else {
+            if i >= hover.icons.len() || hover.icons[i] == 0 || Win.draw_icon(dc,x+11,16-up,hover.icons[i],24,24,0,0,3) == 0 {
+                native_mark(dc,x+12,16-up,pins[i].url,hover.marks.bookmarks)
+            }
+        }
+    }
+    let _ = Win.delete(folder_face)
+    if gap <= pins.len() { drag_mark(dc,115+gap.to_i32()*46,elapsed,hover.motion) }
+    badge_group(dc,grid.apps,strip.tasks,strip.task_slots,strip.page,strip.hover,false,lift,false)
+    badge_group(dc,grid.tray,strip.tray,strip.tray_slots,strip.tray_page,strip.hover,true,lift,tray_folded(strip))
+    if hover.extra > 0 { let more = hover.extra; label(dc,"+$more",grid.folder-46,46,white) }
+    let tail = std.num.max(4,width-193)
+    if status { block(dc,tail-3,3,190,50,0x0b0909) }
+    if hover.into && hover.slot < pins.len() { bar_tip(dc,tail-10,pins[hover.slot].title,tx(hover.english,"Добавить в папку","Add to folder")) }
+    else if hover.drag < pins.len() && hover.crossed {
+        if hover.slot < pins.len() && hover.slot != hover.drag {
+            if !pins[hover.drag].url.is_empty() && pins[hover.slot].url.is_empty() { bar_tip(dc,tail-10,pins[hover.slot].title,tx(hover.english,"Shift · добавить в папку","Shift · add to folder")) }
+            else { bar_tip(dc,tail-10,tx(hover.english,"Изменить порядок","Reorder"),tx(hover.english,"Esc · отменить","Esc to cancel")) }
+        } else { label(dc,tx(hover.english,"Отпустите для отмены","Release to cancel"),tail,184,muted) }
+    }
+    else if hover.undo { undo_badge(dc,width,hover.english) }
+    else if !note.is_empty() { label(dc,notice(hover.english,note),tail,184,scarlet) }
+    else {
+        if tool_width(8,grid.mask) > 0 { paint_meter(dc,rail_center(8,grid),strip.meter,tool == 8) }
+        let numbers = Win.font(-14,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans SemiBold"))
+        let _ = Win.select(dc,numbers)
+        if tool_width(9,grid.mask) > 0 { tool_glyph(dc,layout_label(),rail_center(9,grid),tool == 9,lift,scarlet) }
+        if tool_width(11,grid.mask) > 0 { tool_glyph(dc,clock_text(),rail_center(11,grid),tool == 11,lift,white) }
+        let _ = Win.select(dc,face)
+        let _ = Win.delete(numbers)
+    }
+    if !status && hover.alerts > 0 && tool_width(10,grid.mask) > 0 {
+        let badge_x = rail_center(10,grid)+3
+        let n = hover.alerts
+        let tiny = Win.font(-10,0,0,0,700,0,0,0,1,0,0,0,0,wide("Leaf Sans SemiBold"))
+        let _ = Win.select(dc,tiny)
+        round_box(dc,badge_x,6,18,14,9,scarlet)
+        let at = Bounds { left: badge_x,top: 6,right: badge_x+18,bottom: 20 }
+        let _ = Win.ink(dc,0xffffff)
+        let _ = Win.text(dc,wide(if n > 99 { "99" } else { "$n" }),-1,mut at,0x825)
+        let _ = Win.select(dc,face)
+        let _ = Win.delete(tiny)
+    }
+    rail_pulse(dc,hover,pins.len(),grid.folder)
+}
+
+priv fn focus_workspace(page: str) -> bool needs { Win,Desk } {
+    if tool_index(page) is .Some(tool) {
+        let panel = leaf_window(widget_title(),false)
+        if panel == 0 { return false }
+        activate_leaf(panel,true)
+        let key: u64 = if tool is .Mixer { 113 } else if tool is .Network { 115 } else if tool is .Preferences { 117 } else { 114 }
+        let _ = Win.post(panel,0x100,key,1)
+        let _ = Win.post(panel,0x101,key,0xc0000001)
+        return true
+    }
+    if page.starts_with("--edit-pin=") || page.starts_with("--edit-stable=") { return false }
+    if page == "--edit-existing" {
+        let popup = leaf_window("Bookmark · Leaf",false)
+        if popup == 0 { return false }
+        activate_leaf(popup,true)
+        return true
+    }
+    let current = if page == "--quick" { 0u64 } else { leaf_window("Leaf Bar · Blood",false) }
+    if current != 0 {
+        if page.starts_with("--bookmark=") {
+            let id = std.num.parse_u64(page.split("=")[1]) ?? 0
+            if id == 0 || Win.set_request(current,wide("LeafBlood.SelectedItem"),id) == 0 { return false }
+            activate_leaf(current,false)
+            let _ = Win.post(current,0x100,114,1)
+            let _ = Win.post(current,0x101,114,0xc0000001)
+            return true
+        }
+        activate_leaf(current,false)
+        if page == "--panel-options" { let _ = Win.set_request(current,wide("LeafBlood.PanelOptions"),1) }
+        let key: u64 = match page {
+            "--calendar" => 116
+            "--pins" => 112
+            "--add" => 113
+            "--history" => 115
+            "--import" => 117
+            "--settings" | "--panel-options" => 118
+            "--folders" => 119
+            "--records" => 120
+            "--note" => 121
+            "--search" => 114 // F3 focuses the library search. F11 toggles native fullscreen.
+            "--backups" => 123
+            _ => 114
+        }
+        let _ = Win.post(current,0x100,key,1)
+        let _ = Win.post(current,0x101,key,0xc0000001)
+        return true
+    }
+    false
+}
+
+priv fn show_page(page: str) -> bool needs { std.sys.Process, Win,Desk } {
+    if focus_workspace(page) { return true }
+    let exe = std.sys.Process.self_path() ?? ""
+    if exe.is_empty() { return false }
+    let cmd = std.sys.command(exe)
+    cmd.args = [page.clone()]
+    detached(cmd)
+}
+
+priv fn bar_menu(english: bool,hwnd: u64, x: i32, y: i32, pin: bool) -> u32 needs { Win, Desk } {
+    let menu = Win.menu()
+    if pin {
+        let _ = Win.append(menu,0,27,wide(tx(english,"Открыть в Brave","Open in Brave")))
+        let _ = Win.append(menu,0,28,wide(tx(english,"Скопировать адрес","Copy URL")))
+        let _ = Win.append(menu,0,32,wide(tx(english,"Изменить ссылку","Edit link")))
+        let _ = Win.append(menu,0,29,wide(tx(english,"В корзину Leaf","Move to trash")))
+        let _ = Win.append(menu, 0, 20, wide(tx(english,"Снять с панели","Unpin")))
+    } else {
+        let _ = Win.append(menu,0,61,wide(tx(english,"Поиск программ","Find apps")))
+        let _ = Win.append(menu,0,54,wide(tx(english,"Закладки","Bookmarks")))
+        let _ = Win.append(menu,0,59,wide(tx(english,"Дневник","Diary")))
+        let _ = Win.append(menu,0,58,wide(tx(english,"Записи","Records")))
+        let _ = Win.append(menu,0,5,wide(tx(english,"Настройки","Settings")))
+        let _ = Win.append(menu,0x800,0,wide(""))
+        let _ = Win.append(menu,0,60,wide(tx(english,"Панель управления","Control Panel")))
+        let _ = Win.append(menu,0,17,wide(tx(english,"Диспетчер задач","Task Manager")))
+    }
+    let _ = Win.focus(hwnd)
+    let choice = anchored_menu(menu,hwnd,x,y)
+    let _ = Win.free_menu(menu)
+    choice
+}
+
+priv fn shell_task(choice: u32) needs { Win, std.sys.Env } {
+    let target = match choice {
+        55 | 56 => {
+            let root = std.sys.Env.var("SystemRoot") ?? ""
+            if root.is_empty() { return }
+            if choice == 56 { "$root/System32/WindowsPowerShell/v1.0/powershell.exe" } else { "$root/System32/cmd.exe" }
+        }
+        43 => "shell:HomeFolder"
+        18 => "shell:AppsFolder"
+        19 => {
+            let home = std.sys.Env.var("LOCALAPPDATA") ?? ""
+            if home.is_empty() { return }
+            "$home/Microsoft/WindowsApps/wt.exe"
+        }
+        10 => "shell:MyComputerFolder"
+        11 => "ms-settings:network-wifi"
+        12 => "ms-settings:apps-volume"
+        33 => "ms-settings:sound"
+        34 => "ms-availablenetworks:"
+        37 => "ms-settings:network"
+        13 => "ms-settings:notifications"
+        14 => "ms-settings:regionlanguage"
+        15 => "shell:RecycleBinFolder"
+        16 => "ms-settings:dateandtime"
+        17 | 60 => {
+            let base = std.sys.Env.var("SystemRoot") ?? ""
+            if base.is_empty() { return }
+            if choice == 60 { "$base/System32/control.exe" } else { "$base/System32/Taskmgr.exe" }
+        }
+        _ => return
+    }
+    let _ = Win.shell(0, 0, wide(target), 0, 0, 1)
+}
+
+priv fn bar_size(mut strip: Strip,hwnd: u64, slots: u64, area: Bounds, opts: DeskOptions) -> i32 needs { Win } {
+    strip.hidden_tools = opts.hidden_tools
+    strip.tray_limit = opts.tray_limit.to_u64()
+    let base = rail_grid(slots,0,0,opts.hidden_tools).width
+    let width = base+layout_strip(mut strip,(area.right-area.left)*100/opts.scale.to_i32()-base-16)
+    let w = pixels(width,opts.scale)
+    let h = pixels(56,opts.scale)
+    let x = area.left + (area.right-area.left-w)/2
+    let y = if opts.top { area.top+10 } else { area.bottom-h-8 }
+    let _ = Win.move_bar(hwnd, 0, x, y, w, h, 0x14)
+    let clip = Win.round(0,0,w+1,h+1,pixels(32,opts.scale),pixels(32,opts.scale))
+    if clip != 0 && Win.mask_window(hwnd,clip,1) == 0 { let _ = Win.delete(clip) }
+    width
+}
+
+priv fn available(area: Bounds,opts: DeskOptions,mut hover: Hover) -> u64 {
+    let reserve = (if opts.apps { 106 } else { 0 })+(if opts.tray_icons { 106 } else { 0 })
+    let work = area
+    work.right -= pixels(reserve,opts.scale)
+    hover.spare = (work.right-work.left)*100/opts.scale.to_i32() >= rail_grid(9,0,0,opts.hidden_tools).width+16
+    std.num.clamp(((work.right-work.left)*100/opts.scale.to_i32()-rail_grid(0,0,0,opts.hidden_tools).width-16)/46,0,8).to_u64()
+}
+
+
+priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let ready = Ole.init(0) >= 0
+    let reset = Desk.message_id(wide("TaskbarCreated"))
+    let _ = Desk.subclass(hwnd,Desk.panel_proc().raw(),1,reset.to_u64())
+    let drop = if ready { attach(hwnd) } else { 0 }
+    defer {
+        if drop != 0 { let _ = Ole.unhook(hwnd); let _ = decref(drop) }
+        if ready { Ole.end() }
+    }
+    let watch = RecordWatch { base: folder() }
+    defer stop_watching(mut watch)
+    let taskbar = TaskbarSession {}
+    defer end_taskbar(mut taskbar)
+    if !probe { start_taskbar(mut taskbar) }
+    let preferred = desk_options()
+    let location = Tick { value: display_point() }
+    let screen = screen_at(location.value)
+    let opts = options_at(preferred,location.value,screen)
+    let reserved = Reservation {}
+    defer release_space(hwnd,mut reserved)
+    let strip = Strip {}
+    if tool_width(8,opts.hidden_tools) > 0 { sample_bar(mut strip.meter) }
+    refresh_strip(mut strip,opts,true)
+    defer { free_badges(strip.tasks); free_badges(strip.tray) }
+    let last_frame = RailFrame {}
+    let ticks: u64 = 0
+    let hover = Hover { marks: opts.marks,english: english_ui(),recent_shot: !latest_shot().is_empty(),motion: animations(),alerts: notification_total() ?? 0 }
+    let area = place_panel(hwnd,mut reserved,screen,opts,!probe)
+    let slots = available(area,opts,mut hover)
+    let shell = Desk.by_class(wide("Shell_TrayWnd"),0)
+    let has_tray = !probe && tray(hwnd,0)
+    let hidden = false
+    let covered = false
+    if !probe { let _ = Win.hotkey(hwnd,2,0x4003,66) }
+    if probe { opts.caps = false }
+    let caps_busy = opts.caps && Win.hotkey(hwnd,3,0x4000,20) == 0
+    if caps_busy { opts.caps = false }
+    preferred.caps = opts.caps
+    let layout = LayoutSwitch {}
+    defer {
+        let _ = Win.offkey(hwnd,2)
+        let _ = Win.offkey(hwnd,3)
+        if has_tray { let _removed = tray(hwnd,2) }
+    }
+    let undo = UndoDrop {}
+    let pins = win_pins(slots,mut hover)
+    defer clear_rail_icons(mut hover)
+    let stamp = version_stamp()
+    let width = bar_size(mut strip,hwnd,pins.len()+(if hover.extra > 0 { 1 } else { 0 }), area, opts)
+    let _ = Win.timer(hwnd, 1, 1500, 0)
+    if !probe { let _ = Win.timer(hwnd,18,350,0) }
+    let queue_at = Desk.uptime_ms()+3000
+    let relay = TrayRelay {}
+    let pressed = std.u64.MAX
+    let press_kind: u32 = 0
+    let binding: i32 = 0
+    let bound = probe || bind_shortcut(hwnd,mut binding,opts)
+    paint(strip,hwnd,width,pins,opts.scale,hover, if drop == 0 { "Перетаскивание недоступно" } else if caps_busy { "Caps Lock уже занят" } else if !bound { "Сочетание занято" } else if reserved.failed { "Нет места для панели" } else { "" })
+    if !probe { let _ = Win.show(hwnd,4) }
+    let q = FastNote {}
+    let launcher = LaunchPanel {}
+    let next_index: u64 = 0
+    if !probe {
+        load_programs(mut launcher)
+        set_launch_keys(mut launcher.keys,hwnd,opts.launcher,opts.caps)
+        let roots = program_roots()
+        for i in 0..roots.len() {
+            if roots[i].is_empty() { continue }
+            let h = Desk.watch_tree(wide(roots[i]),if i < 2 { 1 } else { 0 },0x1b)
+            if h != 0 && h != std.u64.MAX { launcher.watches.push(h) }
+        }
+        reindex_apps()
+    }
+    defer {
+        set_launch_keys(mut launcher.keys,hwnd,false,false)
+        launch_hide(mut launcher,false)
+        for h in launcher.watches { let _ = Desk.close_watch(h) }
+    }
+    let sheet = BarMenu {}
+    let tip = Tick {}
+    defer hide_rail_tip(hwnd,mut tip)
+    let e = Event {}
+    while Win.exists(hwnd) != 0 && Win.get(mut e, 0, 0, 0) > 0 {
+        if e.hwnd == hwnd {
+            if e.message == 0x203 { e.message = 0x201 }
+            if e.message == 0x206 { e.message = 0x204 }
+            if e.message == 0x201 || e.message == 0x204 || e.message == 0x312 || e.message == 0x8062 ||
+                e.message == 0x8064 || e.message == 0x8065 || e.message == 0x100 || e.message == 0x2a3 {
+                hide_rail_tip(hwnd,mut tip)
+            }
+        }
+        if !probe && e.hwnd == hwnd && e.message == 0x80b1 {
+            dismiss_menu(mut sheet)
+            hide_rail_tip(hwnd,mut tip)
+            toggle_launch(mut launcher,hwnd,opts,hover.english,hover.motion)
+            continue
+        }
+        if e.hwnd == hwnd && e.message == 0x80b2 {
+            if launcher.shell == 0 || launcher.data.is_empty() {
+                load_programs(mut launcher)
+                if launcher.shell != 0 { app_search(mut launcher); launch_paint(launcher) }
+            } else { launcher.dirty = true }
+            continue
+        }
+        if e.hwnd == hwnd && e.message == 0x80b3 {
+            let reason = if e.wp == 1 { tx(hover.english,"Caps Lock недоступен","Caps Lock unavailable") }
+                else if e.wp == 0 { tx(hover.english,"Win недоступна","Win unavailable") }
+                else { tx(hover.english,"Клавиши недоступны","Shortcuts unavailable") }
+            paint(strip,hwnd,width,pins,opts.scale,hover,reason)
+            continue
+        }
+        if launcher.shell != 0 {
+            if e.hwnd == launcher.shell || e.hwnd == launcher.edit {
+                launch_event(mut launcher,e)
+                app_tips(mut launcher)
+                continue
+            }
+            if e.hwnd == hwnd && (e.message == 0x201 || e.message == 0x204 || e.message == 0x312) { launch_hide(mut launcher,false) }
+        }
+        let picked: u32 = 0
+        let target_id: u64 = 0
+        if sheet.hwnd != 0 && e.hwnd == sheet.hwnd {
+            target_id = sheet.pin
+            let overflow = sheet.root == 109
+            let page = sheet.page
+            let anchor = sheet.origin
+            let right = e.message == 0x205 || (overflow && e.message == 0x100 && e.wp == 93)
+            picked = menu_event(mut sheet,e)
+            if overflow && picked > 0 {
+                let index = strip.tray_slots-1+(page-109).to_u64()*12+picked.to_u64()-1
+                if index < strip.tray.len() {
+                    end_relay(mut relay,hwnd)
+                    let feedback = tray_click(mut relay,strip.tray[index],hwnd,anchor,e.y,right)
+                    paint(strip,hwnd,width,pins,opts.scale,hover,feedback)
+                }
+                continue
+            }
+            if picked == 0 { continue }
+            e = Event { hwnd,message: 0x80e8 }
+        }
+        if sheet.hwnd != 0 && sheet.root == 100 && e.hwnd == hwnd && e.message == 0x204 && (e.lp & 65535) < pixels(56,opts.scale).to_u64() {
+            dismiss_menu(mut sheet)
+            continue
+        }
+        if sheet.hwnd != 0 && sheet.root == 109 && e.hwnd == hwnd && (e.message == 0x201 || e.message == 0x204) {
+            let at = (e.lp & 65535)*100/opts.scale.to_u64()
+            let grid = rail_layout(strip,pins.len(),hover)
+            if strip_hit(strip,grid.camera.to_u64()-14,at) == 99+strip.tray_slots {
+                dismiss_menu(mut sheet)
+                continue
+            }
+        }
+        if sheet.hwnd != 0 && (e.message == 0x201 || e.message == 0x204 || e.message == 0x312 || e.message == 0x8065 || e.message == 0x8062 || e.message == 0x8064 || e.message == 16) {
+            dismiss_menu(mut sheet)
+        }
+        if e.hwnd != hwnd {
+            if q.shell != 0 && (e.hwnd == q.shell || e.hwnd == q.icons.tooltip || Desk.is_child(q.shell,e.hwnd) != 0) {
+                if !note_message(mut q,e) { dispose_quick(mut q) }
+            } else { let _ = Win.translate(e); let _ = Win.dispatch(e) }
+            continue
+        }
+        // The isolated panel can preview drag motion but never commit a drop.
+        if probe && e.message != 0x113 && e.message != 0x8064 && e.message != 16 {
+            if e.message == 15 { let _ = Win.dispatch(e) }
+            continue
+        }
+        if !probe && layout_event(mut layout,e,opts.caps) {
+            if layout.failed {
+                layout.failed = false
+                paint(strip,hwnd,width,pins,opts.scale,hover,"Язык недоступен  ·  ПКМ")
+            }
+            continue
+        }
+        if e.message == 16 { if close_note(mut q) { break }; continue }
+        let act: u32 = 0
+        let px = (e.lp & 65535)*100/opts.scale.to_u64()
+        let grid = rail_layout(strip,pins.len(),hover)
+        let undo_zone = hover.undo && px+193 >= width.to_u64()
+        let hit_strip = if undo_zone { std.u64.MAX } else { strip_hit(strip,grid.camera.to_u64()-14,px) }
+        let camera = if undo_zone { 0u32 } else { photo_at(px,grid) }
+        let action = if undo_zone { 8u32 } else if rail_more(hover,px,grid) { 12u32 } else { rail_tool(px,grid) }
+        if e.message == 0x113 && e.wp == 20 {
+            let _ = Desk.stop_timer(hwnd,20)
+            if !hidden && !covered && sheet.hwnd == 0 && pressed == std.u64.MAX {
+                show_rail_tip(hwnd,mut tip,hover,pins,strip,grid,opts)
+            }
+            continue
+        }
+        if e.message == 0x113 && e.wp == 18 {
+            if !probe && !hidden { sync_taskbar(mut taskbar) }
+            continue
+        }
+        if e.message == 0x113 && e.wp == 19 {
+            position_tray_menu(mut relay,hwnd)
+            continue
+        }
+        if e.message == 0x8069 {
+            hover.recent_shot = !latest_shot().is_empty()
+            paint(strip,hwnd,width,pins,opts.scale,hover,if e.wp != 0 || !hover.recent_shot { "Не удалось сохранить PNG" } else { "Снимок сохранён  ·  PNG" })
+            continue
+        }
+        let py = ((e.lp >> 16) & 65535)*100/opts.scale.to_u64()
+        let pin = if !undo_zone && py < 56 && px >= 115 && px < 115 + pins.len()*46 { (px-115)/46 } else { std.u64.MAX }
+        let menu_key = e.message == 0x100 && hover.keyboard && (e.wp == 93 || (e.wp == 121 && Win.key(16) < 0))
+        if menu_key { pin = hover.slot }
+        if picked != 0 && target_id != 0 {
+            pin = for i in 0..pins.len() { if pins[i].id == target_id { break i } } else { std.u64.MAX }
+            if pin >= pins.len() || stamp != version_stamp() {
+                paint(strip,hwnd,width,pins,opts.scale,hover,"Панель изменилась")
+                continue
+            }
+        }
+        // A non-activating bar can own capture while a different window has
+        // keyboard focus. Only sample Escape during the lifetime of that drag.
+        if e.message == 0x113 && e.wp == 6 {
+            if hover.drag >= pins.len() { let _ = Desk.stop_timer(hwnd,6); continue }
+            if Desk.drag_escape(27) >= 0 { continue }
+            e.message = 0x100
+            e.wp = 27
+        }
+        if e.message == 0x8068 {
+            // MA_NOACTIVATE can deliver focus loss between button down and
+            // up. Only cancellation or losing mouse capture ends the click.
+            if e.wp != 8 { pressed = std.u64.MAX }
+            let lost = e.wp == 8
+            if (lost && hover.keyboard) || hover.drag < pins.len() {
+                hover.keyboard = false
+                hover.slot = std.u64.MAX
+                hover.drag = std.u64.MAX
+                hover.into = false
+                hover.crossed = false
+                let _ = Desk.stop_timer(hwnd,6)
+                if e.wp != 0x215 { let _ = Desk.ungrab() }
+                paint(strip,hwnd,width,pins,opts.scale,hover,"")
+            }
+            continue
+        }
+        if e.message == 0x100 && e.wp == 27 && (hover.drag < pins.len() || hover.keyboard) {
+            hover.keyboard = false
+            hover.slot = std.u64.MAX
+            hover.drag = std.u64.MAX
+            hover.into = false
+            hover.crossed = false
+            let _ = Desk.stop_timer(hwnd,6)
+            let _ = Desk.ungrab()
+            paint(strip,hwnd,width,pins,opts.scale,hover,"")
+            continue
+        }
+        if e.message == 0x100 && hover.keyboard && !menu_key {
+            if e.wp == 37 || e.wp == 39 || e.wp == 9 || e.wp == 35 || e.wp == 36 {
+                let from = hover.slot
+                let to = step_pin(from,pins.len(),e.wp,Win.key(16) < 0)
+                if Win.key(17) < 0 && (e.wp == 37 || e.wp == 39) && from < pins.len() && to < pins.len() && from != to {
+                    let change = RailChange.Move { id: pins[from].id,target: pins[to].id,into: false }
+                    if !write_rail(change,mut undo) {
+                        paint(strip,hwnd,width,pins,opts.scale,hover,"Перемещение отменено")
+                        continue
+                    }
+                    hover.undo = false
+                    pins = win_pins(slots,mut hover)
+                    pulse_at(mut hover,hwnd,to)
+                }
+                hover.slot = to
+            } else if e.wp == 13 || e.wp == 32 {
+                if (e.lp & 0x40000000) != 0 { continue }
+                let opened = if hover.slot < pins.len() { show_pin(pins[hover.slot],hover.slot,opts.scale) } else { show_page("--pins") }
+                if !opened { paint(strip,hwnd,width,pins,opts.scale,hover,"Не удалось открыть"); continue }
+            } else if e.wp == 75 && Win.key(17) < 0 {
+                let _opened = show_page("--search")
+            } else if e.wp == 90 && Win.key(17) < 0 && hover.undo {
+                let button = pixels(grid.width-96,opts.scale)
+                let _ = Win.post(hwnd,0x201,0,button.to_u64())
+                continue
+            }
+            paint(strip,hwnd,width,pins,opts.scale,hover,"")
+            continue
+        }
+        if e.message == 0x113 && e.wp == 7 {
+            let _ = Desk.stop_timer(hwnd,7)
+            hover.undo = false
+            undo = UndoDrop {}
+            paint(strip,hwnd,width,pins,opts.scale,hover,"")
+            continue
+        }
+        if e.message == 0x8064 {
+            let gap = hover.gap
+            let cell = hover.slot
+            let was = hover.outside
+            let old_x = hover.ink.x
+            hover.keyboard = false
+            if e.wp == 1 { drag_target(mut hover,position_from(hwnd,e.lp,opts.scale),pins) }
+            else { clear_target(mut hover) }
+            if !was && hover.outside { hover.ink = InkDrop { x: hover.ink.x,start: Desk.uptime_ms() } }
+            if was && !hover.outside { hover.ink.finish = Desk.uptime_ms() }
+            if gap != hover.gap || was != hover.outside || cell != hover.slot || (!hover.motion && old_x != hover.ink.x) {
+                hover.camera = 0
+                hover.tool = 0
+                strip.hover = std.u64.MAX
+                if was != hover.outside { move_over(mut hover,hwnd,true) }
+                paint(strip,hwnd,width,pins,opts.scale,hover,"")
+            }
+            continue
+        }
+        if e.message == 0x200 || e.message == 0x2a3 {
+            if hover.outside || (hover.keyboard && e.message == 0x2a3) { continue }
+            hover.keyboard = false
+            let dragging = hover.drag < pins.len()
+            let gone = e.message == 0x2a3 || py >= 56 || px >= width.to_u64()
+            let at = if gone { std.u64.MAX } else { pin }
+            let sh = if gone || dragging { std.u64.MAX } else { hit_strip }
+            let shot = if gone || dragging { 0u32 } else { camera }
+            let tool = if gone || dragging { 0u32 } else { action }
+            let into = dragging && at < pins.len() && pins[at].url.is_empty() && !pins[hover.drag].url.is_empty() && (e.wp & 4) != 0
+            let moved = dragging && !hover.crossed && (gone || at != hover.drag || px > hover.press_x+4 || px+4 < hover.press_x || py > hover.press_y+4 || py+4 < hover.press_y)
+            if at != hover.slot || sh != strip.hover || shot != hover.camera || tool != hover.tool || into != hover.into || moved {
+                if moved { hover.crossed = true }
+                hover.into = into
+                hover.tool = tool
+                if shot == 49 { hover.recent_shot = !latest_shot().is_empty() }
+                hover.camera = shot
+                strip.hover = sh
+                hover.slot = at
+                let target = at < pins.len() || tool != 0 || shot != 0 || sh != std.u64.MAX
+                hide_rail_tip(hwnd,mut tip)
+                if target && !dragging && sheet.hwnd == 0 { let _ = Win.timer(hwnd,20,600,0) }
+                move_over(mut hover,hwnd,target)
+                let watch = MouseWatch { hwnd: hwnd }
+                let _ = Desk.watch(mut watch)
+                paint(strip,hwnd,width,pins,opts.scale,hover,"")
+            }
+            continue
+        }
+        if e.message == 0x113 && e.wp == 5 {
+            let clock = Desk.uptime_ms()
+            if !hover.motion || clock-hover.flash >= 240 { hover.pulse = false }
+            let duration: u64 = if hover.outside || hover.crossed { 130 } else { 110 }
+            if !hover.motion || (!ink_frame(hover,clock) && !hover.pulse && (hover.entered == 0 || clock-hover.entered >= duration)) {
+                let _ = Desk.stop_timer(hwnd,5)
+            }
+            paint(strip,hwnd,width,pins,opts.scale,hover,"")
+            continue
+        }
+        if e.message == 0x202 && hover.drag < pins.len() {
+            let _ = Desk.stop_timer(hwnd,6)
+            let _ = Desk.ungrab()
+            let origin = hover.drag
+            let moved = hover.crossed || px > hover.press_x+4 || px+4 < hover.press_x || py > hover.press_y+4 || py+4 < hover.press_y
+            hover.drag = std.u64.MAX
+            hover.crossed = false
+            hover.into = false
+            hover.slot = pin
+            if Desk.drag_escape(27) < 0 || (pin == origin && moved) || pin >= pins.len() {
+                paint(strip,hwnd,width,pins,opts.scale,hover,"")
+                continue
+            }
+            if pin == origin {
+                let shown = show_pin(pins[origin],origin,opts.scale)
+                paint(strip,hwnd,width,pins,opts.scale,hover,if shown { "" } else { "Не удалось открыть" })
+                continue
+            } else if pin < pins.len() {
+                let into = pins[pin].url.is_empty() && !pins[origin].url.is_empty() && (e.wp & 4) != 0
+                let change = RailChange.Move { id: pins[origin].id,target: pins[pin].id,into }
+                if write_rail(change,mut undo) {
+                    pins = win_pins(slots,mut hover)
+                    hover.undo = false
+                    pulse_at(mut hover,hwnd,pin)
+                } else {
+                    paint(strip,hwnd,width,pins,opts.scale,hover,"Перемещение отменено")
+                    continue
+                }
+            }
+            paint(strip,hwnd,width,pins,opts.scale,hover,"")
+            continue
+        }
+        if e.message == 0x8061 {
+            let raw = take_drop(drop)
+            let urls = drop_urls(raw,e.wp == 1)
+            let title = drop_label(raw,e.wp == 1)
+            drag_target(mut hover,position_from(hwnd,e.lp,opts.scale),pins)
+            let folder = if hover.into && hover.slot < pins.len() { pins[hover.slot].id } else { 0 }
+            let group_name = if folder != 0 { pins[hover.slot].title.clone() } else { "" }
+            let before = if !hover.into && hover.gap < pins.len() { pins[hover.gap].id } else { 0 }
+            clear_target(mut hover)
+            hover.ink.finish = 0
+            if urls.is_empty() {
+                paint(strip,hwnd,width,pins,opts.scale,hover,"Нужна ссылка HTTP(S)")
+                continue
+            }
+            if urls.len() >= 100 { paint(strip,hwnd,width,pins,opts.scale,hover,"До 99 ссылок за раз"); continue }
+            let choice = if urls.len() > 1 { approve_drop(hwnd,e.x,e.y,mut urls,group_name) } else { 1u32 }
+            if choice != 1 { paint(strip,hwnd,width,pins,opts.scale,hover,""); continue }
+            hover.undo = false
+            let single = if urls.len() == 1 { urls[0].clone() } else { "" }
+            let change = RailChange.Drop { urls: move urls,title: move title,place: Placement { folder,before,pin: false } }
+            let saved = write_rail(change,mut undo)
+            if saved {
+                pins = win_pins(slots,mut hover)
+                width = bar_size(mut strip,hwnd,pins.len()+(if hover.extra > 0 { 1 } else { 0 }),area,opts)
+                hover.undo = true
+                hover.ink.finish = Desk.uptime_ms()
+                hover.ink.landed = true
+                if !single.is_empty() && checks_enabled(watch.base) { let _checking = inspect_saved(single,false) }
+                pulse_at(mut hover,hwnd,highlight_drop(pins,undo,folder))
+                let _ = Win.timer(hwnd,7,5000,0)
+            }
+            paint(strip,hwnd,width,pins,opts.scale,hover, if saved { "" } else { "Не удалось добавить ссылку" })
+            continue
+        }
+        if e.message == 0x113 || e.message == 0x8063 || e.message == 0x8065 || e.message == 0x8067 || (e.message == 0x312 && e.wp == 2) {
+            if !probe && e.message == 0x113 && e.wp == 1 {
+                if Desk.uptime_ms() >= queue_at { launch_checks(); queue_at = Desk.uptime_ms()+60000 }
+                let changed_apps = false
+                for h in launcher.watches {
+                    if Desk.wait_event(h,0) == 0 { let _ = Desk.reset_watch(h); changed_apps = true }
+                }
+                if changed_apps { next_index = Desk.uptime_ms()+500 }
+                if next_index != 0 && Desk.uptime_ms() >= next_index { reindex_apps(); next_index = 0 }
+                watch_records(mut watch)
+                if tool_width(8,opts.hidden_tools) > 0 { sample_bar(mut strip.meter) }
+            }
+            let restart = Desk.by_class(wide("Shell_TrayWnd"),0)
+            if !probe && !hidden { sync_taskbar(mut taskbar) }
+            if e.message == 0x8067 && !probe { reserved = Reservation {}; has_tray = false }
+            if !probe && (restart != shell || !has_tray) {
+                if restart != shell { release_space(hwnd,mut reserved) }
+                shell = restart
+                has_tray = tray(hwnd,0) || tray(hwnd,1)
+                if !has_tray && hidden { hidden = false; if !probe && taskbar.stop == 0 { start_taskbar(mut taskbar) }; let _ = Win.show(hwnd,4) }
+            }
+            if e.message == 0x312 {
+                location.value = display_point()
+                hidden = false; if !probe && taskbar.stop == 0 { start_taskbar(mut taskbar) }
+                let _ = Win.show(hwnd,4)
+            }
+            if e.message == 0x8065 { location.value = display_point() }
+            screen = screen_at(location.value)
+            let previous = opts
+            let warning = ""
+            if e.message == 0x8063 {
+                hover.english = english_ui()
+                let hide = taskbar_preference()
+                if hide != taskbar.requested {
+                    if hide { start_taskbar(mut taskbar) } else { end_taskbar(mut taskbar) }
+                }
+                let fresh = desk_options()
+                if binding == 0 || preferred.key != fresh.key || preferred.mods != fresh.mods {
+                    if !bind_shortcut(hwnd,mut binding,fresh) {
+                        fresh.key = preferred.key
+                        fresh.mods = preferred.mods
+                        warning = "Сочетание занято"
+                    }
+                }
+                if opts.caps && !fresh.caps { let _ = Win.offkey(hwnd,3) }
+                if !opts.caps && fresh.caps && Win.hotkey(hwnd,3,0x4000,20) == 0 {
+                    fresh.caps = false
+                    warning = "Caps Lock уже занят"
+                }
+                if !probe { set_launch_keys(mut launcher.keys,hwnd,fresh.launcher,fresh.caps) }
+                if !warning.is_empty() { let _saved = remember(fresh) }
+                hover.marks = fresh.marks
+                if q.shell != 0 && (q.day_icon != fresh.marks.days || q.tone.english != hover.english) {
+                    q.day_icon = fresh.marks.days
+                    q.tone.english = hover.english
+                    let _repaint = quick_surface(q.shell,q.tone,q.at,q.date,q.day_icon)
+                }
+                preferred = fresh
+            }
+            opts = options_at(preferred,location.value,screen)
+            let hide = !probe && opts.auto_hide && fullscreen(screen)
+            if hide != covered {
+                hide_rail_tip(hwnd,mut tip)
+                covered = hide
+                if !hidden { let _ = Win.show(hwnd,if hide { 0 } else { 4 }) }
+            }
+            let now = version_stamp()
+            let next = place_panel(hwnd,mut reserved,screen,opts,!probe && !covered && !hidden)
+            if reserved.failed { warning = "Нет места для панели" }
+            let dir = folder()
+            let icons_changed = !pins.is_empty() && (std.sys.Fs.read_text("$dir/sites/updated") ?? "") != hover.icon_stamp
+            let resized = icons_changed || now != stamp || previous != opts || !equal_bounds(next,area)
+            if resized {
+                hide_rail_tip(hwnd,mut tip)
+                area = next
+                slots = available(area,opts,mut hover)
+                pins = win_pins(slots,mut hover)
+                hover.motion = animations()
+                if hover.drag != std.u64.MAX {
+                    hover.drag = std.u64.MAX
+                    hover.crossed = false
+                    hover.into = false
+                    let _ = Desk.stop_timer(hwnd,6)
+                    let _ = Desk.ungrab()
+                }
+                stamp = now
+                width = bar_size(mut strip,hwnd,pins.len()+(if hover.extra > 0 { 1 } else { 0 }),area,opts)
+            }
+            if e.message == 0x312 && !covered && !probe {
+                hover.keyboard = true
+                hover.tool = 0
+                hover.camera = 0
+                hover.slot = step_pin(std.u64.MAX,pins.len(),36,false)
+                strip.hover = std.u64.MAX
+                let _ = Win.focus(hwnd)
+                let _ = Win.hot(hwnd)
+            }
+            if !hidden && !covered && hover.drag == std.u64.MAX && pressed == std.u64.MAX && sheet.root != 109 {
+                ticks += 1
+                hover.alerts = if tool_width(10,opts.hidden_tools) > 0 { notification_total() ?? 0 } else { 0 }
+                let before = strip.tasks.len()
+                let old_tray = strip.tray.len()
+                let reload = ticks%4 == 0 || previous.tray_icons != opts.tray_icons
+                refresh_strip(mut strip,opts,reload)
+                if before != strip.tasks.len() || old_tray != strip.tray.len() {
+                    hide_rail_tip(hwnd,mut tip)
+                    width = bar_size(mut strip,hwnd,pins.len()+(if hover.extra > 0 { 1 } else { 0 }),area,opts)
+                }
+                let frame = rail_frame(hwnd,strip,hover.alerts)
+                let idle = e.message == 0x113 && e.wp == 1 && !reload && !resized && warning.is_empty()
+                if idle && frame.bitmap != 0 && frame == last_frame { continue }
+                paint(strip,hwnd,width,pins,opts.scale,hover,warning)
+                frame.bitmap = if warning.is_empty() { Win.signal(hwnd,0x173,0,0) } else { 0u64 }
+                last_frame = move frame
+            }
+            continue
+        }
+        if e.message == 0x312 && binding != 0 && e.wp == binding.to_u64() { act = 3 }
+        if e.message == 0x8062 && e.lp == 0x202 {
+            hidden = false; if !probe && taskbar.stop == 0 { start_taskbar(mut taskbar) }
+            let _ = Win.show(hwnd,4)
+            act = 2
+        }
+        // Dispatch only a complete click on one shell slot. Never let a shell
+        // press fall through to Leaf's own context menu.
+        if (e.message == 0x201 || e.message == 0x204) && hit_strip != std.u64.MAX {
+            pressed = hit_strip
+            press_kind = e.message
+            let _ = Desk.capture(hwnd)
+            continue
+        }
+        if (e.message == 0x202 || e.message == 0x205) && pressed != std.u64.MAX {
+            let click = hit_strip == pressed && e.message == press_kind+1 && py < 56
+            pressed = std.u64.MAX
+            let _ = Desk.ungrab()
+            if click {
+                let window = Bounds {}
+                let _ = Desk.rect(hwnd,mut window)
+                let x = if hit_strip >= 100 { window.left+pixels(grid.tray+(hit_strip-100).to_i32()*46+23,opts.scale) } else { window.left+(e.lp & 65535).to_i32() }
+                let y = window.top+((e.lp>>16) & 65535).to_i32()
+                if hit_strip >= 100 && tray_folded(strip) && hit_strip-100+1 == strip.tray_slots {
+                    // Hold the current strip while its menu borrows the live HICONs.
+                    sheet = BarMenu { english: hover.english,options: opts,motion: hover.motion }
+                    for i in strip.tray_slots-1..strip.tray.len() { sheet.overflow.push(strip.tray[i].clone()) }
+                    let center = window.left+pixels(grid.tray+(strip.tray_slots-1).to_i32()*46+23,opts.scale)
+                    if !open_menu(mut sheet,hwnd,center,109,false) { dismiss_menu(mut sheet) }
+                    continue
+                }
+                let feedback = strip_action(mut strip,mut relay,hit_strip,hwnd,x,y,e.message == 0x205)
+                paint(strip,hwnd,width,pins,opts.scale,hover,feedback)
+            }
+            continue
+        }
+        if picked != 0 || menu_key || e.message == 0x204 || (e.message == 0x8062 && e.lp == 0x205) {
+            let hit = (menu_key || e.message == 0x204 || target_id != 0) && pin < pins.len()
+            let native = e.message == 0x204 && (e.wp & 4) != 0
+            if picked != 0 { act = picked }
+            else if e.message == 0x204 && camera != 0 {
+                if !native && open_commands(mut sheet,hwnd,e.x,106,false,pins,std.u64.MAX,opts,has_tray,hidden,taskbar.stop != 0,hover.motion) { continue }
+                act = camera_menu(hwnd,e.x,e.y,!latest_shot().is_empty(),hover.english)
+            }
+            else if e.message == 0x204 && action == 7 && ready { act = volume_menu(hwnd,e.x,e.y) }
+            else if e.message == 0x204 && action == 9 { act = keyboard_menu(hwnd,e.x,e.y) }
+            else if e.message == 0x204 && action == 10 { act = 13 }
+            else if e.message == 0x204 && action == 6 { act = 34 }
+            else {
+                let page: u32 = if hit { 101 } else { 100 }
+                let x = e.x
+                let y = e.y
+                if menu_key {
+                    let r = Bounds {}
+                    let _ = Desk.rect(hwnd,mut r)
+                    x = if hit { r.left+pixels(138+pin.to_i32()*46,opts.scale) } else { (r.left+r.right)/2 }
+                    y = if opts.top { r.bottom } else { r.top }
+                }
+                if !native && open_commands(mut sheet,hwnd,x,page,menu_key,pins,if hit { pin } else { std.u64.MAX },opts,has_tray,hidden,taskbar.stop != 0,hover.motion) { continue }
+                act = bar_menu(hover.english,hwnd,x,y,hit)
+            }
+            if act == 0 { continue }
+            if act == 61 { let _ = Win.post(hwnd,0x80b1,0,0); continue }
+            if act == 55 || act == 56 {
+                if !hit || (act == 55 && pin == 0) || (act == 56 && pin+1 >= pins.len()) { continue }
+                let to = if act == 55 { pin-1 } else { pin+1 }
+                let change = RailChange.Move { id: pins[pin].id,target: pins[to].id,into: false }
+                let saved = write_rail(change,mut undo)
+                if saved {
+                    hover.undo = false
+                    pins = win_pins(slots,mut hover)
+                    pulse_at(mut hover,hwnd,to)
+                }
+                paint(strip,hwnd,width,pins,opts.scale,hover,if saved { "" } else { "Перемещение отменено" })
+                continue
+            }
+            if act == 57 {
+                if hit {
+                    let id = pins[pin].id
+                    if !show_page("--bookmark=$id") { paint(strip,hwnd,width,pins,opts.scale,hover,"Не удалось открыть") }
+                }
+                continue
+            }
+            if act == 59 { let _opened = show_page("--note"); continue }
+            if act == 58 { let _opened = show_page("--records"); continue }
+            if act == 45 {
+                let note = toggle_taskbar(hwnd,mut taskbar)
+                paint(strip,hwnd,width,pins,opts.scale,hover,note)
+                continue
+            }
+            if act == 40 {
+                if !launch_terminal(hwnd,true) { paint(strip,hwnd,width,pins,opts.scale,hover,"Запуск отменён") }
+                continue
+            }
+            if act == 41 {
+                // Use the native confirmation dialog. No silent or no-confirm flags.
+                if Desk.confirm_empty(hwnd,0,0) < 0 { paint(strip,hwnd,width,pins,opts.scale,hover,"Очистка отменена") }
+                continue
+            }
+            if (act >= 21 && act <= 26) || act == 30 || act == 31 {
+                if act == 25 {
+                    hidden = !hidden
+                    if hidden { end_taskbar(mut taskbar) } else { start_taskbar(mut taskbar) }
+                    let _ = Win.show(hwnd,if hidden { 0 } else { 4 })
+                    let _ = Win.post(hwnd,0x8065,0,0)
+                    continue
+                }
+                if act == 26 { let _ = Win.post(hwnd,0x312,2,0); continue }
+                let next = desk_options()
+                if act == 30 { next.apps = !next.apps }
+                if act == 31 { next.tray_icons = !next.tray_icons }
+                if act == 21 { next.top = !next.top }
+                if act == 22 {
+                    next.autoscale = false
+                    next.scale = match opts.scale { 100 => 125, 125 => 150,150 => 175,175 => 200,_ => 100 }
+                }
+                if act == 23 { next.auto_hide = !next.auto_hide }
+                if act == 24 { next.caps = !opts.caps }
+                if remember(next) { let _ = Win.post(hwnd,0x8063,0,0) }
+                else { paint(strip,hwnd,width,pins,opts.scale,hover,"Не удалось записать настройки") }
+                continue
+            }
+            if act == 32 && hit {
+                if Win.find(0,wide("Bookmark · Leaf")) != 0 {
+                    let _activated = focus_workspace("--edit-existing")
+                    paint(strip,hwnd,width,pins,opts.scale,hover,"Завершите ввод ссылки")
+                    continue
+                }
+                let id = pins[pin].id
+                let shown = id != 0 && show_page("--edit-stable=$id")
+                if !shown { paint(strip,hwnd,width,pins,opts.scale,hover,"Обновите список") }
+                continue
+            }
+            if act == 27 && hit {
+                if !show_pin(pins[pin],pin,opts.scale) { paint(strip,hwnd,width,pins,opts.scale,hover,"Не удалось открыть") }
+                continue
+            }
+            if act == 28 && hit {
+                let ok = copy_url(hwnd,pins[pin].url)
+                paint(strip,hwnd,width,pins,opts.scale,hover,if ok { "Адрес скопирован" } else { "Буфер обмена занят" })
+                continue
+            }
+            if (act == 20 || act == 29) && hit {
+                let change = RailChange.Remove { id: pins[pin].id,group: pins[pin].url.is_empty(),trash: act == 29 }
+                let saved = write_rail(change,mut undo)
+                if saved {
+                    hover.undo = false
+                    pins = win_pins(slots,mut hover)
+                    width = bar_size(mut strip,hwnd,pins.len()+(if hover.extra > 0 { 1 } else { 0 }),area,opts)
+                }
+                paint(strip,hwnd,width,pins,opts.scale,hover,if saved { if act == 29 { "В корзине Leaf" } else { "Осталось в библиотеке" } } else { "Ошибка записи" })
+                continue
+            }
+        }
+        if e.message == 0x201 {
+            hover.keyboard = false
+            if action == 1 {
+                let current = leaf_window("Leaf Bar · Blood",false)
+                if current != 0 && current == Desk.front() && Desk.minimized(current) == 0 {
+                    let _ = Win.show(current,6)
+                    continue
+                }
+                if current != 0 && Desk.minimized(current) != 0 { activate_leaf(current,false); continue }
+                act = 54
+            }
+            else if action == 2 {
+                if q.shell != 0 && Desk.visible(q.shell) != 0 && Desk.minimized(q.shell) == 0 {
+                    let _saved = close_note(mut q)
+                    continue
+                }
+                act = 3
+            }
+            else if pin < pins.len() {
+                hover.drag = pin
+                hover.press_x = px
+                hover.press_y = py
+                hover.crossed = false
+                hover.into = false
+                let _ = Desk.capture(hwnd)
+                let _ = Win.timer(hwnd,6,32,0)
+                continue
+            }
+            else if camera != 0 { act = if camera == 49 && Win.key(16) < 0 { 52 } else { camera } }
+            else if action == 12 { act = 7 }
+            else if action == 4 { act = 10 }
+            else if action == 5 { act = if opts.terminal == 2 { 19 } else if opts.terminal == 1 { 56 } else { 55 } }
+            else if action == 6 { act = 38 }
+            else if action == 7 { act = 35 }
+            else if hover.undo && action >= 8 && action <= 11 {
+                let prior = undo.clone()
+                let saved = write_rail(.Revert { undo: move prior },mut undo)
+                hover.undo = false
+                undo = UndoDrop {}
+                let _ = Desk.stop_timer(hwnd,7)
+                pins = win_pins(slots,mut hover)
+                width = bar_size(mut strip,hwnd,pins.len()+(if hover.extra > 0 { 1 } else { 0 }),area,opts)
+                paint(strip,hwnd,width,pins,opts.scale,hover,if saved { "Отменено" } else { "Библиотека уже изменилась" })
+                continue
+            }
+            else if action == 8 { act = 36 }
+            else if action == 9 {
+                switch_layout(hwnd,mut layout)
+                if layout.failed {
+                    layout.failed = false
+                    paint(strip,hwnd,width,pins,opts.scale,hover,"Выберите язык  ·  ПКМ")
+                }
+                continue
+            }
+            else if action == 10 { act = 39 }
+            else if action == 11 { act = 8 }
+            else { continue }
+        }
+        if act >= 47 && act <= 53 {
+            let feedback = camera_action(hwnd,act,mut hover)
+            if !feedback.is_empty() { paint(strip,hwnd,width,pins,opts.scale,hover,feedback) }
+            continue
+        }
+        if act == 35 || act == 36 || act == 38 || act == 44 {
+            if !show_page(if act == 35 { "--mixer" } else if act == 38 { "--network" } else if act == 44 { "--panel-options" } else { "--system" }) { paint(strip,hwnd,width,pins,opts.scale,hover,"Не удалось открыть окно") }
+            continue
+        }
+        if act == 39 {
+            if !windows_panel(true) { paint(strip,hwnd,width,pins,opts.scale,hover,"Нажмите Win+N") }
+            continue
+        }
+        if act >= 10 && act != 54 { shell_task(act); continue }
+        if act == 3 {
+            if q.shell != 0 { let _saved = close_note(mut q); continue }
+            if begin_note(mut q,false) != 0 {
+                dispose_quick(mut q)
+                paint(strip,hwnd,width,pins,opts.scale,hover,"Не удалось открыть заметку")
+            }
+            continue
+        }
+        if act != 0 {
+            let mode = match act {
+                5 => "--settings"
+                7 => "--pins"
+                8 => "--calendar"
+                54 => "--search"
+                _ => "--library"
+            }
+            if !show_page(mode) { paint(strip,hwnd,width,pins,opts.scale,hover, "Не удалось открыть окно") }
+            continue
+        }
+        let _ = Win.translate(e)
+        let _ = Win.dispatch(e)
+    }
+    dismiss_menu(mut sheet)
+    let _closed = close_note(mut q)
+    if binding != 0 { let _ = Win.offkey(hwnd,binding) }
+    let prev = Win.signal(hwnd, 0x172, 0, 0)
+    if prev != 0 { let _ = Win.delete(prev) }
+}
+
+pub fn dock(probe: bool) -> u8 needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let pid = Desk.current_pid()
+    let lock = Win.mutex(0, 0, wide(if probe { "Local\\LeafBloodSoak-$pid" } else { "Local\\LeafBloodBarV1" }))
+    let already = Win.error()
+    if lock == 0 { return 1 }
+    defer { let _ = Win.release(lock) }
+    if already == 183 {
+        if probe { return 1 }
+        let bar = Win.find(0,wide("Leaf Blood Bar"))
+        if bar != 0 { let _ = Win.post(bar,0x8062,1,0x202); return 0 }
+        return 1
+    }
+    if Desk.dpi_mode(std.u64.MAX-3) == 0 { let _ = Win.dpi() }
+    let area = Bounds {}
+    if Win.work(48, 0, mut area, 0) == 0 { return 2 }
+    let max_w = area.right-area.left
+    let width = 638
+    let x = area.left + (max_w-width)/2
+    let hwnd = Win.create(0x08000088, wide("STATIC"), wide(if probe { "Leaf Bar endurance probe" } else { "Leaf Blood Bar" }), 0x8000010e, x, area.bottom-130, width, 56, 0, 0, 0, 0)
+    if hwnd == 0 { return 3 }
+    brand(hwnd)
+    session(hwnd,probe)
+    let _ = Win.close(hwnd)
+    0
+}

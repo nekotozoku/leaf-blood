@@ -1,0 +1,396 @@
+namespace leaf
+
+// The header is small and contains no bookmark or note bodies. IDs in
+// links and calendar dates in notes are the immutable SQL keys.
+@derive(std.Json)
+priv struct VaultHeader {
+    indexed: bool = false
+    has_head: bool = false
+    inbox: u64 = 0
+    head: Vec<u64> = []
+    meta: Library
+    links: u64
+    days: u64
+}
+
+@derive(std.Json)
+priv struct Inverse {
+    old: Library
+    added: Vec<u64> = []
+    new_days: Vec<str> = []
+}
+
+priv fn metadata(lib: Library) -> Library {
+    Library {
+        next_id: lib.next_id
+        theme: lib.theme.clone()
+        folders: lib.folders.clone()
+        order: lib.order.clone()
+        note: lib.note.clone()
+        revision: lib.revision
+        last_import: lib.last_import
+        compact: lib.compact
+        motion: lib.motion
+    }
+}
+
+priv fn header_for(lib: Library) -> VaultHeader {
+    let hdr = VaultHeader { indexed: true,has_head: true,meta: metadata(lib),links: lib.links.len(),days: lib.notes.len() }
+    for link in lib.links {
+        if link.trashed || link.candidate { continue }
+        hdr.inbox += 1
+        if hdr.head.len() < 50 { hdr.head.push(link.id) }
+    }
+    move hdr
+}
+
+priv fn valid_day(day: str) -> bool {
+    day.len() == 10 && !day.contains("/") && !day.contains("\\") && (try std.time.parse_date(day)).is_ok()
+}
+
+priv fn valid_item(item: Link) -> bool {
+    item.id > 0 && item.id < 0x7fffffffffffffff &&
+    !item.url.is_empty() && item.url == address(item.url) && clean(item.title) &&
+    (item.original.is_empty() || item.original == item.url || address(item.original) == item.url || bookmark_address(item.original) == item.url || normalized_bookmark(item.original,true) == item.url)
+}
+
+priv fn finish_statement(move stmt: bsqlite.Statement,mut db: bsqlite.Database) needs { std.sys.Fs } {
+    match bsqlite.Statement.finish(move stmt,mut db) {
+        .Closed => {}
+        .Failed(_) => {}
+        .WrongOwner(still) => bsqlite.internal.release_statement(move still)
+    }
+}
+
+priv fn vault_init(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("CREATE TABLE leaf_info(id INTEGER PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE leaf_links(id INTEGER PRIMARY KEY, url TEXT NOT NULL, data TEXT NOT NULL); CREATE TABLE leaf_search(id INTEGER PRIMARY KEY, terms TEXT NOT NULL); CREATE TABLE leaf_notes(day TEXT PRIMARY KEY, body TEXT NOT NULL, batch INTEGER NOT NULL);")?
+}
+
+priv fn vault_text(mut db: bsqlite.Database,id: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let args: Vec<bsqlite.OwnedVal> = [.Int(id)]
+    let rs = db.query_params("SELECT data FROM leaf_info WHERE id=?",args.view_of())?
+    if rs.rows.len() != 1 { fail bsqlite.Error.Corrupt }
+    rs.rows[0].vals[0].as_str() ?? ""
+}
+
+priv fn vault_header(mut db: bsqlite.Database) -> VaultHeader needs { std.sys.Fs } fails { bsqlite.Error } {
+    let text = vault_text(mut db,1)?
+    let hdr = std.json.decode<VaultHeader>(text) catch { std.json.Bad { .. } => fail bsqlite.Error.Corrupt }
+    if hdr.meta.schema != 2 || !hdr.meta.links.is_empty() || !hdr.meta.notes.is_empty() { fail bsqlite.Error.Unsupported }
+    move hdr
+}
+
+priv fn vault_put(mut db: bsqlite.Database,info: VaultHeader,undo: Inverse) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let args: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(std.json.encode(info)),bsqlite.OwnedVal.text(std.json.encode(undo))]
+    let _ = db.exec_params("INSERT OR REPLACE INTO leaf_info(id,data) VALUES(1,?),(2,?)",args.view_of())?
+}
+
+priv fn read_link(stmt: bsqlite.Statement) -> Link fails { bsqlite.Error } {
+    let id = (stmt.column(0)?.as_i64() ?? -1)
+    let url = stmt.column(1)?.as_str() ?? ""
+    let text = stmt.column(2)?.as_str() ?? ""
+    let row = std.json.decode<Link>(text) catch { std.json.Bad { .. } => fail bsqlite.Error.Corrupt }
+    if id <= 0 || row.id != id.to_u64() || row.url != url || !valid_item(row) { fail bsqlite.Error.Corrupt }
+    move row
+}
+
+priv fn read_links(mut db: bsqlite.Database,mut lib: Library) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sel = db.prepare("SELECT id,url,data FROM leaf_links ORDER BY id")?
+    defer { finish_statement(move sel,mut db) }
+    while sel.step(mut db)? is .Row { lib.links.push(read_link(sel)?) }
+}
+
+priv fn read_days(mut db: bsqlite.Database,mut lib: Library) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sel = db.prepare("SELECT day,body,batch FROM leaf_notes ORDER BY day")?
+    defer { finish_statement(move sel,mut db) }
+    while sel.step(mut db)? is .Row {
+        let date = sel.column(0)?.as_str() ?? ""
+        let body = sel.column(1)?.as_str() ?? ""
+        let batch = sel.column(2)?.as_i64() ?? -1
+        if !valid_day(date) || batch < 0 { fail bsqlite.Error.Corrupt }
+        lib.notes.push(Entry { date: move date,body: move body,batch: batch.to_u64() })
+    }
+    read_frames(mut db,mut lib)?
+}
+
+priv fn vault_read(mut db: bsqlite.Database) -> Library needs { std.sys.Fs } fails { bsqlite.Error } {
+    let hdr = vault_header(mut db)?
+    let lib = move hdr.meta
+    lib.links = Vec.with_capacity<Link>(std.num.min(hdr.links,100000))
+    read_links(mut db,mut lib)?
+    read_days(mut db,mut lib)?
+    if hdr.links != lib.links.len() || hdr.days != lib.notes.len() || !reconcile(mut lib) { fail bsqlite.Error.Corrupt }
+    move lib
+}
+
+priv fn open_vault(path: str) -> Library needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    vault_read(mut db)?
+}
+
+priv fn recover_vault(path: str) -> Library needs { std.sys.Fs } fails { bsqlite.Error } {
+    // A read-only connection cannot replay a hot rollback journal. Let
+    // bsqlite take the writer lock and validate the recovered file.
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    vault_read(mut db)?
+}
+
+priv fn vault_day(mut db: bsqlite.Database,date: str) -> Option<Entry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let args: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(date)]
+    let rs = db.query_params("SELECT body,batch FROM leaf_notes WHERE day=?",args.view_of())?
+    if rs.rows.len() == 0 { return .None }
+    let body = rs.rows[0].vals[0].as_str() ?? ""
+    let batch = rs.rows[0].vals[1].as_i64() ?? -1
+    if batch < 0 { fail bsqlite.Error.Corrupt }
+    .Some(Entry { date: date.clone(),body: move body,batch: batch.to_u64(),frame: read_frame(mut db,date)? })
+}
+
+priv fn lookup_day(path: str,date: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let existing = vault_day(mut db,date)?
+    if existing is .Some(entry) { return entry.body.clone() }
+    let count = db.query("SELECT day FROM leaf_notes LIMIT 1")?
+    if count.rows.is_empty() { return vault_header(mut db)?.meta.note.clone() }
+    ""
+}
+
+priv struct Delta {
+    rows: Vec<u64> = []
+    removed: Vec<u64> = []
+    days: Vec<u64> = []
+    skipped: Vec<str> = []
+    undo: Inverse
+}
+
+priv fn differences(old: Library,mut next: Library,initial: bool,now: i64) -> Delta {
+    let patch = Delta { undo: Inverse { old: metadata(old) } }
+    let links = Map.new<u64,u64>()
+    let keep: Set<u64> = Set.new<u64>()
+    for i in 0..old.links.len() { let _ = links.insert(old.links[i].id,i) }
+    for i in 0..next.links.len() {
+        let id = next.links[i].id
+        let j = links.get(id) ?? std.u64.MAX
+        if j < old.links.len() {
+            let _ = keep.insert(id)
+            if old.links[j] == next.links[i] && !initial { continue }
+            patch.undo.old.links.push(old.links[j].clone())
+        } else { patch.undo.added.push(id) }
+        if next.links[i].created == 0 { next.links[i].created = now }
+        if (j < old.links.len() && old.links[j] != next.links[i]) || next.links[i].changed == 0 { next.links[i].changed = now }
+        patch.rows.push(i)
+    }
+    for item in old.links {
+        if keep.contains(item.id) { continue }
+        patch.undo.old.links.push(item.clone())
+        if !initial { patch.removed.push(item.id) }
+    }
+    let days = Map.new<str,u64>()
+    let retained: Set<str> = Set.new<str>()
+    for i in 0..old.notes.len() { let _ = days.insert(old.notes[i].date.clone(),i) }
+    for i in 0..next.notes.len() {
+        let j = days.get(next.notes[i].date) ?? std.u64.MAX
+        if j < old.notes.len() {
+            let _ = retained.insert(next.notes[i].date.clone())
+            if old.notes[j] == next.notes[i] && !initial { continue }
+            patch.undo.old.notes.push(old.notes[j].clone())
+        } else { patch.undo.new_days.push(next.notes[i].date.clone()) }
+        patch.days.push(i)
+    }
+    for day in old.notes {
+        if retained.contains(day.date) { continue }
+        patch.undo.old.notes.push(day.clone())
+        if !initial { patch.skipped.push(day.date.clone()) }
+    }
+    move patch
+}
+
+priv fn write_links(mut db: bsqlite.Database,data: Library,indices: Vec<u64>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let start: u64 = 0
+    while start < indices.len() {
+        let n = std.num.min(indices.len()-start,64)
+        let sql = "INSERT OR REPLACE INTO leaf_links(id,url,data) VALUES(?,?,?)"
+        for _i in 1..n { sql.push(",(?,?,?)") }
+        let stmt = db.prepare(sql)?
+        defer { finish_statement(move stmt,mut db) }
+        while start+n <= indices.len() {
+            for j in 0..n {
+                let item = data.links[indices[start+j]]
+                if !valid_item(item) { fail bsqlite.Error.Constraint }
+                let arg = j.to_u32()*3
+                stmt.bind(arg+1,.Int(item.id.to_i64()))?
+                stmt.bind(arg+2,bsqlite.OwnedVal.text(item.url))?
+                stmt.bind(arg+3,bsqlite.OwnedVal.text(std.json.encode(item)))?
+            }
+            let _ = stmt.step(mut db)?
+            stmt.reset(mut db)?
+            start += n
+        }
+    }
+}
+
+priv fn erase_links(mut db: bsqlite.Database,ids: Vec<u64>,search: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let start: u64 = 0
+    while start < ids.len() {
+        let n = std.num.min(ids.len()-start,96)
+        let sql = if search { "DELETE FROM leaf_search WHERE id IN (?" } else { "DELETE FROM leaf_links WHERE id IN (?" }
+        for _i in 1..n { sql.push(",?") }
+        sql.push(")")
+        let stmt = db.prepare(sql)?
+        defer { finish_statement(move stmt,mut db) }
+        while start+n <= ids.len() {
+            for j in 0..n { stmt.bind(j.to_u32()+1,.Int(ids[start+j].to_i64()))? }
+            let _ = stmt.step(mut db)?
+            stmt.reset(mut db)?
+            start += n
+        }
+    }
+}
+
+priv fn write_note_row(mut db: bsqlite.Database,date: str,body: str,batch: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !valid_day(date) || batch > 0x7fffffffffffffff { fail bsqlite.Error.Constraint }
+    let args: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(date),bsqlite.OwnedVal.text(body),.Int(batch.to_i64())]
+    let _ = db.exec_params("INSERT OR REPLACE INTO leaf_notes(day,body,batch) VALUES(?,?,?)",args.view_of())?
+}
+
+priv fn vault_update(path: str,old: Library,mut data: Library,initial: bool,now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if old.revision != data.revision || old.revision >= 0x7ffffffffffffffe || !reconcile(mut data) { fail bsqlite.Error.Constraint }
+    let patch = differences(old,mut data,initial,now)
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let rebuild = false
+    if initial { vault_init(mut db)? }
+    else {
+        let stored = vault_header(mut db)?
+        if stored.meta.revision != old.revision || stored.links != old.links.len() || stored.days != old.notes.len() { fail bsqlite.Error.Busy }
+        if !stored.indexed {
+            let _ = db.exec("CREATE TABLE IF NOT EXISTS leaf_search(id INTEGER PRIMARY KEY, terms TEXT NOT NULL)")?
+            rebuild = true
+        }
+    }
+    erase_links(mut db,patch.removed,false)?
+    erase_links(mut db,patch.removed,true)?
+    write_links(mut db,data,patch.rows)?
+    if rebuild {
+        let all: Vec<u64> = []
+        for i in 0..data.links.len() { all.push(i) }
+        write_index(mut db,data,all)?
+    } else { write_index(mut db,data,patch.rows)? }
+    if initial { let _ = db.exec("CREATE INDEX leaf_lookup ON leaf_links(url)")? }
+    for key in patch.skipped {
+        let args: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
+        let _ = db.exec_params("DELETE FROM leaf_notes WHERE day=?",args.view_of())?
+        erase_frame(mut db,key)?
+    }
+    for index in patch.days {
+        let entry = data.notes[index]
+        write_note_row(mut db,entry.date,entry.body,entry.batch)?
+        store_frame(mut db,entry)?
+    }
+    let info = header_for(data)
+    info.meta.revision += 1
+    vault_put(mut db,info,patch.undo)?
+    let _ = db.exec("COMMIT")?
+    data.revision += 1
+}
+
+priv struct DayEdit { date: str,original: str,body: str,stamp: str = "" }
+
+priv fn update_day_row(mut db: bsqlite.Database,mut info: VaultHeader,mut undo: Inverse,edit: DayEdit) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let date = edit.date
+    let original = edit.original
+    let body = edit.body
+    if !valid_day(date) { fail bsqlite.Error.Usage }
+    let entry = vault_day(mut db,date)?
+    if entry is .Some(row) {
+        if row.body != original { fail bsqlite.Error.Busy }
+        undo.old.notes.push(row.clone())
+        if framed(row) {
+            let updated = row.clone()
+            amend_day(mut updated,body,edit.stamp)
+            store_frame(mut db,updated)?
+        }
+    } else {
+        if (info.days == 0 && info.meta.note != original) || (info.days != 0 && !original.is_empty()) { fail bsqlite.Error.Busy }
+        undo.new_days.push(date.clone())
+        info.days += 1
+    }
+    write_note_row(mut db,date,body,0)?
+    if body != original {
+        // Count only committed edits. Imports, mirrors and a repeated save
+        // of the same text must not inflate the activity graph.
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS leaf_activity(day TEXT PRIMARY KEY, saves INTEGER NOT NULL)")?
+        let args: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(date)]
+        let _ = db.exec_params("INSERT INTO leaf_activity(day,saves) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET saves=saves+1",args.view_of())?
+    }
+}
+
+priv fn update_one_day(path: str,edit: DayEdit) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let info = vault_header(mut db)?
+    if info.meta.revision >= 0x7ffffffffffffffe { fail bsqlite.Error.Constraint }
+    let undo = Inverse { old: info.meta.clone() }
+    update_day_row(mut db,mut info,mut undo,edit)?
+    info.meta.revision += 1
+    vault_put(mut db,info,undo)?
+    let _ = db.exec("COMMIT")?
+    info.meta.revision
+}
+
+// The inverse contains old copies of changed and removed rows plus keys
+// of inserted rows. A restoration is itself a new, reversible commit.
+priv fn undo_delta(current: Library,move undo: Inverse) -> Option<Library> {
+    if current.revision == 0 || undo.old.revision != current.revision-1 { return .None }
+    let ids = Set.new<u64>()
+    let dates = Set.new<str>()
+    for id in undo.added { let _ = ids.insert(id) }
+    for day in undo.new_days { let _ = dates.insert(day.clone()) }
+    for item in undo.old.links {
+        if !valid_item(item) { return .None }
+        let _ = ids.insert(item.id)
+    }
+    for day in undo.old.notes { let _ = dates.insert(day.date.clone()) }
+    let old = move undo.old
+    for item in current.links { if !ids.contains(item.id) { old.links.push(item.clone()) } }
+    for entry in current.notes { if !dates.contains(entry.date) { old.notes.push(entry.clone()) } }
+    old.links.sort_by_key { item => item.id }
+    old.notes.sort_by_key { entry => entry.date.clone() }
+    old.revision = current.revision
+    old.next_id = std.num.max(current.next_id,old.next_id)
+    if !reconcile(mut old) { return .None }
+    .Some(move old)
+}
+
+priv fn prior_vault(path: str,current: Library) -> Library needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    if vault_header(mut db)?.meta.revision != current.revision { fail bsqlite.Error.Busy }
+    let text = vault_text(mut db,2)?
+    let undo = std.json.decode<Inverse>(text) catch { std.json.Bad { .. } => fail bsqlite.Error.Corrupt }
+    let .Some(previous) = undo_delta(current,move undo) else { fail bsqlite.Error.Corrupt }
+    move previous
+}
+
+test "inverse restores exact edits, new pins, deleted items and day bodies" {
+    let old = Library { revision: 3 }
+    for i in 0..5 { assert add(mut old,"https://example.net/$i","",true) }
+    set_note(mut old,"2026-03-04","Кириллица 🌿")
+    let next = old.clone()
+    next.links[2].title = "изменено"
+    next.links.retain { l => l.id != 4 }
+    assert add(mut next,"https://example.org","новая",true)
+    set_note(mut next,"2026-03-04","вторая")
+    set_note(mut next,"2026-03-05","третья")
+    assert reconcile(mut next)
+    let change = differences(old,mut next,false,1000)
+    assert undo_delta(next,change.undo.clone()).is_none()
+    next.revision += 1
+    old.revision = next.revision
+    old.next_id = next.next_id
+    assert undo_delta(next,move change.undo) == .Some(old)
+}

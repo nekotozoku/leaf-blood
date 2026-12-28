@@ -1,0 +1,308 @@
+namespace leaf
+
+// Opt-in companion. The listener is loopback-only even when a private reverse proxy is used.
+priv fn mobile_key() -> str needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(20) ?? []
+    if bytes.len() != 20 { return "" }
+    let text = ""
+    std.enc.push_hex(mut text,bytes,bytes.len())
+    text
+}
+
+priv fn equal_key(a: str,b: str) -> bool {
+    if a.len() != 40 || b.len() != 40 { return false }
+    let x = a.clone().into_bytes()
+    let y = b.clone().into_bytes()
+    std.crypto.ct_eq(x.view_of(),y.view_of())
+}
+
+priv fn form_field(body: str, key: str) -> str {
+    let prefix = "$key="
+    for pair in body.split("&") {
+        if pair.starts_with(prefix) {
+            let value = ""
+            if (try std.enc.push_percent_decode_form(mut value,pair[prefix.len()..pair.len()])).is_err() { return "" }
+            return value
+        }
+    }
+    ""
+}
+
+priv fn header(head: str,key: str) -> str {
+    for line in head.split("\r\n") {
+        let p = line.find(":") ?? line.len()
+        if p < line.len() && lower(line[0..p]) == key { return line[p+1..line.len()].trim() }
+    }
+    ""
+}
+
+priv fn mobile_page(body: str,en: bool) -> str {
+    let page = r##"<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#080709"><meta name="apple-mobile-web-app-capable" content="yes"><title>Leaf / Blood</title>
+"##
+    if en { page = page.replace("lang=\"ru\"","lang=\"en\"") }
+    page.push(web_page_style())
+    page.push(body)
+    page.push("</html>")
+    page
+}
+
+priv fn mobile_login(en: bool) -> str {
+    if en { return mobile_page(r#"<h2>Connect to Leaf</h2><form method="post" action="/login"><input type="password" name="key" autocomplete="off" placeholder="Key from Leaf settings" required><button>Sign in</button></form>"#,true) }
+    mobile_page(r#"<h2>Подключиться к Leaf</h2><form method="post" action="/login"><input type="password" name="key" autocomplete="off" placeholder="Ключ из настроек Leaf" required><button>Войти</button></form>"#,false)
+}
+
+priv fn response(code: str,page: str,extra: str) -> str {
+    mobile_response(code,page,extra,false)
+}
+
+priv fn mobile_response(code: str,page: str,extra: str,json: bool) -> str {
+    let mime = if json { "application/json" } else { "text/html" }
+    let size = page.len()
+    "HTTP/1.1 $code\r\nConnection: close\r\nContent-Type: $mime; charset=utf-8\r\nContent-Length: $size\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'\r\nX-Content-Type-Options: nosniff\r\n$extra\r\n$page"
+}
+
+priv struct Access {
+    key: str
+    sessions: Vec<str> = []
+    domain: str = ""
+    port: u64 = 3846
+    books: bool = false
+    reads: Map<str,str> = Map.new<str,str>()
+    formatted: Map<str,str> = Map.new<str,str>()
+}
+
+@derive(std.Json)
+priv struct PhoneStatus {
+    domain: str = ""
+    port: u64 = 0
+    issued: i64 = 0
+    updated: i64 = 0
+    books: bool = false
+}
+
+priv fn private_host(host: str) -> bool {
+    let parts = host.split(":")
+    if parts.is_empty() || parts.len() > 2 || !parts[0].ends_with(".ts.net") || parts[0].len() < 9 || parts[0].len() > 253 { return false }
+    if parts.len() == 2 {
+        let port = std.num.parse_u64(parts[1]) ?? 0
+        if port < 1 || port > 65535 { return false }
+    }
+    for p in parts[0].split(".") {
+        if p.is_empty() || p.len() > 63 || p.starts_with("-") || p.ends_with("-") { return false }
+        for i in 0..p.len() {
+            let c = p.byte(i)
+            if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45) { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_headers(head: str) -> bool {
+    let rows = head.split("\r\n")
+    if rows.len() < 2 || rows.len() > 96 { return false }
+    let seen = Set.new<str>()
+    for i in 1..rows.len() {
+        let line = rows[i]
+        let end = line.find(":") ?? line.len()
+        if end == 0 || end == line.len() || end > 128 { return false }
+        let key = lower(line[0..end])
+        for j in 0..key.len() {
+            let c = key.byte(j)
+            if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 95) { return false }
+        }
+        if key == "transfer-encoding" || key == "expect" || key == "upgrade" { return false }
+        if !seen.insert(key.clone()) && (key == "host" || key == "content-length" || key == "content-type" || key == "authorization" || key == "cookie" || key == "origin" || key == "x-leaf-token" || key == "if-match" || key == "sec-fetch-site") { return false }
+        if key == "content-length" && (std.num.parse_u64(line[end+1..line.len()].trim()) ?? std.u64.MAX) > 1048576 { return false }
+    }
+    seen.contains("host")
+}
+
+priv fn route_mobile(mut access: Access, head: str, body: str) -> str needs { std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Random } {
+    let line = head.split("\r\n")[0].split(" ")
+    let en = english_ui()
+    let denied = response("403 Forbidden",mobile_login(en),"")
+    if line.len() != 3 || (line[2] != "HTTP/1.1" && line[2] != "HTTP/1.0") { return denied }
+    let host = lower(header(head,"host"))
+    let port = access.port
+    let local = host == "127.0.0.1:$port" || host == "localhost:$port"
+    if !local && (!private_host(host) || !access.domain.is_empty() && access.domain != host) { return denied }
+    let post = line[0] == "POST"
+    let path = line[1].clone()
+    let origin = lower(header(head,"origin"))
+    if !origin.is_empty() && origin != "https://$host" && !(local && origin == "http://$host") { return denied }
+    if line[0] != "GET" && header(head,"sec-fetch-site") == "cross-site" { return denied }
+    if path.starts_with("/api/") { return phone_api(mut access,line,head,body) }
+    if post && lower(header(head,"content-type")).split(";")[0].trim() != "application/x-www-form-urlencoded" { return denied }
+    let cookie = if local { "" } else { "; Secure" }
+    if post && path == "/login" {
+        if !equal_key(form_field(body,"key"),access.key) { return denied }
+        let session = mobile_key()
+        if session.is_empty() { return denied }
+        if access.sessions.len() >= 16 && (try access.sessions.remove(0)).is_err() { return denied }
+        access.sessions.push(session.clone())
+        return response("303 See Other","","Location: /\r\nSet-Cookie: leaf=$session; SameSite=Strict; Path=/; HttpOnly$cookie\r\n")
+    }
+    let authenticated = ""
+    for part in header(head,"cookie").split(";") {
+        let candidate = form_field(part.trim(),"leaf")
+        for value in access.sessions { if equal_key(candidate,value) { authenticated = value.clone() } }
+    }
+    if authenticated.is_empty() { return if !post && path == "/" { response("200 OK",mobile_login(en),"") } else { denied } }
+    if path == "/logout" && post {
+        access.sessions.retain { v => v != authenticated }
+        return response("303 See Other","","Location: /\r\nSet-Cookie: leaf=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict$cookie\r\n") }
+    if !post && line[0] != "GET" { return denied }
+    mobile_web(path,body,post,access.books)
+}
+
+priv fn request_header_end(bytes: std.bytes.Bytes,from: u64) -> u64 {
+    let n = bytes.len()
+    if n < 4 || from > n-4 { return std.u64.MAX }
+    for i in from..n-3 {
+        if bytes.byte(i) == 13 && bytes.byte(i+1) == 10 && bytes.byte(i+2) == 13 && bytes.byte(i+3) == 10 { return i }
+    }
+    std.u64.MAX
+}
+
+priv fn mobile_request(fd: std.os.Fd,mut access: Access) needs { std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Random } {
+    if (try std.sys.Net.set_nonblocking(fd,true)).is_err() { return }
+    let buffer = std.bytes.Bytes.new()
+    let start = std.sys.Clock.now()
+    let head = ""
+    let from: u64 = 0
+    let offset: u64 = 0
+    let len: u64 = 0
+    while std.sys.Clock.now()-start < 5000000000 && buffer.len() <= 1060868 {
+        let n = std.sys.Net.recv_upto(fd,mut buffer,8192) catch { std.sys.IoError { .. } => { std.sys.Clock.sleep(std.time.millis(8)); continue } }
+        if n == 0 { return }
+        if offset == 0 {
+            let end = request_header_end(buffer,from)
+            if end == std.u64.MAX {
+                if buffer.len() > 12292 { return }
+                from = if buffer.len() > 3 { buffer.len()-3 } else { 0u64 }
+                continue
+            }
+            if end > 12288 { return }
+            head = buffer.to_str_range(0,end) ?? ""
+            if !valid_headers(head) { return }
+            len = std.num.parse_u64(header(head,"content-length")) ?? 0
+            offset = end+4
+        }
+        if offset+len > buffer.len() { continue }
+        if offset+len != buffer.len() { return }
+        let body = buffer.to_str_range(offset,buffer.len()) catch { std.Malformed { .. } => return }
+        if !equal_key(session_code(),access.key) { return }
+        let out = route_mobile(mut access,head,body).into_bytes()
+        let sent: u64 = 0
+        let sending = std.sys.Clock.now()
+        while sent < out.len() && std.sys.Clock.now()-sending < 8000000000 {
+            let wrote = std.sys.Net.send_from(fd,out,sent) catch { std.sys.IoError { .. } => { std.sys.Clock.sleep(std.time.millis(10)); continue } }
+            if wrote == 0 { break }
+            sent += wrote
+        }
+        return
+    }
+}
+
+priv fn companion(port: u64,books: bool,secure: bool) -> u8 needs { std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Random,std.sys.Process } {
+    if port < 1024 || port > 65535 { return 30 }
+    let dir = folder()
+    if dir.is_empty() || (try std.sys.Fs.make_dir_all(dir)).is_err() { return 31 }
+    let lock = std.sys.Fs.open("$dir/mobile.lock",.ReadWriteCreate) catch { std.sys.IoError { .. } => return 31 }
+    defer { let _ = try std.sys.Fs.close(move lock) }
+    if (try std.sys.Fs.lock(lock,.ExclusiveNonBlocking)).is_err() { return 33 }
+    delete_derived("$dir/mobile-error.txt")
+    delete_derived("$dir/mobile.key")
+    delete_derived("$dir/mobile.json")
+    let access = Access { key: mobile_key(),port,books }
+    if access.key.is_empty() { return 32 }
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001),port.to_u16())
+    let listener = std.sys.Net.listen(addr,std.sys.ListenOptions { reuse_addr: false,backlog: 8 }) catch { std.sys.IoError { .. } => return lease_problem(dir,33) }
+    defer std.sys.Net.close_quiet(move listener)
+    if (try std.sys.Net.set_nonblocking(listener,true)).is_err() { return 34 }
+    let pending = "$dir/mobile.pending"
+    if (try replace_text(pending,"starting")).is_err() { return 35 }
+    defer delete_derived(pending)
+    if !secure { return serve_local(dir,listener,mut access,"") }
+    let cli = serve_cli()
+    let host = serve_host(serve_read(cli,false)) ?? ""
+    if host.is_empty() { return lease_problem(dir,37) }
+    if (serve_info(serve_read(cli,true),host,port) ?? 2) != 0 { return lease_problem(dir,38) }
+    if !(std.sys.Fs.exists(pending) ?? false) { return 0 }
+    let .Some(child) = lease_target(cli,port) else { return lease_problem(dir,39) }
+    defer child.abort()
+    for _i in 0..10 {
+        if !(std.sys.Fs.exists(pending) ?? false) { return 0 }
+        if (child.wait_within(250000000) ?? .Some(.Code { code: 1 })) is .Some(_) { break }
+        let state = serve_info(serve_read(cli,true),host,port) ?? 2
+        if state == 2 { break }
+        if state == 1 { access.domain = host.clone(); return serve_local(dir,listener,mut access,cli) }
+    }
+    lease_problem(dir,39)
+}
+
+priv fn serve_local(dir: str,listener: std.os.Fd,mut access: Access,cli: str) -> u8
+    needs { std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Random,std.sys.Process } {
+    let file = "$dir/mobile.key"
+    let marker = "$dir/mobile.json"
+    let now = std.sys.Clock.wall().ns
+    let status = PhoneStatus { port: access.port,books: access.books,domain: access.domain.clone(),issued: now,updated: now }
+    if (try replace_text(marker,std.json.encode(status))).is_err() { return 35 }
+    defer delete_derived(marker)
+    if (try replace_text(file,access.key)).is_err() { return 35 }
+    defer delete_derived(file)
+    let began = std.sys.Clock.now()
+    delete_derived("$dir/mobile.pending")
+    let last = began
+    let route = began
+    let verify = began
+    while std.sys.Clock.now()-began < 3600000000000 {
+        if std.sys.Clock.now()-verify >= 300000000 {
+            if (std.sys.Fs.read_text(file) ?? "") != access.key { return 0 }
+            verify = std.sys.Clock.now()
+        }
+        if !cli.is_empty() && std.sys.Clock.now()-route > 30000000000 {
+            if (serve_info(serve_read(cli,true),access.domain,access.port) ?? 2) != 1 { return lease_problem(dir,39) }
+            route = std.sys.Clock.now()
+        }
+        if std.sys.Clock.now()-last > 3000000000 {
+            status.updated = std.sys.Clock.wall().ns
+            if (try replace_text(marker,std.json.encode(status))).is_err() { return 36 }
+            last = std.sys.Clock.now()
+        }
+        let fd = std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { .. } => { std.sys.Clock.sleep(std.time.millis(65)); continue } }
+        mobile_request(fd,mut access)
+        std.sys.Net.close_quiet(move fd)
+    }
+    0
+}
+
+test "companion accepts split frames and only unambiguous length and auth" {
+    let data = std.bytes.Bytes.new()
+    data.push_str("GET / HTTP/1.1\r\nHost: localhost:3846\r\n\r")
+    assert request_header_end(data,0) == std.u64.MAX
+    let n = data.len()
+    data.push_str("\nТекст")
+    assert request_header_end(data,n-3) == n-3
+    assert valid_headers("GET / HTTP/1.1\r\nHost: localhost:3846")
+    assert !valid_headers("PUT / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\ncontent-length: 1")
+    assert !valid_headers("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked")
+    assert !valid_headers("GET / HTTP/1.1\r\nHost: x\r\nAuthorization: A\r\nAuthorization: B")
+    assert private_host("example.node.ts.net:8443") && !private_host("a/b.ts.net") && !private_host("test.ts.net.example.org")
+}
+
+test "mobile forms decode Unicode, escape titles and require exact keys" {
+    assert form_field("q=%D1%8F+%26+i&rev=3","q") == "я & i"
+    assert !equal_key("","")
+    let lib = Library {}
+    assert add(mut lib,"https://example.org","<img>",true)
+    let page = web_links(PhonePage { data: lib,date: "2026-01-02" })
+    assert page.contains("&lt;img&gt;") && !page.contains("<img>")
+}
+
+priv fn session_code() -> str needs { std.sys.Fs,std.sys.Env } {
+    let dir = folder()
+    if dir.is_empty() { return "" }
+    let code = std.sys.Fs.read_text("$dir/mobile.key") ?? ""
+    if code.len() == 40 && std.enc.is_lower_hex(code) { code } else { "" }
+}

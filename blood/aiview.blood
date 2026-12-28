@@ -1,0 +1,136 @@
+namespace leaf
+
+@derive(Copy)
+pub enum AiAction { Setup, Paste, Remove, Preview, Select { index: u64 }, Grant, Disable, Rebuild }
+
+priv struct AiPanel {
+    has_key: bool = false
+    preview: bool = false
+    blocked: bool = false
+    roots: Vec<str> = []
+    grants: GoGrants = GoGrants {}
+}
+
+priv fn go_setup(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
+    let base = folder()
+    let view = reference_index(base)
+    let roots = if view.edition >= 2 { view.settings.roots.clone() } else { [] }
+    let retry = std.num.parse_i64(std.sys.Fs.read_text("$base/go-cooldown") ?? "") ?? 0
+    s.ai = AiPanel { roots,grants: go_load(base),has_key: go_pipe("status") == "ok",blocked: retry > std.sys.Clock.wall().ns }
+}
+
+priv fn ai_action(mut s: State,what: AiAction) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,ui.WindowHost } {
+    let base = folder()
+    if base.is_empty() { s.status = "Нет доступа к профилю"; return }
+    s.status = ""
+    match what {
+        .Setup => go_setup(mut s)
+        .Paste => {
+            let key = (ui.engine.host_clipboard_read(s.host) ?? "").trim()
+            if !go_key_valid(key) { s.status = "Скопируйте ключ OpenCode Go"; return }
+            if go_pipe("store $key") != "ok" { s.status = "Система не сохранила ключ"; return }
+            delete_derived("$base/go-cooldown")
+            delete_derived("$base/sites/retry-ai")
+            go_setup(mut s)
+            s.status = "Ключ сохранён в системном хранилище"
+        }
+        .Remove | .Disable => {
+            if !go_save(base,GoGrants {}) { s.status = "Не удалось отключить разбор"; return }
+            s.status = "Отправка новых фрагментов отключена"
+            if what is .Remove {
+                s.sites.translate = false
+                delete_derived("$base/translate-sites.txt")
+                s.status = if go_pipe("remove") == "ok" { "Ключ удалён и доступ отозван" } else { "Разбор выключен. Проверьте ключ в хранилище ОС." }
+            }
+            go_setup(mut s)
+        }
+        .Rebuild => {
+            if !s.books.stem.is_empty() { s.status = "Уже идёт разбор папок"; return }
+            if !go_load(base).enabled { s.status = "Сначала разрешите группировку"; return }
+            book_fields(mut s.books)
+            reset_records(mut s.books)
+            navigate(mut s,.Knowledge)
+            book_action(mut s,.Rebuild,0)
+        }
+        .Preview => {
+            if s.ai.preview { s.ai.grants = go_load(base) }
+            s.ai.preview = !s.ai.preview
+        }
+        .Select { index } => {
+            if index >= s.ai.roots.len() { return }
+            let path = s.ai.roots[index].clone()
+            let chosen: Vec<str> = []
+            let add = !go_approved(s.ai.grants,path)
+            for root in s.ai.grants.roots { if root != path { chosen.push(root.clone()) } }
+            if add { chosen.push(path) }
+            s.ai.grants.roots = move chosen
+            s.ai.preview = true
+            s.status = "Подтвердите выбранные папки"
+        }
+        .Grant => {
+            let view = reference_index(base)
+            if view.edition < 2 || view.settings.roots != s.ai.roots || !s.ai.has_key || !s.ai.preview {
+                go_setup(mut s)
+                s.status = "Список изменился. Проверьте папки ещё раз."
+                return
+            }
+            let next = GoGrants {}
+            for path in s.ai.roots { if go_approved(s.ai.grants,path) { next.roots.push(path.clone()) } }
+            next.enabled = !next.roots.is_empty()
+            if !go_save(base,next) { s.status = "Не удалось сохранить разрешения"; return }
+            delete_derived("$base/go-cooldown")
+            delete_derived("$base/sites/retry-ai")
+            go_setup(mut s)
+            s.status = if next.enabled { "Настройки сохранены. Обновите записи для разбора." } else { "Доступ отозван" }
+        }
+    }
+}
+
+priv fn ai_button(what: AiAction) -> Msg { .AI { what } }
+
+priv fn ai_settings(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,primary: ui.StyleId) {
+    let a = s.ai
+    let en = s.english
+    let card = v.style(ui.Style { bg: .Some(color_of(tints(s.data.theme).panel)),radius: 12.0 })
+    let label = if !a.has_key { tx(en,"Нет ключа","No key") } else if a.blocked { tx(en,"Проверьте ключ и лимит","Check key and quota") } else { tx(en,"Ключ сохранён","Key saved") }
+    pane(mut v,"grouping",ui.Box { h: .Fill,gap: 12.0 },|input| .Pane { input }) { mut v =>
+        v.row("provider",ui.Box { style: card,pad: ui.Insets.all(14.0),gap: 8.0,align: .Center }) { mut v =>
+            v.col("model",ui.Box { w: .Fill,gap: 4.0 }) { mut v =>
+                v.text("deepseek","DeepSeek V4.1 Flash 1214",ink)
+                v.text("state",label,dim)
+            }
+            if a.has_key { v.button_styled("remove",tx(en,"Удалить ключ","Delete key"),normal,ai_button(.Remove)) }
+            else { v.button_styled("paste",tx(en,"Вставить ключ","Paste key"),primary,ai_button(.Paste)) }
+        }
+        if a.has_key {
+            v.row("translation",ui.Box { gap: 8.0,h: .Fixed(42.0),align: .Center }) { mut v =>
+                v.text_box("label",tx(en,"Перевод описаний сайтов","Website description translation"),.Fill,.Fixed(24.0),ink)
+                v.button_box("toggle",if s.sites.translate { tx(en,"Вкл","On") } else { tx(en,"Выкл","Off") },.Fixed(92.0),.Fixed(34.0),if s.sites.translate { active } else { normal },.SiteTranslate)
+                v.describe_click_label(tx(en,"Отправка описаний в OpenCode Go","Send public descriptions to OpenCode Go"))
+            }
+            if !a.roots.is_empty() || a.grants.enabled {
+                v.row("group",ui.Box { gap: 8.0,align: .Center,h: .Fixed(42.0) }) { mut v =>
+                    let n = a.grants.roots.len()
+                    v.text_box("label",tx(en,"Автогруппировка записей","Group records automatically"),.Fill,.Fixed(24.0),ink)
+                    if a.grants.enabled { v.button_styled("disable",tx(en,"Отключить","Disable"),normal,ai_button(.Disable)) }
+                    v.button_styled("folders",if a.preview { tx(en,"Свернуть","Collapse") } else { tx(en,"Папки ($n)","Folders ($n)") },normal,ai_button(.Preview))
+                }
+                if a.preview {
+                    v.text("scope",tx(en,"В OpenCode Go уйдут названия и фрагменты выбранных файлов.","OpenCode Go receives titles and excerpts from selected folders."),dim)
+                    for i in 0..a.roots.len() {
+                        let root = a.roots[i]
+                        let on = go_approved(a.grants,root)
+                        v.row_ix(i,ui.Box { gap: 10.0,align: .Center }) { mut v =>
+                            v.col("path",ui.Box { w: .Fill }) { mut v => site_lines(mut v,root,std.num.max(120.0,workspace_width(v.width())-228.0),ink,14.0) }
+                            v.button_styled("choice",if on { tx(en,"Выбрано","Selected") } else { tx(en,"Выбрать","Choose") },if on { active } else { normal },ai_button(.Select { index: i }))
+                        }
+                    }
+                    v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+                        v.button_styled("grant",if a.grants.roots.is_empty() { tx(en,"Отозвать доступ","Revoke access") } else { tx(en,"Разрешить группировку","Allow grouping") },primary,ai_button(.Grant))
+                        if a.grants.enabled { v.button_styled("rebuild",tx(en,"Разобрать заново","Reindex"),normal,ai_button(.Rebuild)) }
+                    }
+                }
+            }
+        }
+    }
+}

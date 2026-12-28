@@ -1,0 +1,287 @@
+namespace leaf
+
+priv struct PhonePage {
+    english: bool = false
+    data: Library = Library {}
+    date: str
+    q: str = ""
+    mode: str = ""
+    start: u64 = 0
+    more: bool = false
+}
+
+priv fn web_page_style() -> str {
+    let c = blood_red()
+    let r = c >> 16
+    let g = (c >> 8) & 255
+    let b = c & 255
+    let css = r##"<style>
+:root{--accent:rgb(RED_CHANNELS)}
+*{box-sizing:border-box}html{background:#080709;color-scheme:dark}body{max-width:680px;margin:auto;padding:20px 18px 56px;color:#f7f1f2;font:16px/1.45 system-ui}
+header{display:flex;align-items:center;font-size:26px;font-weight:700;gap:8px;letter-spacing:-.7px;margin:6px 0 24px}header svg{width:30px;height:30px}
+small{color:var(--accent);font:13px monospace;letter-spacing:2px;margin:4px 0 0 4px}h2{font-size:18px;margin:28px 0 12px}
+form,article{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}article,input,textarea,button{padding:12px;border-radius:12px;border:1px solid #392e33;background:#151215;color:inherit;font:inherit;min-width:0}
+article{align-items:center}textarea{width:100%;min-height:180px;resize:vertical;line-height:1.55}input,a{flex:1}
+button{background:var(--accent);color:white;font-size:15px;line-height:20px;font-weight:640;min-height:44px;border:0;cursor:pointer}
+a{color:inherit;text-decoration:none;overflow-wrap:anywhere;min-width:0}span{display:block;color:#b9afb4;font-size:13px;margin-top:5px}
+p{color:var(--accent);overflow-wrap:anywhere}article form{margin:0}article button,button.alt{background:#202023;color:var(--accent)}
+nav{display:flex;gap:6px;flex-wrap:wrap}nav a{font-size:14px;min-height:44px;background:#1a171a;border:1px solid #342a2f;border-radius:12px;padding:12px 10px;text-align:center}
+a.on{border-color:var(--accent);background:#252528;color:var(--accent)}textarea:focus,input:focus,button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}button.full{flex:1 1 100%;text-align:left;background:#181419;color:inherit;overflow-wrap:anywhere}
+</style><header><svg aria-hidden="true" viewBox="0 0 32 32"><path fill="var(--accent)" d="M21.7 1.15C21.6 6.8 27.3 12.15 27.2 19.05C27.1 25.85 22.27 30.72 15.46 30.72C9.03 30.72 4.45 26.19 4.45 20.48C4.45 12.4 13.42 9.91 21.7 1.15Z"/><path fill="#10070c" d="M7.6 27.95Q10.6 21.67 19.75 9.86Q17.41 15.11 14.06 20.48Q17.35 18.59 22.55 18Q16.58 20.18 12.07 24.21Q10.84 26.29 9.78 29.35Z"/></svg>Leaf <small>BLOOD</small></header>"##
+    css.replace("RED_CHANNELS","$r,$g,$b")
+}
+
+priv fn web_nav(mode: str,books: bool,en: bool) -> str {
+    let nav = "<nav>"
+    for label in ["Закладки","Дневник","Записи"] {
+        let page = match label { "Дневник" => "journal","Записи" => "books",_ => "" }
+        if !books && page == "books" { continue }
+        let css = if mode == page || (mode == "bar" && page.is_empty()) { "on" } else { "" }
+        let path = if page.is_empty() { "/" } else { "/$page" }
+        let caption = match page { "journal" => tx(en,label,"Diary"),"books" => tx(en,label,"Records"),_ => tx(en,label,"Bookmarks") }
+        nav.push("<a class=\"$css\" href=\"$path\">$caption</a>")
+    }
+    nav.push("</nav>")
+    nav
+}
+
+priv fn web_footer(en: bool) -> str { tx(en,"<form method=post action=/logout><button class=alt>Выйти</button></form>","<form method=post action=/logout><button class=alt>Sign out</button></form>") }
+
+priv fn web_page_data(base: str,mut page: PhonePage) -> bool needs { std.sys.Fs } {
+    let path = "$base/library.db"
+    let catalog = Catalog {}
+    let ready = std.sys.Fs.exists(path) ?? true
+    if ready && (try compact_library(path,mut page.data,mut catalog)) is .Err { .. } { return false }
+    if !catalog.active {
+        if ready {
+            let .Ok { value: snapshot } = (try open_vault(path)) else { return false }
+            page.data = move snapshot
+        } else {
+            let .Some(snapshot) = legacy(base) else { return false }
+            page.data = snapshot.clone()
+        }
+    }
+    if page.mode == "journal" {
+        page.more = page.data.notes.len() > page.start+16
+        return true
+    }
+    let q = std.text.lower(page.q.trim())
+    let pins = page.mode == "bar"
+    if catalog.active {
+        let start = page.start
+        let ids: Vec<u64> = []
+        if q.is_empty() && pins { ids = pinned_matches(page.data) }
+        else if q.is_empty() && catalog.has_head {
+            ids = first_matches(catalog)
+            if (try project_inbox(path,page.data.revision,mut ids,start)).is_err() { return false }
+        } else {
+            if (try load_index(path,page.data.revision,mut catalog)).is_err() { return false }
+            ids = catalog_query(page.data,catalog,.Pins,if pins { 1u64 } else { 0u64 },q,"")
+        }
+        let take: Vec<u64> = []
+        for i in std.num.min(start,ids.len())..std.num.min(start+40,ids.len()) { take.push(ids[i]) }
+        if ids.len() > start+40 { page.more = true }
+        let cache = SearchCache {}
+        return (try fill_page(path,mut page.data,take,0,mut cache)).is_ok()
+    }
+    let rows: Vec<Link> = []
+    let index: u64 = 0
+    let ids = if pins { pinned_matches(page.data) } else { [] }
+    let n = if pins { ids.len() } else { page.data.links.len() }
+    for j in 0..n {
+        let i = if pins { full_index(page.data,ids[j]) } else { j }
+        if i >= page.data.links.len() || !matches(page.data.links[i],0,q,"") { continue }
+        if index >= page.start {
+            if rows.len() == 40 { page.more = true; break }
+            rows.push(page.data.links[i].clone())
+        }
+        index += 1
+    }
+    page.data.links = move rows
+    true
+}
+
+priv fn web_turns(page: PhonePage) -> str {
+    let en = page.english
+    if page.start == 0 && !page.more { return "" }
+    let step = if page.mode == "journal" { 16u64 } else { 40u64 }
+    let back = page.start-std.num.min(step,page.start)
+    let next = page.start+step
+    let q = html_escape(page.q)
+    let mode = page.mode
+    let day = page.date
+    let text = "<form method=post action=/find><input type=hidden name=q value=\"$q\"><input type=hidden name=mode value=\"$mode\"><input type=hidden name=date value=\"$day\">"
+    if page.start > 0 { text.push(tx(en,"<button class=alt name=start value=$back>Назад</button>","<button class=alt name=start value=$back>Back</button>")) }
+    if page.more { text.push(tx(en,"<button name=start value=$next>Далее</button>","<button name=start value=$next>Next</button>")) }
+    text.push("</form>")
+    text
+}
+
+priv fn web_journal(page: PhonePage) -> str {
+    let en = page.english
+    let date = page.date
+    let rev = page.data.revision
+    let text = html_escape(daily(page.data,date))
+    let body = tx(en,"<h2>Заметка за день</h2><form method=post action=/find><input type=hidden name=mode value=journal><input type=date name=date value=$date required><button class=alt>Открыть</button></form>","<h2>Daily note</h2><form method=post action=/find><input type=hidden name=mode value=journal><input type=date name=date value=$date required><button class=alt>Open</button></form>")
+    body.push(tx(en,"<form method=post action=/note><input type=hidden name=rev value=$rev><input type=hidden name=date value=$date><textarea aria-label=\"Текст заметки\" name=text>$text</textarea><button>Сохранить</button></form>","<form method=post action=/note><input type=hidden name=rev value=$rev><input type=hidden name=date value=$date><textarea aria-label=\"Note text\" name=text>$text</textarea><button>Save</button></form>"))
+    let n = page.data.notes.len()
+    if n > 0 { body.push(tx(en,"<h2>История</h2><form method=post action=/find><input type=hidden name=mode value=journal>","<h2>History</h2><form method=post action=/find><input type=hidden name=mode value=journal>")) }
+    for j in std.num.min(page.start,n)..std.num.min(n,page.start+16) {
+        let item = page.data.notes[n-1-j]
+        let day = item.date
+        let excerpt = html_escape(clip(item.body.trim(),140))
+        body.push("<button class=full name=date value=$day>$day<span>$excerpt</span></button>")
+    }
+    if n > 0 { body.push("</form>") }
+    body.push(web_turns(page))
+    body
+}
+
+priv fn web_links(page: PhonePage) -> str {
+    let en = page.english
+    let rev = page.data.revision
+    let mode = page.mode
+    let q = html_escape(page.q)
+    let token = "<input type=hidden name=rev value=$rev>"
+    let body = tx(en,"<h2>Добавить закладку</h2><form method=post action=/add>$token<input type=url name=url required placeholder=https:// aria-label=Адрес><button>Сохранить</button></form>","<h2>Add bookmark</h2><form method=post action=/add>$token<input type=url name=url required placeholder=https:// aria-label=Address><button>Save</button></form>")
+    let all = if mode == "bar" { "" } else { "on" }
+    let bar = if mode == "bar" { "on" } else { "" }
+    body.push(tx(en,"<nav aria-label=\"Фильтр закладок\"><a class=\"$all\" href=/>Все закладки</a><a class=\"$bar\" href=/bar>На Leaf Bar</a></nav>","<nav aria-label=\"Bookmark filters\"><a class=\"$all\" href=/>All bookmarks</a><a class=\"$bar\" href=/bar>On Leaf Bar</a></nav>"))
+    body.push(tx(en,"<form method=post action=/find><input type=hidden name=mode value=\"$mode\"><input name=q value=\"$q\" placeholder=Поиск aria-label=Поиск><button>Найти</button></form>","<form method=post action=/find><input type=hidden name=mode value=\"$mode\"><input name=q value=\"$q\" placeholder=Search aria-label=Search><button>Find</button></form>"))
+    for item in page.data.links {
+        if item.trashed || item.candidate || item.url != address(item.url) || item.url.is_empty() { continue }
+        let name = html_escape(clip(item.title,130))
+        let host = html_escape(item.url.split("/")[2])
+        let url = html_escape(item.url)
+        let pin = if item.pinned { tx(en,"Снять","Unpin") } else { tx(en,"Закрепить","Pin") }
+        let id = item.id
+        body.push("<article><a rel=\"noreferrer noopener\" href=\"$url\">$name<span>$host</span></a><form method=post action=/pin>$token<input type=hidden name=id value=$id><input type=hidden name=mode value=\"$mode\"><button>$pin</button></form></article>")
+    }
+    if page.data.links.is_empty() { body.push(tx(en,"<span>Здесь пока нет закладок</span>","<span>No bookmarks yet</span>")) }
+    body.push(web_turns(page))
+    body
+}
+
+priv fn web_books(base: str,query: str,key: str,en: bool) -> str needs { std.sys.Fs } {
+    let view = reference_index(base)
+    let q = html_escape(query)
+    let body = tx(en,"<h2>Поиск в записях и документах</h2><form method=post action=/books><input name=q value=\"$q\" placeholder=Запрос required><button>Найти</button></form>","<h2>Search records and documents</h2><form method=post action=/books><input name=q value=\"$q\" placeholder=Search required><button>Find</button></form>")
+    if !key.is_empty() {
+        let id = phone_doc_id(key,view.generation)
+        if id == 0 { return tx(en,"<p>Документ изменился. Повторите поиск.</p>","<p>Document changed. Search again.</p>") }
+        let .Ok { value: db } = (try bsqlite.Database.open(index_file(base,view.generation))) else { return tx(en,"<p>Индекс занят</p>","<p>Index busy</p>") }
+        defer bsqlite.Database.close(move db)
+        let .Ok { value: row } = (try read_reference(mut db,id)) else { return tx(en,"<p>Нет документа</p>","<p>Document unavailable</p>") }
+        let (title,article) = row
+        let label = html_escape(phone_title(title))
+        let block = html_escape(article)
+        body.push("<h2>$label</h2><pre>$block</pre>")
+        return body
+    }
+    if query.trim().is_empty() { return body }
+    let result = search_references(base,view.generation,query.trim())
+    if !result.ok || result.hits.is_empty() { body.push(html_escape(notice(en,result.message))); return body }
+    for hit in result.hits {
+        let title = html_escape(phone_title(hit.label))
+        let piece = html_escape(hit.piece)
+        if hit.day.is_empty() {
+            let code = phone_doc_key(view.generation,hit.id)
+            body.push("<form method=post action=/books><input type=hidden name=q value=\"$q\"><button class=full name=key value=\"$code\">$title<span>$piece</span></button></form>")
+        } else {
+            let day = hit.day
+            body.push("<form method=post action=/find><input type=hidden name=mode value=journal><button class=full name=date value=\"$day\">$title<span>$piece</span></button></form>")
+        }
+    }
+    body
+}
+
+priv fn web_conflict(input: str,en: bool) -> str {
+    let body = tx(en,"<p>Запись изменилась. Откройте свежую версию и проверьте правки.</p>","<p>This entry changed. Open the latest version and review your changes.</p>")
+    let draft = html_escape(form_field(input,"text"))
+    if !draft.is_empty() { body.push(tx(en,"<h2>Ваш текст</h2><textarea readonly>$draft</textarea>","<h2>Your text</h2><textarea readonly>$draft</textarea>")) }
+    body.push(tx(en,"<nav><a href=/journal>Дневник</a><a href=/>Закладки</a></nav>","<nav><a href=/journal>Diary</a><a href=/>Bookmarks</a></nav>"))
+    response("409 Conflict",mobile_page(body,en),"")
+}
+
+priv fn web_change(base: str,path: str,input: str,en: bool) -> str needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    let rev = std.num.parse_u64(form_field(input,"rev")) ?? std.u64.MAX
+    if rev == std.u64.MAX { return web_conflict(input,en) }
+    let ready = std.sys.Fs.exists("$base/library.db") ?? true
+    if path == "/note" {
+        let day = form_field(input,"date")
+        if !valid_day(day) || !input.contains("text=") { return response("400 Bad Request",tx(en,"Проверьте дату","Check the date"),"") }
+        let raw = normalize_note(form_field(input,"text"))
+        let .Some(data) = api_snapshot(base) else { return web_conflict(input,en) }
+        let prior = daily(data,day)
+        let expected = if ready { phone_revision("$base/library.db") ?? std.u64.MAX } else { data.revision }
+        if expected != rev || raw.trim().is_empty() && !prior.trim().is_empty() { return web_conflict(input,en) }
+        if raw != prior {
+            let saved = save_one(DayEdit { date: day.clone(),original: prior.clone(),body: raw.clone() })
+            if saved.revision == 0 { return web_conflict(input,en) }
+            if !saved.markdown { return response("200 OK",mobile_page(tx(en,"<p>Записано в библиотеку. Проверьте копию Markdown.</p><a href=/journal>Дневник</a>","<p>Saved to library. Check the Markdown copy.</p><a href=/journal>Diary</a>"),en),"") }
+        }
+        return response("303 See Other","","Location: /journal?day=$day\r\n")
+    }
+    let url = form_field(input,"url")
+    let id = std.num.parse_u64(form_field(input,"id")) ?? 0
+    if path == "/add" && address(url).is_empty() || path == "/pin" && id == 0 { return response("400 Bad Request",tx(en,"Проверьте адрес","Check the address"),"") }
+    if ready {
+        let op = if path == "/add" { ChangeOne { revision: rev,original: url.clone(),action: .Collect } } else { ChangeOne { revision: rev,id,action: .Pin } }
+        if save_item(op) == 0 { return web_conflict(input,en) }
+    } else {
+        let .Some(lib) = legacy(base) else { return web_conflict(input,en) }
+        if lib.revision != rev { return web_conflict(input,en) }
+        if path == "/add" {
+            if !add(mut lib,url,"",false) { return response("400 Bad Request",tx(en,"Проверьте адрес","Check the address"),"") }
+        } else {
+            let slot = full_index(lib,id)
+            if slot >= lib.links.len() || !front_visible(lib.links[slot]) { return web_conflict(input,en) }
+            lib.links[slot].pinned = !lib.links[slot].pinned
+            lib.links[slot].batch = 0
+            lib.links[slot].pin_batch = 0
+            normalize_order(mut lib)
+        }
+        if !store(mut lib) { return web_conflict(input,en) }
+    }
+    let next = if form_field(input,"mode") == "bar" { "/bar" } else { "/" }
+    response("303 See Other","","Location: $next\r\n")
+}
+
+priv fn phone_revision(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    vault_header(mut db)?.meta.revision
+}
+
+priv fn mobile_web(path: str,input: str,post: bool,books: bool) -> str needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    let en = english_ui()
+    let base = folder()
+    if base.is_empty() { return response("503 Unavailable",tx(en,"Ошибка чтения","Read error"),"") }
+    if post && (path == "/pin" || path == "/add" || path == "/note") { return web_change(base,path,input,en) }
+    let day = today()
+    let page = PhonePage { date: day.clone(),english: en }
+    if path == "/books" && books {
+        page.mode = "books"
+        page.q = clip(form_field(input,"q"),1200)
+    } else if post && path == "/find" {
+        page.mode = form_field(input,"mode")
+        if !page.mode.is_empty() && page.mode != "journal" && page.mode != "bar" { return response("400 Bad Request",tx(en,"Нет раздела","Unknown section"),"") }
+        page.q = clip(form_field(input,"q"),1200)
+        page.start = std.num.min(std.num.parse_u64(form_field(input,"start")) ?? 0,5000000)
+        let date = form_field(input,"date")
+        if valid_day(date) { page.date = date.clone() }
+    } else if !post && (path == "/journal" || path.starts_with("/journal?day=")) {
+        page.mode = "journal"
+        if path.len() > 13 && valid_day(path[13..path.len()]) { page.date = path[13..path.len()].clone() }
+    } else if !post && path == "/bar" { page.mode = "bar" }
+    else if post || path != "/" { return response("404 Not Found",tx(en,"Нет страницы","Page not found"),"") }
+    let body = web_nav(page.mode,books,en)
+    if page.mode == "books" { body.push(web_books(base,page.q,form_field(input,"key"),en)) }
+    else {
+        if !web_page_data(base,mut page) { return response("503 Unavailable",tx(en,"Библиотека занята. Повторите открытие.","Library busy. Try again."),"") }
+        body.push(if page.mode == "journal" { web_journal(page) } else { web_links(page) })
+    }
+    body.push(web_footer(en))
+    response("200 OK",mobile_page(body,en),"")
+}

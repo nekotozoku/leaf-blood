@@ -1,0 +1,265 @@
+namespace leaf
+
+// COM interfaces live only during one snapshot or one explicit action.
+// Never keep driver pointers in a view or rely on row indices across refreshes.
+@repr(C) @derive(Copy)
+pub struct PropVariant { header: u64 = 0,value: u64 = 0,extra: u64 = 0 }
+
+priv struct OutputDevice { id: str, name: str }
+priv struct Channel {
+    id: str = ""
+    name: str = ""
+    level: u32 = 0
+    muted: bool = false
+    active: bool = false
+}
+priv struct Mixer {
+    device: str = ""
+    outputs: Vec<OutputDevice> = []
+    master: Channel = Channel {}
+    apps: Vec<Channel> = []
+    result: bool = false
+}
+
+priv struct ChangeSound {
+    device: str = ""
+    channel: str = ""
+    set_output: bool = false
+    mute: bool = false
+    percentage: u32 = 101
+}
+
+priv fn com_free(obj: u64) needs { std.Unsafe, Ole } {
+    if obj != 0 { let _ = Ole.free_data(word(word(obj,0),2),obj) }
+}
+
+priv fn com_string(p: u64) -> str needs { std.Unsafe } {
+    if p == 0 { return "" }
+    let text: Vec<u16> = []
+    let chars = std.ffi.Ptr.from_raw<u16>(p)
+    for i in 0..8192 {
+        let c = chars.read_at(i)
+        if c == 0 { return std.sys.utf16_slice_to_utf8(text) ?? "" }
+        text.push(c)
+    }
+    ""
+}
+
+priv fn audio_string(obj: u64,slot: u64) -> str needs { std.Unsafe, Ole } {
+    let ptr = Tick {}
+    if Ole.audio_value(word(word(obj,0),slot),obj,mut ptr) < 0 || ptr.value == 0 { return "" }
+    defer Ole.task_free(ptr.value)
+    com_string(ptr.value)
+}
+
+priv fn audio_number(obj: u64,slot: u64) -> u64 needs { std.Unsafe, Ole } {
+    let number = Tick {}
+    if Ole.audio_value(word(word(obj,0),slot),obj,mut number) < 0 { return 0 }
+    number.value
+}
+
+priv fn audio_object(obj: u64,slot: u64,index: u32) -> u64 needs { std.Unsafe, Ole } {
+    let ptr = Tick {}
+    if Ole.audio_item(word(word(obj,0),slot),obj,index,mut ptr) < 0 { return 0 }
+    ptr.value
+}
+
+priv fn audio_cast(obj: u64,iid: Guid) -> u64 needs { std.Unsafe, Ole } {
+    let ptr = Tick {}
+    if Ole.audio_cast(word(word(obj,0),0),obj,iid,mut ptr) < 0 { return 0 }
+    ptr.value
+}
+
+priv fn output_name(device: u64) -> str needs { Ole, std.Unsafe } {
+    let props = audio_object(device,4,0)
+    if props == 0 { return "" }
+    defer com_free(props)
+    let key = [0xa45c254eu32,0x4efddf1c,0xd1672080,0xe050a846,14]
+    let value = PropVariant {}
+    if Ole.audio_property(word(word(props,0),5),props,key,mut value) < 0 { return "" }
+    defer { let _ = Ole.clear_variant(mut value) }
+    if value.header & 65535 != 31 { return "" }
+    com_string(value.value)
+}
+
+priv fn list_outputs(provider: u64,mut mixer: Mixer) needs { Ole,std.Unsafe } {
+    let ptr = Tick {}
+    if Ole.audio_devices(word(word(provider,0),3),provider,0,1,mut ptr) < 0 || ptr.value == 0 { return }
+    let list = ptr.value
+    defer com_free(list)
+    for i in 0..std.num.min(128,audio_number(list,3)) {
+        let dev = audio_object(list,4,i.to_u32())
+        if dev == 0 { continue }
+        let id = audio_string(dev,5)
+        let name = output_name(dev)
+        com_free(dev)
+        if id.is_empty() { continue }
+        if name.is_empty() { let n = i+1; name = "Выход $n" }
+        mixer.outputs.push(OutputDevice { id: move id,name: move name })
+    }
+}
+
+// This is the Windows 11 policy interface used by the old Leaf bar.
+// Only use it after a user chooses an enumerated device. Keep calls on
+// the communications role separate from the desktop output.
+priv fn set_output(id: str) -> bool needs { Ole,std.Unsafe } {
+    let cls = Guid { a: 0x870af99c,b: 0x4f9e171d,c: 0xc92b0cf43de60daf }
+    let iid = Guid { a: 0xf8679f50,b: 0x41cf850a,c: 0xc89002290f43729c }
+    let ptr = Tick {}
+    if id.is_empty() || Ole.instance(cls,0,1,iid,mut ptr) < 0 || ptr.value == 0 { return false }
+    let obj = ptr.value
+    defer com_free(obj)
+    let method = word(word(obj,0),13)
+    if Ole.choose_device(method,obj,wide(id),0) < 0 { return false }
+    Ole.choose_device(method,obj,wide(id),1) >= 0
+}
+
+priv fn read_channel(obj: u64,master: bool,mut channel: Channel) -> bool needs { Ole,std.Unsafe } {
+    let vt = word(obj,0)
+    let level = Scalar {}
+    let muted = Tick {}
+    if Ole.level(word(vt,if master { 9 } else { 4 }),obj,mut level) < 0 { return false }
+    if Ole.muted(word(vt,if master { 15 } else { 6 }),obj,mut muted) < 0 { return false }
+    channel.level = (std.num.clamp(level.value,0.0,1.0)*100.0+0.5).to_u32()
+    channel.muted = muted.value != 0
+    true
+}
+
+priv fn sound_target(change: ChangeSound,device: str,id: str) -> bool {
+    !change.set_output && !device.is_empty() && change.device == device && !id.is_empty() &&
+    change.channel == id && (change.mute || change.percentage <= 100)
+}
+
+priv fn apply_sound(obj: u64,master: bool,change: ChangeSound,mut channel: Channel) -> bool needs { Ole,std.Unsafe } {
+    let vt = word(obj,0)
+    if change.mute {
+        if Ole.toggle_mute(word(vt,if master { 14 } else { 5 }),obj,if channel.muted { 0 } else { 1 },0) < 0 { return false }
+    } else {
+        if change.percentage > 100 { return false }
+        let ratio = change.percentage.to_f32()/100.0
+        if Ole.set_level(word(vt,if master { 7 } else { 3 }),obj,ratio,0) < 0 { return false }
+    }
+    read_channel(obj,master,mut channel)
+}
+
+priv fn read_session(ctrl: u64,change: ChangeSound,mut mixer: Mixer) needs { Ole,Desk,Win,std.Unsafe } {
+    let state = audio_number(ctrl,3)
+    if state > 1 { return }
+    let details = audio_cast(ctrl,Guid { a: 0xbfb7ff88,b: 0x4fc97239,c: 0x6d9cbe50c907a28f })
+    if details == 0 { return }
+    defer com_free(details)
+    let pid = audio_number(details,14).to_u32()
+    let id = audio_string(details,13)
+    if id.is_empty() { return }
+    let volume = audio_cast(ctrl,Guid { a: 0x87ce5498,b: 0x44e568d6,c: 0xd883f87ea46d1592 })
+    if volume == 0 { return }
+    defer com_free(volume)
+    let name = if pid == 0 { "Системные звуки" } else { app_name(process_path(pid)) }
+    if name.is_empty() { name = "Приложение $pid" }
+    let channel = Channel { id: move id,name: move name,active: state == 1 }
+    if !read_channel(volume,false,mut channel) { return }
+    if sound_target(change,mixer.device,channel.id) { mixer.result = apply_sound(volume,false,change,mut channel) }
+    mixer.apps.push(move channel)
+}
+
+priv fn audio_provider() -> u64 needs { Ole } {
+    let cls = Guid { a: 0xbcde0395,b: 0x467ce52f,c: 0x2e69919257c43d8e }
+    let iid = Guid { a: 0xa95664d2,b: 0x4f359614,c: 0xe61736b68dde46a7 }
+    let ptr = Tick {}
+    if Ole.instance(cls,0,1,iid,mut ptr) < 0 { return 0 }
+    ptr.value
+}
+
+priv fn default_output(provider: u64) -> u64 needs { Ole,std.Unsafe } {
+    let ptr = Tick {}
+    if Ole.default_device(word(word(provider,0),4),provider,0,1,mut ptr) < 0 { return 0 }
+    ptr.value
+}
+
+priv fn audio_service(device: u64,iid: Guid) -> u64 needs { Ole,std.Unsafe } {
+    let ptr = Tick {}
+    if Ole.open_device(word(word(device,0),3),device,iid,1,0,mut ptr) < 0 { return 0 }
+    ptr.value
+}
+
+priv fn read_mixer(change: ChangeSound) -> Mixer needs { Ole,Win,Desk,std.Unsafe } {
+    let mixer = Mixer {}
+    let provider = audio_provider()
+    if provider == 0 { return mixer }
+    defer com_free(provider)
+    list_outputs(provider,mut mixer)
+    if change.set_output {
+        for entry in mixer.outputs {
+            if entry.id == change.device { mixer.result = set_output(entry.id); break }
+        }
+    }
+    let device = default_output(provider)
+    if device == 0 { return mixer }
+    defer com_free(device)
+    mixer.device = audio_string(device,5)
+    let master = audio_service(device,Guid { a: 0x5cdf2c82,b: 0x4546841e,c: 0x9a227840f70c2297 })
+    if master != 0 {
+        let ch = Channel { name: "Общая громкость",id: "master",active: true }
+        if read_channel(master,true,mut ch) {
+            if sound_target(change,mixer.device,ch.id) { mixer.result = apply_sound(master,true,change,mut ch) }
+            mixer.master = move ch
+        }
+        com_free(master)
+    }
+    let manager = audio_service(device,Guid { a: 0x77aa99a0,b: 0x484f1bd6,c: 0x6f9b9a4c652cc78b })
+    if manager == 0 { return mixer }
+    defer com_free(manager)
+    let list = audio_number(manager,5)
+    if list == 0 { return mixer }
+    defer com_free(list)
+    for i in 0..std.num.min(200,audio_number(list,3)) {
+        let ctrl = audio_object(list,4,i.to_u32())
+        if ctrl == 0 { continue }
+        read_session(ctrl,change,mut mixer)
+        com_free(ctrl)
+    }
+    mixer
+}
+
+test "audio refresh and stale sessions cannot issue changes" {
+    let cmd = ChangeSound { device: "device",channel: "session",percentage: 26 }
+    assert !sound_target(ChangeSound {},"device","master")
+    assert !sound_target(cmd,"stale","session")
+    assert !sound_target(cmd,"device","other")
+    assert sound_target(cmd,"device","session")
+}
+
+priv fn probe_mixer() -> u8 needs { Win,Desk,Ole,std.Unsafe,std.sys.Stdio } {
+    if Ole.init(0) < 0 { return 81 }
+    defer Ole.end()
+    let snapshot = read_mixer(ChangeSound {})
+    let outputs = snapshot.outputs.len()
+    let sessions = snapshot.apps.len()
+    let master = !snapshot.master.id.is_empty()
+    let active = false
+    let named: u64 = 0
+    for device in snapshot.outputs {
+        if device.id == snapshot.device { active = true }
+        if !device.name.starts_with("Выход ") { named += 1 }
+    }
+    if (try std.sys.Stdio.write_out("outputs=$outputs named=$named sessions=$sessions default=$active master=$master\n")).is_err() { return 82 }
+    if snapshot.result { return 83 }
+    0
+}
+
+priv fn mixer_benchmark() -> u8 needs { Win,Desk,Ole,std.Unsafe,std.sys.Stdio } {
+    if Ole.init(0) < 0 { return 81 }
+    defer Ole.end()
+    let start = Desk.uptime_ms()
+    for i in 0..151 {
+        let reading = read_mixer(ChangeSound {})
+        if reading.result { return 83 }
+        if i%25 != 0 { continue }
+        let count = Tick {}
+        if Desk.handle_count(std.u64.MAX,mut count) == 0 { return 84 }
+        let ms = Desk.uptime_ms()-start
+        let handles = count.value
+        if (try std.sys.Stdio.write_out("sample=$i handles=$handles time_ms=$ms\n")).is_err() { return 82 }
+    }
+    0
+}

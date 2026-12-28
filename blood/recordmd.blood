@@ -1,0 +1,187 @@
+namespace leaf
+
+priv struct ProseRun {
+    text: str
+    art: TextArt = .Plain
+    wiki: bool = false
+    target: u64 = std.u64.MAX
+    line: u64 = 0
+    width: f32 = 0.0
+}
+
+priv fn prose_text(mut runs: Vec<ProseRun>,text: str) {
+    for chunk in segment_line(text) {
+        runs.push(ProseRun { text: text[chunk.from..chunk.to].clone(),art: chunk.art })
+    }
+}
+
+// Read links from the index. Markup cannot launch files, arbitrary schemes or HTML.
+priv fn prose_links(text: str,card: RecordCard) -> Vec<ProseRun> {
+    let runs: Vec<ProseRun> = []
+    let pos: u64 = 0
+    let start: u64 = 0
+    while pos < text.len() {
+        let at = text.find_from("[",pos) ?? text.len()
+        if at+1 >= text.len() { break }
+        let wiki = text.byte(at+1) == 91
+        let close = text.find_from(if wiki { "]]" } else { "](" },at+1) ?? text.len()
+        if close >= text.len() { break }
+        let end = if wiki { close+1 } else { text.find_from(")",close+2) ?? text.len() }
+        if end >= text.len() { break }
+        let name = text[at+(if wiki { 2u64 } else { 1u64 })..close].clone()
+        let label = name.clone()
+        let index = std.u64.MAX
+        if wiki {
+            let parts = name.split("|")
+            let key = parts[0].split("#")[0].trim()
+            label = parts[parts.len()-1].clone()
+            for i in 0..card.wiki.len() { if card.wiki[i] == key { index = i; break } }
+        } else {
+            let target = text[close+2..end].clone()
+            let key = address(target)
+            if label.is_empty() { label = target.clone() }
+            for i in 0..card.urls.len() { if card.urls[i].url == key { index = i; break } }
+        }
+        let stop = if at > start && text.byte(at-1) == 33 { at-1 } else { at }
+        if start < stop { prose_text(mut runs,text[start..stop]) }
+        runs.push(ProseRun { text: move label,wiki,target: index })
+        pos = end+1
+        start = pos
+    }
+    if start < text.len() { prose_text(mut runs,text[start..text.len()]) }
+    runs
+}
+
+priv fn prose_face(run: ProseRun,level: u32,italic: u8) -> ui.Font {
+    let size: f32 = if run.art is .Mono { 14.0 } else if level == 1 { 24.0 } else if level == 2 { 20.0 } else if level != 0 { 17.0 } else { 15.0 }
+    ui.Font.sized(size,if run.art is .Em { italic } else if level != 0 || run.art is .Strong || run.target != std.u64.MAX { 17 } else { 16 })
+}
+
+priv fn render_paragraph(mut v: ui.View<Msg>,runs: Vec<ProseRun>,width: f32,level: u32,italic: u8,weak: bool,t: Tints) {
+    let chunks: Vec<ProseRun> = []
+    let used = 0.0
+    let line: u64 = 0
+    let height: f32 = if level > 0 { 34.0 } else { 24.0 }
+    for run in runs {
+        let face = prose_face(run,level,italic)
+        let extra: f32 = if run.art is .Mono { 10.0 } else { 0.0 }
+        let pos: u64 = 0
+        while pos < run.text.len() {
+            let room = width-used-extra
+            let end = run.text.len()
+            if v.measure_text(run.text[pos..end],face) > room {
+                let left = pos
+                let right = end
+                while left+1 < right {
+                    let mid = std.text.floor_char_boundary(run.text,(left+right)/2)
+                    if mid <= left { break }
+                    if v.measure_text(run.text[pos..mid],face) <= room { left = mid }
+                    else { right = mid }
+                }
+                let space = left
+                while space > pos && run.text.byte(space-1) != 32 { space -= 1 }
+                if space == pos && used > 0.0 { line += 1; used = 0.0; continue }
+                end = if space > pos { space } else if left > pos { left } else { run.text.next_grapheme(pos) }
+            }
+            let piece = run.text[pos..end].clone()
+            let w = v.measure_text(piece,face)+extra
+            chunks.push(ProseRun { text: move piece,line,width: w,art: run.art,wiki: run.wiki,target: run.target })
+            pos = end
+            used += w
+            if end < run.text.len() { line += 1; used = 0.0 }
+        }
+    }
+    let from: u64 = 0
+    for j in 0..line+1 {
+        let first = from
+        while from < chunks.len() && chunks[from].line == j { from += 1 }
+        v.row_ix(j,ui.Box { h: .Fixed(height),align: .Center }) { mut v =>
+            for k in first..from {
+                let r = chunks[k]
+                let font = prose_face(r,level,italic)
+                let mono = r.art is .Mono
+                let link = r.target != std.u64.MAX
+                let color = color_of(if link || level == 2 { t.accent_hover } else if weak { t.dim } else { t.ink })
+                v.col_ix(k,ui.Box { w: .Fixed(r.width),h: .Fixed(height) }) { mut v =>
+                    if mono { fill_mark(mut v,ui.Rect.new(0.0,0.0,r.width,height),color_of(t.hover),4.0) }
+                    paint_word(mut v,r.text,ui.Rect.new(if mono { 5.0 } else { 0.0 },0.0,r.width+24.0,height),font,color)
+                    if r.art is .Strike { fill_mark(mut v,ui.Rect.new(0.0,height/2.0,r.width,1.0),color,0.0) }
+                }
+                if link {
+                    v.on_click(.Book { what: if r.wiki { .Wiki } else { .Link },index: r.target })
+                    v.describe_click_label(r.text)
+                }
+                v.describe(0,r.text)
+            }
+        }
+    }
+}
+
+priv fn record_has_title(line: str,title: str) -> bool {
+    if heading_level(line) == 1 || line == title { return true }
+    let plain = line.replace("**","").replace("__","").trim()
+    let level = heading_level(plain)
+    if level == 0 { return plain == title }
+    level == 1 || plain[level.to_u64()+1..plain.len()].trim() == title
+}
+
+priv fn render_record(mut v: ui.View<Msg>,s: State) {
+    let b = s.books
+    let doc = b.doc
+    let t = tints(s.data.theme)
+    let w = std.num.max(120.0,workspace_width(v.width())-117.0)
+    let fenced = b.batch > 0 && code_before(b.article,b.lines[b.batch].start)
+    let top: u64 = 0
+    while top < b.lines.len() {
+        let line = b.lines[top]
+        if !b.article[line.start..line.end].trim().is_empty() { break }
+        top += 1
+    }
+    if b.batch == 0 && top < b.lines.len() {
+        let line = b.lines[top]
+        let first = b.article[line.start..line.end].trim()
+        let titled = record_has_title(first,doc.title)
+        for i in top..std.num.min(top+80,b.lines.len()) {
+            if titled { break }
+            let row = b.lines[i]
+            let text = b.article[row.start..row.end].trim()
+            if fence_line(text) { break }
+            if text.starts_with("# ") && text[2..text.len()].trim() == doc.title { titled = true }
+        }
+        if !titled {
+            v.col("title",ui.Box { w: .Fill }) { mut v => render_paragraph(mut v,[ProseRun { text: doc.title.clone() }],w,1,s.italic,false,t) }
+        }
+    }
+    for j in std.num.max(top,b.batch)..std.num.min(b.batch+80,b.lines.len()) {
+        let row = b.lines[j]
+        let raw = b.article[row.start..row.end].clone()
+        if fence_line(raw) { fenced = !fenced; continue }
+        let line = if fenced { raw.replace("\t","    ") } else { raw.trim() }
+        let level = if fenced { 0u32 } else { heading_level(line) }
+        let quote = !fenced && line.starts_with("> ")
+        let bullet = !fenced && (line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ "))
+        let task = bullet && (line.starts_with("- [x] ") || line.starts_with("- [X] ") || line.starts_with("- [ ] "))
+        let done = task && line.byte(3) != 32
+        let skip = if task { 6u64 } else if bullet || quote { 2u64 } else if level > 0 { level.to_u64()+1 } else { 0u64 }
+        let runs: Vec<ProseRun> = if fenced { [ProseRun { text: line.clone(),art: .Mono }] } else { prose_links(line[skip..line.len()],doc) }
+        v.row_ix(j,ui.Box { w: .Fill,gap: 9.0,pad: ui.Insets.xy(if quote { 14.0 } else { 0.0 },if level > 0 { 5.0 } else { 0.0 }) }) { mut v =>
+            if line.is_empty() { v.spacer("blank",.Fill,.Fixed(7.0)) }
+            else if !fenced && (line == "---" || line == "***") {
+                let rule = v.style(ui.Style { bg: .Some(color_of(t.line)) })
+                v.rect("break",ui.Box { w: .Fill,h: .Fixed(1.0),style: rule })
+            } else {
+                if bullet {
+                    v.col("bullet",ui.Box { w: .Fixed(12.0),h: .Fixed(24.0) }) { mut v =>
+                        if task {
+                            fill_mark(mut v,ui.Rect.new(0.0,6.0,12.0,12.0),color_of(if done { t.accent } else { t.dim }),3.0)
+                            if !done { fill_mark(mut v,ui.Rect.new(1.0,7.0,10.0,10.0),color_of(t.panel),2.0) }
+                        } else { fill_mark(mut v,ui.Rect.new(3.0,9.0,6.0,6.0),color_of(t.accent),3.0) }
+                    }
+                }
+                v.col("body",ui.Box { w: .Fill }) { mut v =>
+                    render_paragraph(mut v,runs,w-(if bullet || quote { 28.0 } else { 0.0 }),level,s.italic,quote || done,t)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,112 @@
+namespace leaf
+
+// Reproduce the old Leaf 256-component sketch. Words and their first
+// twelve Unicode trigrams contribute two signed counts. No model or
+// network is involved. The bytes are compatible with the legacy i8 BLOB.
+priv fn sketch_term(mut counts: Vec<f32>,token: str,weight: f32) {
+    let a: u64 = 0xcbf29ce484222325
+    let b: u64 = 0x84222325cbf29ce4
+    for i in 0..token.len() {
+        let c = token.byte(i).to_u64()
+        a = (a ^ c).wrapping_mul(0x100000001b3)
+        b = (b ^ (c << 4)).wrapping_mul(0x100000001b3)
+    }
+    counts[a & 255] += if ((a >> 32) & 1) == 0 { weight } else { -weight }
+    counts[b & 255] += if ((b >> 32) & 1) == 0 { weight*0.5 } else { -weight*0.5 }
+}
+
+priv fn lexical_tokens(text: str,limit: u64) -> Vec<str> {
+    let words: Vec<str> = []
+    if limit == 0 { return words }
+    let body = std.text.lower(text)
+    let begin = std.u64.MAX
+    let count: u64 = 0
+    for (i,c) in body.char_indices() {
+        if std.text.is_alphanumeric(c) {
+            if begin == std.u64.MAX { begin = i }
+            count += 1
+        } else if begin != std.u64.MAX {
+            if count >= 2 { words.push(body[begin..i].clone()) }
+            if words.len() >= limit { return words }
+            begin = std.u64.MAX
+            count = 0
+        }
+    }
+    if begin != std.u64.MAX && count >= 2 { words.push(body[begin..body.len()].clone()) }
+    words
+}
+
+priv fn text_sketch(text: str) -> Vec<u8> {
+    let counts = Vec.filled<f32>(256,0.0)
+    let cuts = Vec.with_capacity<u64>(15)
+    for word in lexical_tokens(text,400) {
+        sketch_term(mut counts,word,1.5)
+        cuts.clear()
+        for (i,_c) in word.char_indices() {
+            cuts.push(i)
+            if cuts.len() >= 15 { break }
+        }
+        if cuts.len() < 4 { continue }
+        if cuts.len() < 15 { cuts.push(word.len()) }
+        for i in 3..cuts.len() { sketch_term(mut counts,word[cuts[i-3]..cuts[i]],0.7) }
+    }
+    let total: f32 = 0.0
+    for v in counts { total += v*v }
+    if total <= 0.0 { return [] }
+    let norm = std.f32.sqrt(total)
+    let raw = Vec.with_capacity<u8>(256)
+    for v in counts {
+        let signed = std.num.clamp(std.f32.round(v/norm*127.0).to_i32(),-127,127)
+        raw.push((if signed < 0 { signed+256 } else { signed }).to_u8())
+    }
+    raw
+}
+
+priv fn signed_byte(b: u8) -> i32 {
+    if b >= 128 { b.to_i32()-256 } else { b.to_i32() }
+}
+
+priv fn sketch_score(a: [u8],b: [u8]) -> i32 {
+    if a.len() != 256 || b.len() != 256 { return 0 }
+    let sum: i32 = 0
+    for i in 0..256 { sum += signed_byte(a[i])*signed_byte(b[i]) }
+    sum
+}
+
+priv fn prefix_query(tokens: Vec<str>) -> str {
+    let query = ""
+    let seen = Set.new<str>()
+    for token in tokens {
+        if token.len() > 96 || !seen.insert(token.clone()) { continue }
+        if !query.is_empty() { query.push(" OR ") }
+        query.push("\"$token\"*")
+    }
+    query
+}
+
+test "Leaf i8 feature vectors preserve Unicode word and trigram positions" {
+    let actual = text_sketch("Лист Leaf")
+    let expected = Vec.filled<u8>(256,0)
+    expected[12] = 16
+    expected[41] = 189
+    expected[49] = 225
+    expected[52] = 240
+    expected[79] = 31
+    expected[90] = 225
+    expected[100] = 222
+    expected[164] = 34
+    expected[172] = 240
+    expected[212] = 16
+    expected[213] = 189
+    expected[240] = 31
+    assert actual == expected
+    assert text_sketch("ЛИСТ / LEAF") == expected && text_sketch("+ / я !").is_empty()
+    let same = sketch_score(actual,expected)
+    assert same > 15500 && same < 16700
+    let related = text_sketch("листочек")
+    let different = text_sketch("телефон")
+    assert sketch_score(actual,related) > sketch_score(actual,different)
+    let words = lexical_tokens("Кириллица, 02: проект Проект / +",16)
+    assert words.len() == 4
+    assert prefix_query(words) == r#""кириллица"* OR "02"* OR "проект"*"#
+}

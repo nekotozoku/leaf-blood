@@ -1,0 +1,326 @@
+namespace leaf
+
+@repr(C) @derive(Copy)
+pub struct Screen {
+    size: u32 = 40
+    bounds: Bounds = Bounds {}
+    work: Bounds = Bounds {}
+    flags: u32 = 0
+}
+
+@derive(std.Json,Copy,Eq)
+priv struct DeskOptions {
+    marks: IconRules = IconRules {}
+    mods: u32 = 3
+    key: u32 = 76
+    keep_in_taskbar: bool = false
+    dismiss_on_blur: bool = false
+    reserve: bool = false
+    autoscale: bool = false
+    apps: bool = true
+    tray_icons: bool = true
+    tray_limit: u32 = 5
+    terminal: u32 = 0
+    hidden_tools: u32 = 0
+    launcher: bool = false
+    caps: bool = true
+    top: bool = false
+    scale: u32 = 150
+    auto_hide: bool = true
+}
+
+@repr(C) @derive(Copy)
+pub struct MouseWatch { size: u32 = 24, flags: u32 = 2, hwnd: u64, hover: u32 = 0, pad: u32 = 0 }
+
+priv struct Hover {
+    marks: IconRules = IconRules {}
+    english: bool = false
+    camera: u32 = 0
+    recent_shot: bool = false
+    keyboard: bool = false
+    anchor: u64 = std.u64.MAX
+    outside: bool = false
+    ink: InkDrop = InkDrop {}
+    icons: Vec<u64> = []
+    icon_stamp: str = ""
+    into: bool = false
+    gap: u64 = std.u64.MAX
+    spare: bool = false
+    extra: u64 = 0
+    alerts: u32 = 0
+    undo: bool = false
+    slot: u64 = std.u64.MAX
+    drag: u64 = std.u64.MAX
+    crossed: bool = false
+    press_x: u64 = 0
+    press_y: u64 = 0
+    tool: u32 = 0
+    entered: u64 = 0
+    flash: u64 = 0
+    pulse: bool = false
+    motion: bool = true
+}
+
+pub extern service Desk {
+    fn join_input(from: u32,to: u32,attach: i32) -> i32 = "AttachThreadInput"
+    fn raise_window(hwnd: u64) -> i32 = "BringWindowToTop"
+    fn known_item(id: Guid,flags: u32,token: u64,iid: Guid,mut item: Tick) -> i32 = "SHGetKnownFolderItem"
+    fn known_path(id: Guid,flags: u32,token: u64,mut path: Tick) -> i32 = "SHGetKnownFolderPath"
+    fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
+    fn parse_item(@ptr path: [u16],ctx: u64,mut item: Tick,flags: u32,attrs: u64) -> i32 = "SHParseDisplayName"
+    fn item_icon(item: u64,attrs: u32,@ptr mut buf: [u64],size: u32,flags: u32) -> u64 = "SHGetFileInfoW"
+    @indirect fn load_shortcut(fp: u64,obj: u64,@ptr path: [u16],mode: u32) -> i32
+    @indirect fn link_text(fp: u64,obj: u64,@ptr mut buf: [u16],n: i32) -> i32
+    @indirect fn link_path(fp: u64,obj: u64,@ptr mut buf: [u16],n: i32,data: u64,flags: u32) -> i32
+    @indirect fn bind_handler(fp: u64,obj: u64,ctx: u64,id: Guid,iid: Guid,mut result: Tick) -> i32
+    @indirect fn next_item(fp: u64,obj: u64,count: u32,mut result: Tick,mut got: Tick) -> i32
+    @indirect fn item_text(fp: u64,obj: u64,what: u32,mut result: Tick) -> i32
+    @c_symbol("leaf_LaunchKeys") fn key_proc() -> std.ffi.CFn<u64>
+    @c_symbol("leaf_CapsKeys") fn caps_proc() -> std.ffi.CFn<u64>
+    @c_symbol("leaf_KeyLoop") fn key_loop() -> std.ffi.CFn<u64>
+    @c_symbol("leaf_LaunchWindow") fn launch_proc() -> std.ffi.CFn<u64>
+    fn hook_keys(id: i32,cb: u64,module: u64,thread: u32) -> u64 = "SetWindowsHookExW"
+    fn unhook_keys(handle: u64) -> i32 = "UnhookWindowsHookEx"
+    fn next_key(handle: u64,code: i32,msg: u64,data: u64) -> u64 = "CallNextHookEx"
+    fn key_thread(attrs: u64,stack: u64,cb: u64,owner: u64,flags: u32,mut id: Tick) -> u64 = "CreateThread"
+    fn thread_post(id: u32,msg: u32,wp: u64,lp: u64) -> i32 = "PostThreadMessageW"
+    fn accept_folders(hwnd: u64,enabled: i32) = "DragAcceptFiles"
+    fn query_folder(handle: u64,index: u32,@ptr mut buf: [u16],size: u32) -> u32 = "DragQueryFileW"
+    fn finish_folder(handle: u64) = "DragFinish"
+    fn focus_info(thread: u32,mut info: LayoutFocus) -> i32 = "GetGUIThreadInfo"
+    fn drag_escape(key: i32) -> i16 = "GetAsyncKeyState"
+    fn disks() -> u32 = "GetLogicalDrives"
+    fn disk_type(@ptr name: [u16]) -> u32 = "GetDriveTypeW"
+    fn display_mode(@ptr name: [u16],setting: u32,@ptr mut devmode: [i32]) -> i32 = "EnumDisplaySettingsW"
+    fn next_class(parent: u64,after: u64,@ptr cls: [u16],title: u64) -> u64 = "FindWindowExW"
+    fn find_next(parent: u64,after: u64,cls: u64,@ptr title: [u16]) -> u64 = "FindWindowExW"
+    fn minimized(hwnd: u64) -> i32 = "IsIconic"
+    fn maximized(hwnd: u64) -> i32 = "IsZoomed"
+    fn metric(which: i32) -> i32 = "GetSystemMetrics"
+    fn alpha(hwnd: u64,key: u32,opacity: u8,flags: u32) -> i32 = "SetLayeredWindowAttributes"
+    fn load_cursor(module: u64,name: u64) -> u64 = "LoadCursorW"
+    fn set_cursor(icon: u64) -> u64 = "SetCursor"
+    fn flush() -> i32 = "DwmFlush"
+    fn blit(to: u64,x: i32,y: i32,w: i32,h: i32,from: u64,a: i32,b: i32,op: u32) -> i32 = "BitBlt"
+    fn dib_bits(dc: u64,bmp: u64,start: u32,count: u32,@ptr mut pixels: [u8],@ptr mut info: [u32],mode: u32) -> i32 = "GetDIBits"
+    fn start_png(mut token: Tick,@ptr input: [u64],output: u64) -> i32 = "GdiplusStartup"
+    fn stop_png(token: u64) = "GdiplusShutdown"
+    fn to_png(bitmap: u64,palette: u64,mut image: Tick) -> i32 = "GdipCreateBitmapFromHBITMAP"
+    fn save_png(image: u64,@ptr path: [u16],mut encoder: Guid,options: u64) -> i32 = "GdipSaveImageToFile"
+    fn free_png(image: u64) -> i32 = "GdipDisposeImage"
+    fn icon_thumbnail(image: u64,w: u32,h: u32,mut thumb: Tick,callback: u64,extra: u64) -> i32 = "GdipGetImageThumbnail"
+    fn icon_pixel(image: u64,x: i32,y: i32,mut argb: Tick) -> i32 = "GdipBitmapGetPixel"
+    fn open_png(@ptr path: [u16],mut image: Tick) -> i32 = "GdipCreateBitmapFromFile"
+    fn from_png(image: u64,mut bitmap: Tick,background: u32) -> i32 = "GdipCreateHBITMAPFromBitmap"
+    fn bitmap_width(image: u64,mut value: Tick) -> i32 = "GdipGetImageWidth"
+    fn bitmap_height(image: u64,mut value: Tick) -> i32 = "GdipGetImageHeight"
+    @c_symbol("leaf_SnipWindow") fn snip_proc() -> std.ffi.CFn<u64>
+    @c_symbol("leaf_PanelWindow") fn panel_proc() -> std.ffi.CFn<u64>
+    fn message_id(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW"
+    fn set_theme(hwnd: u64,@ptr theme: [u16],extra: u64) -> i32 = "SetWindowTheme"
+    @c_symbol("leaf_QuickShell") fn quick_proc() -> std.ffi.CFn<u64>
+    fn is_child(parent: u64,child: u64) -> i32 = "IsChild"
+    fn gui_objects(process: u64,flags: u32) -> u32 = "GetGuiResources"
+    fn to_client(hwnd: u64,mut pt: Tick) -> i32 = "ScreenToClient"
+    @c_symbol("leaf_IconStrip") fn icon_strip() -> std.ffi.CFn<u64>
+    fn subclass(hwnd: u64,cb: u64,id: u64,data: u64) -> i32 = "SetWindowSubclass"
+    fn next_proc(hwnd: u64,msg: u32,wp: u64,lp: u64) -> u64 = "DefSubclassProc"
+    fn pen(style: i32,width: i32,ink: u32) -> u64 = "CreatePen"
+    fn start_path(dc: u64,x: i32,y: i32,old: u64) -> i32 = "MoveToEx"
+    fn draw_path(dc: u64,x: i32,y: i32) -> i32 = "LineTo"
+    fn stretch_mode(dc: u64,mode: i32) -> i32 = "SetStretchBltMode"
+    fn resize_bitmap(dest: u64,x: i32,y: i32,w: i32,h: i32,src: u64,a: i32,b: i32,sw: i32,sh: i32,op: u32) -> i32 = "StretchBlt"
+    fn child(hwnd: u64,id: i32) -> u64 = "GetDlgItem"
+    fn common(mut data: Tick) -> i32 = "InitCommonControlsEx"
+    fn tool(hwnd: u64,msg: u32,wp: u64,mut info: NativeTip) -> u64 = "SendMessageW"
+    fn current_pid() -> u32 = "GetCurrentProcessId"
+    fn make_event(attrs: u64,manual: i32,init: i32,@ptr name: [u16]) -> u64 = "CreateEventW"
+    fn open_event(access: u32,inherit: i32,@ptr name: [u16]) -> u64 = "OpenEventW"
+    fn signal_event(ev: u64) -> i32 = "SetEvent"
+    fn watch_tree(@ptr root: [u16],recursive: i32,mask: u32) -> u64 = "FindFirstChangeNotificationW"
+    fn reset_watch(event: u64) -> i32 = "FindNextChangeNotification"
+    fn close_watch(event: u64) -> i32 = "FindCloseChangeNotification"
+    fn wait_event(ev: u64,timeout: u32) -> u32 = "WaitForSingleObject"
+    fn wait_any(n: u32,@ptr handles: [u64],all: i32,timeout: u32) -> u32 = "WaitForMultipleObjects"
+    fn confirm(hwnd: u64,@ptr body: [u16],@ptr title: [u16],flags: u32) -> i32 = "MessageBoxW"
+    fn appbar(action: u32,mut data: AppBarData) -> u64 = "SHAppBarMessage"
+    fn dpi_mode(ctx: u64) -> i32 = "SetProcessDpiAwarenessContext"
+    fn dpi_at(monitor: u64,kind: u32,mut x: Tick,mut y: Tick) -> i32 = "GetDpiForMonitor"
+    fn dpi_window(hwnd: u64) -> u32 = "GetDpiForWindow"
+    fn mod_handle(@ptr name: [u16]) -> u64 = "GetModuleHandleW"
+    fn resolve(lib: u64,@ptr name: [u8]) -> u64 = "GetProcAddress"
+    @indirect fn count_alerts(fp: u64,mut key: Tick,kind: u64,scope: u64,mut stamp: Tick,@ptr mut buf: [u32],mut bytes: Tick) -> i32
+    fn layouts(len: i32,@ptr mut ids: [u64]) -> i32 = "GetKeyboardLayoutList"
+    fn locale(lang: u32,field: u32,@ptr mut name: [u16],len: i32) -> i32 = "GetLocaleInfoW"
+    fn shortcut(count: u32,@ptr inputs: [u64],size: i32) -> u32 = "SendInput"
+    fn bin_status(root: u64,mut info: RecycleInfo) -> i32 = "SHQueryRecycleBinW"
+    fn confirm_empty(hwnd: u64,root: u64,flags: u32) -> i32 = "SHEmptyRecycleBinW"
+    fn terminal(hwnd: u64,@ptr action: [u16],@ptr path: [u16],@ptr args: [u16],cwd: u64,show: i32) -> u64 = "ShellExecuteW"
+    fn system_dir(@ptr mut buf: [u16],len: u32) -> u32 = "GetSystemDirectoryW"
+    fn handle_count(process: u64,mut count: Tick) -> i32 = "GetProcessHandleCount"
+    fn adapters(family: u32,flags: u32,reserved: u64,base: u64,mut bytes: Tick) -> u32 = "GetAdaptersAddresses"
+    fn wifi_open(version: u32,reserved: u64,mut chosen: Tick,mut handle: Tick) -> u32 = "WlanOpenHandle"
+    fn wifi_close(handle: u64,reserved: u64) -> u32 = "WlanCloseHandle"
+    fn wifi_interfaces(handle: u64,reserved: u64,mut list: Tick) -> u32 = "WlanEnumInterfaces"
+    fn wifi_available(handle: u64,guid: u64,flags: u32,reserved: u64,mut list: Tick) -> u32 = "WlanGetAvailableNetworkList"
+    fn wifi_free(ptr: u64) = "WlanFreeMemory"
+    fn uptime_ms() -> u64 = "GetTickCount64"
+    fn set_run(root: u64,@ptr key: [u16],@ptr name: [u16],kind: u32,@ptr value: [u16],size: u32) -> i32 = "RegSetKeyValueW"
+    fn delete_run(root: u64,@ptr key: [u16],@ptr name: [u16]) -> i32 = "RegDeleteKeyValueW"
+    fn reg_open(root: u64,@ptr key: [u16],options: u32,rights: u32,mut out: Tick) -> i32 = "RegOpenKeyExW"
+    fn reg_close(key: u64) -> i32 = "RegCloseKey"
+    fn reg_enum(key: u64,index: u32,@ptr mut name: [u16],len: u32) -> i32 = "RegEnumKeyW"
+    fn reg_str(key: u64,path: u64,@ptr field: [u16],flags: u32,kind: u64,@ptr mut buf: [u16],mut size: Tick) -> i32 = "RegGetValueW"
+    fn reg_num(key: u64,path: u64,@ptr field: [u16],flags: u32,kind: u64,mut buf: Tick,mut size: Tick) -> i32 = "RegGetValueW"
+    fn reg_bytes(key: u64,path: u64,@ptr field: [u16],flags: u32,kind: u64,@ptr mut buf: [u8],mut size: Tick) -> i32 = "RegGetValueW"
+    fn parse_guid(@ptr text: [u16],mut guid: Guid) -> i32 = "CLSIDFromString"
+    fn icon_rect(@ptr id: [u64],mut rect: Bounds) -> i32 = "Shell_NotifyIconGetRect"
+    fn png_icon(@ptr bytes: [u8],length: u32,icon: i32,version: u32,w: i32,h: i32,flags: u32) -> u64 = "CreateIconFromResourceEx"
+    fn top_window(hwnd: u64) -> u64 = "GetTopWindow"
+    fn relative(hwnd: u64,what: u32) -> u64 = "GetWindow"
+    fn visible(hwnd: u64) -> i32 = "IsWindowVisible"
+    fn cloaked(hwnd: u64,attr: u32,mut out: Tick,size: u32) -> i32 = "DwmGetWindowAttribute"
+    fn window_pid(hwnd: u64,mut pid: Tick) -> u32 = "GetWindowThreadProcessId"
+    fn query_process(flags: u32,inherit: i32,pid: u32) -> u64 = "OpenProcess"
+    fn image_name(proc: u64,flags: u32,@ptr mut out: [u16],mut len: Tick) -> i32 = "QueryFullProcessImageNameW"
+    fn get_icon(hwnd: u64,msg: u32,wp: u64,lp: u64,flags: u32,ms: u32,mut out: Tick) -> u64 = "SendMessageTimeoutW"
+    fn class_icon(hwnd: u64,index: i32) -> u64 = "GetClassLongPtrW"
+    fn file_info(@ptr file: [u16],attrs: u32,@ptr mut buf: [u64],size: u32,flags: u32) -> u64 = "SHGetFileInfoW"
+    fn duplicate_icon(icon: u64) -> u64 = "CopyIcon"
+    fn destroy_icon(icon: u64) -> i32 = "DestroyIcon"
+    fn watch(mut data: MouseWatch) -> i32 = "TrackMouseEvent"
+    fn capture(hwnd: u64) -> u64 = "SetCapture"
+    fn ungrab() -> i32 = "ReleaseCapture"
+    fn stop_timer(hwnd: u64,id: u64) -> i32 = "KillTimer"
+    fn ellipse(dc: u64, x: i32,y: i32,r: i32,b: i32) -> i32 = "Ellipse"
+    fn stock(id: i32) -> u64 = "GetStockObject"
+    fn rounded(dc: u64,x: i32,y: i32,r: i32,b: i32,w: i32,h: i32) -> i32 = "RoundRect"
+    fn notify(op: u32, data: u64) -> i32 = "Shell_NotifyIconW"
+    fn cursor(mut pos: Tick) -> i32 = "GetCursorPos"
+    fn on_display(hwnd: u64, fallback: u32) -> u64 = "MonitorFromWindow"
+    fn monitor(pt: u64, fallback: u32) -> u64 = "MonitorFromPoint"
+    fn details(handle: u64, mut info: Screen) -> i32 = "GetMonitorInfoW"
+    fn front() -> u64 = "GetForegroundWindow"
+    fn rect(hwnd: u64, mut bounds: Bounds) -> i32 = "GetWindowRect"
+    fn thread(hwnd: u64, pid: u64) -> u32 = "GetWindowThreadProcessId"
+    fn language(thread: u32) -> u64 = "GetKeyboardLayout"
+    fn by_class(@ptr cls: [u16], name: u64) -> u64 = "FindWindowW"
+    fn mode(dc: u64, id: i32) -> i32 = "SetMapMode"
+    fn world(dc: u64, w: i32, h: i32, prev: u64) -> i32 = "SetWindowExtEx"
+    fn origin(dc: u64,x: i32,y: i32,prev: u64) -> i32 = "SetViewportOrgEx"
+    fn viewport(dc: u64, w: i32, h: i32, prev: u64) -> i32 = "SetViewportExtEx"
+}
+
+priv fn desk_options() -> DeskOptions needs { std.sys.Fs,std.sys.Env } {
+    let dir = folder()
+    if dir.is_empty() { return DeskOptions {} }
+    let opts = std.json.decode<DeskOptions>(std.sys.Fs.read_text("$dir/desktop.json") ?? "") ?? DeskOptions {}
+    if opts.scale != 100 && opts.scale != 125 && opts.scale != 150 && opts.scale != 175 && opts.scale != 200 { opts.scale = 150 }
+    opts.tray_limit = std.num.min(99u32,opts.tray_limit)
+    if !allowed_shortcut(Shortcut { mods: opts.mods,key: opts.key }) { opts.mods = 3; opts.key = 76 }
+    opts
+}
+
+priv fn remember(opts: DeskOptions) -> bool needs { std.sys.Fs,std.sys.Env } {
+    let dir = folder()
+    if dir.is_empty() { return false }
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    (try replace_text("$dir/desktop.json",std.json.encode(opts))).is_ok()
+}
+
+// NOTIFYICONDATAW on Win64. The icon is a shared resource owned by the module.
+priv fn tray(hwnd: u64, op: u32) -> bool needs { Desk, Win, Ole, std.Unsafe } {
+    let ptr = Ole.alloc(64,976)
+    if ptr == 0 { return false }
+    defer { let _ = Ole.free(ptr) }
+    put(ptr,0,976)
+    put(ptr,1,hwnd)
+    put(ptr,2,1 | (7u64 << 32))
+    put(ptr,3,0x8062)
+    put(ptr,4,Win.icon(Win.module(0),1,1,16,16,0x8000))
+    let text = std.ffi.MutPtr.from_raw<u16>(ptr+40)
+    let chars = wide("Leaf · Закладки, Дневник, Записи")
+    for i in 0..chars.len() { text.write_at(i,chars[i]) }
+    Desk.notify(op,ptr) != 0
+}
+
+priv fn screen_at(point: u64) -> Screen needs { Desk } {
+    let info = Screen {}
+    let _ = Desk.details(Desk.monitor(point,1),mut info)
+    info
+}
+
+priv fn full_cover(box: Bounds, screen: Bounds) -> bool {
+    screen.right > screen.left && screen.bottom > screen.top &&
+    box.left <= screen.left && box.top <= screen.top && box.right >= screen.right && box.bottom >= screen.bottom
+}
+
+priv fn fullscreen(screen: Screen) -> bool needs { Desk, Win } {
+    let app = Desk.front()
+    if app == 0 || app == Desk.by_class(wide("Progman"),0) || app == Desk.by_class(wide("WorkerW"),0) { return false }
+    if Win.get_attr(app,-16) & 0x00c00000 != 0 { return false }
+    let b = Bounds {}
+    Desk.rect(app,mut b) != 0 && full_cover(b,screen.bounds)
+}
+
+priv fn layout_label() -> str needs { Desk } {
+    let id = focused_layout() & 1023
+    match id {
+        25 => "RU", 9 => "EN", 34 => "UK", 7 => "DE", 12 => "FR", 10 => "ES", 8 => "EL",
+        16 => "IT", 21 => "PL", 17 => "JA", 4 => "ZH", 31 => "TR", 13 => "HE", _ => "ЯЗ"
+    }
+}
+
+priv fn pixels(logical: i32, scale: u32) -> i32 { logical * scale.to_i32() / 100 }
+
+priv fn capacity(area: Bounds, scale: u32) -> u64 {
+    std.num.clamp(((area.right-area.left)*100/scale.to_i32()-rail_grid(0,0,0,0).width-16)/46,0,8).to_u64()
+}
+
+test "scaled bar on a secondary display with negative coordinates" {
+    let area = Bounds { left: -1280, right: 0, bottom: 960 }
+    assert capacity(area,125) == 8 && pixels(56,125) == 70
+    assert full_cover(area,area)
+    assert !full_cover(Bounds { left: -1280, right: 0, bottom: 900 },area)
+}
+
+priv fn round_box(dc: u64,x: i32,y: i32,w: i32,h: i32,r: i32,ink: u32) needs { Win, Desk } {
+    let brush = Win.brush(ink)
+    let last = Win.select(dc,brush)
+    let pen = Win.select(dc,Desk.stock(8))
+    if r >= w { let _ = Desk.ellipse(dc,x,y,x+w,y+h) }
+    else { let _ = Desk.rounded(dc,x,y,x+w,y+h,r,r) }
+    let _ = Win.select(dc,pen)
+    let _ = Win.select(dc,last)
+    let _ = Win.delete(brush)
+}
+
+priv fn move_pin(mut lib: Library, src: str, dest: str) -> bool {
+    let source: u64 = 0
+    let target: u64 = 0
+    for item in lib.links {
+        if !item.pinned || item.trashed { continue }
+        if item.url == src { source = item.id }
+        if item.url == dest { target = item.id }
+    }
+    source != 0 && target != 0 && move_reference(mut lib.order,source,target)
+}
+
+test "drag preserves hidden entries and moves visible pins in order" {
+    let lib = Library {}
+    for i in 0..4 { assert add(mut lib,"https://example.org/$i","",i != 1) }
+    assert move_pin(mut lib,"https://example.org/0","https://example.org/3")
+    assert lib.order == [3u64,4,1] && lib.links[0].url.ends_with("/0") && lib.links[1].url.ends_with("/1")
+}
+
+priv fn windows_motion() -> bool needs { Win } {
+    let enabled = Bounds {}
+    Win.work(0x1042,0,mut enabled,0) == 0 || enabled.left != 0
+}
+
+priv fn animations() -> bool needs { Win,std.sys.Env,std.sys.Fs } {
+    if !windows_motion() { return false }
+    let path = folder()
+    let cache = std.json.decode<Panel>(std.sys.Fs.read_text("$path/panel.json") ?? "") ?? Panel { stamp: 0 }
+    cache.motion
+}

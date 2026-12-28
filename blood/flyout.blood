@@ -1,0 +1,354 @@
+namespace leaf
+
+// All menu actions are resolved against the original pin ID after the popup
+// closes. No URLs, window titles or screen coordinates are passed to a child.
+priv struct CommandRow {
+    icon: u64 = 0
+    code: u32
+    caption: str
+    glyph: str
+    key: str = ""
+    checked: bool = false
+    disabled: bool = false
+    divider: bool = false
+}
+
+priv struct BarMenu {
+    overflow: Vec<Badge> = []
+    right_down: bool = false
+    english: bool = false
+    hwnd: u64 = 0
+    pin: u64 = 0
+    root: u32 = 100
+    page: u32 = 100
+    previous: Vec<u32> = []
+    heading: str = ""
+    options: DeskOptions = DeskOptions {}
+    tray: bool = false
+    hidden: bool = false
+    autohide: bool = false
+    recent: bool = false
+    left: bool = false
+    right: bool = false
+    rows: Vec<CommandRow> = []
+    hot: u64 = std.u64.MAX
+    down: u64 = std.u64.MAX
+    origin: i32 = 0
+    anchor: Bounds = Bounds {}
+    work: Bounds = Bounds {}
+    x: i32 = 0
+    y: i32 = 0
+    height: i32 = 0
+    scale: u32 = 100
+    start: u64 = 0
+    motion: bool = false
+}
+
+priv fn command_list(menu: BarMenu,page: u32) -> Vec<CommandRow> needs { Desk,Win } {
+    let list: Vec<CommandRow> = []
+    if menu.root == 109 {
+        let start = (page-109).to_u64()*12
+        let end = std.num.min(start+12,menu.overflow.len())
+        for i in start..end {
+            let item = menu.overflow[i]
+            list.push(CommandRow { code: (i-start+1).to_u32(),caption: badge_tip(item),glyph: "",icon: item.icon })
+        }
+        if end < menu.overflow.len() { list.push(CommandRow { code: page+1,caption: tx(menu.english,"Ещё","More"),glyph: "",divider: true }) }
+        return list
+    }
+    if page == 101 {
+        list.push(CommandRow { code: 27,caption: tx(menu.english,"Открыть в Brave","Open in Brave"),glyph: "" })
+        list.push(CommandRow { code: 57,caption: tx(menu.english,"Показать в библиотеке","Show in library"),glyph: "" })
+            list.push(CommandRow { code: 28,caption: tx(menu.english,"Скопировать адрес","Copy URL"),glyph: "" })
+            list.push(CommandRow { code: 32,caption: tx(menu.english,"Изменить ссылку","Edit link"),glyph: "" })
+        if menu.left { list.push(CommandRow { code: 55,caption: tx(menu.english,"Переместить влево","Move left"),glyph: "",divider: true }) }
+        if menu.right { list.push(CommandRow { code: 56,caption: tx(menu.english,"Переместить вправо","Move right"),glyph: "",divider: !menu.left }) }
+        list.push(CommandRow { code: 20,caption: tx(menu.english,"Снять с панели","Unpin"),glyph: "" })
+        list.push(CommandRow { code: 29,caption: tx(menu.english,"В корзину Leaf","Move to trash"),glyph: "" })
+        list.push(CommandRow { code: 100,caption: tx(menu.english,"Все команды Leaf Bar","Bar commands"),glyph: "",divider: true })
+    } else if page == 106 {
+        list.push(CommandRow { code: 47,caption: tx(menu.english,"Выделить область","Select region"),glyph: "" })
+        list.push(CommandRow { code: 48,caption: tx(menu.english,"Снять экран под курсором","Capture display under cursor"),glyph: "" })
+        list.push(CommandRow { code: 49,caption: tx(menu.english,"Копировать локальную ссылку","Copy local link"),glyph: "",disabled: !menu.recent,divider: true })
+        list.push(CommandRow { code: 50,caption: tx(menu.english,"Копировать картинку","Copy image"),glyph: "",disabled: !menu.recent })
+        list.push(CommandRow { code: 51,caption: tx(menu.english,"Копировать путь к файлу","Copy file path"),glyph: "",disabled: !menu.recent })
+        list.push(CommandRow { code: 52,caption: tx(menu.english,"Открыть снимок","Open screenshot"),key: tx(menu.english,"Shift + клик","Shift + click"),glyph: "",disabled: !menu.recent })
+        list.push(CommandRow { code: 53,caption: tx(menu.english,"Папка снимков","Screenshots folder"),glyph: "" })
+    } else {
+        list.push(CommandRow { code: 61,caption: tx(menu.english,"Поиск программ","Find apps"),glyph: "",key: if menu.options.launcher { "Win" } else { "" } })
+        list.push(CommandRow { code: 54,caption: tx(menu.english,"Закладки","Bookmarks"),glyph: "" })
+        list.push(CommandRow { code: 59,caption: tx(menu.english,"Дневник","Diary"),glyph: "" })
+        list.push(CommandRow { code: 58,caption: tx(menu.english,"Записи","Records"),glyph: "" })
+        list.push(CommandRow { code: 5,caption: tx(menu.english,"Настройки","Settings"),glyph: "" })
+        list.push(CommandRow { code: 60,caption: tx(menu.english,"Панель управления","Control Panel"),glyph: "",divider: true })
+        list.push(CommandRow { code: 17,caption: tx(menu.english,"Диспетчер задач","Task Manager"),glyph: "" })
+    }
+    list
+}
+
+priv fn menu_heading(m: BarMenu) -> str {
+    if m.root == 109 { return tx(m.english,"Значки трея","Tray icons") }
+    match m.page {
+        101 | 102 => m.heading.clone()
+        106 => tx(m.english,"Снимки экрана","Screenshots")
+        _ => "Leaf Bar"
+    }
+}
+
+priv fn menu_height(rows: Vec<CommandRow>) -> i32 {
+    let height: i32 = 54
+    for row in rows { height += if row.divider { 45 } else { 36 } }
+    height
+}
+
+priv fn menu_width(m: BarMenu) -> i32 { if m.page == 100 { 238 } else { 318 } }
+
+priv fn menu_hit(m: BarMenu,x: i32,y: i32) -> u64 {
+    if x < 8 || x >= menu_width(m)-8 || y < 5 { return std.u64.MAX }
+    if m.page != m.root && y < 43 { return m.rows.len() }
+    let top: i32 = if m.page == 100 { 8 } else { 46 }
+    for i in 0..m.rows.len() {
+        if m.rows[i].divider { top += 9 }
+        if y >= top && y < top+36 && !m.rows[i].disabled { return i }
+        top += 36
+    }
+    std.u64.MAX
+}
+
+priv fn menu_text(dc: u64,font: u64,txt: str,x: i32,right: i32,y: i32,ink: u32,align: u32) needs { Win } {
+    let area = Bounds { left: x,top: y,right,bottom: y+36 }
+    let _ = Win.select(dc,font)
+    let _ = Win.ink(dc,ink)
+    let _ = Win.text(dc,wide(txt),-1,mut area,0x8824|align)
+}
+
+priv fn paint_menu(m: BarMenu) -> bool needs { Win,Desk } {
+    let width = pixels(menu_width(m),m.scale)
+    let height = pixels(m.height,m.scale)
+    let screen = Win.get_dc(0)
+    if screen == 0 { return false }
+    let dc = Win.buffer(screen)
+    let bitmap = Win.bitmap(screen,width,height)
+    let _ = Win.release_dc(0,screen)
+    if dc == 0 || bitmap == 0 {
+        if dc != 0 { let _ = Win.free_dc(dc) }
+        if bitmap != 0 { let _ = Win.delete(bitmap) }
+        return false
+    }
+    let prev = Win.select(dc,bitmap)
+    let _ = Desk.mode(dc,8)
+    let _ = Desk.world(dc,menu_width(m),m.height,0)
+    let _ = Desk.viewport(dc,width,height,0)
+    let _ = Win.bg(dc,1)
+    let face = Win.font(-15,0,0,0,450,0,0,0,1,0,0,5,0,wide("Leaf Sans"))
+    let title = Win.font(-16,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans SemiBold"))
+    let hint = Win.font(-13,0,0,0,450,0,0,0,1,0,0,5,0,wide("Leaf Sans"))
+    let symbol = Win.font(-17,0,0,0,400,0,0,0,1,0,0,5,0,wide("Segoe Fluent Icons"))
+    let old = Win.select(dc,face)
+    let accent: u32 = bgr(Tints {}.accent)
+    let white: u32 = 0xf5f3f7
+    let dim: u32 = 0xa59da6
+    block(dc,0,0,menu_width(m),m.height,bgr(blood_red()))
+    round_box(dc,1,1,menu_width(m)-2,m.height-2,26,0x0b0909)
+    if m.page != 100 {
+    if m.page == m.root {
+        let leaf = Win.icon(Win.module(0),1,1,24,24,0x8000)
+        if leaf != 0 { let _ = Win.draw_icon(dc,17,11,leaf,24,24,0,0,3) }
+    } else {
+        if m.hot == m.rows.len() { round_box(dc,8,6,302,35,16,0x231f24) }
+        menu_text(dc,symbol,"",13,45,5,accent,1)
+    }
+    menu_text(dc,title,menu_heading(m),51,298,5,white,0)
+    block(dc,17,43,284,1,0x2d2832)
+    }
+    let y: i32 = if m.page == 100 { 8 } else { 46 }
+    for i in 0..m.rows.len() {
+        let row = m.rows[i]
+        if row.divider { block(dc,17,y+4,menu_width(m)-34,1,0x2d2832); y += 9 }
+        let hot = i == m.hot && !row.disabled
+        if hot {
+            round_box(dc,8,y+1,menu_width(m)-16,34,16,if m.down == i { bgr(Tints {}.mark) } else { bgr(Tints {}.selected) })
+        }
+        let warn = row.code == 41 || row.code == 29
+        let color = if row.disabled { 0x716777u32 } else if warn { accent } else { white }
+        let icon = if row.disabled { color } else if hot || warn || row.code == 1 || row.checked { accent } else { dim }
+        if row.icon != 0 { let _ = Win.draw_icon(dc,17,y+6,row.icon,24,24,0,0,3) }
+        else { menu_text(dc,symbol,row.glyph,14,44,y,icon,1) }
+        let right = if !row.key.is_empty() { 193 } else if row.code >= 100 || row.checked { 264 } else { menu_width(m)-16 }
+        menu_text(dc,face,row.caption,51,right,y,color,0)
+        if row.code >= 100 { menu_text(dc,symbol,"",270,304,y,dim,1) }
+        else if row.checked { menu_text(dc,symbol,"",270,304,y,accent,1) }
+        else if !row.key.is_empty() { menu_text(dc,hint,row.key,195,297,y,if row.disabled { color } else { dim },2) }
+        y += 36
+    }
+    let _ = Win.select(dc,old)
+    let _ = Win.select(dc,prev)
+    let _ = Win.delete(face)
+    let _ = Win.delete(hint)
+    let _ = Win.delete(title)
+    let _ = Win.delete(symbol)
+    let _ = Win.free_dc(dc)
+    let last = Win.signal(m.hwnd,0x172,0,bitmap)
+    if last != 0 { let _ = Win.delete(last) }
+    true
+}
+
+priv fn dismiss_menu(mut m: BarMenu) needs { Win,Desk } {
+    if m.hwnd != 0 && Win.exists(m.hwnd) != 0 {
+        let _ = Desk.stop_timer(m.hwnd,14)
+        let bitmap = Win.signal(m.hwnd,0x172,0,0)
+        if bitmap != 0 { let _ = Win.delete(bitmap) }
+        let _ = Win.close(m.hwnd)
+    }
+    m = BarMenu {}
+}
+
+priv fn menu_step(m: BarMenu,previous: bool) -> u64 {
+    let n = m.rows.len()
+    if n == 0 { return std.u64.MAX }
+    let index = if m.hot >= n { if previous { 0u64 } else { n-1 } } else { m.hot }
+    for _i in 0..n {
+        index = if previous { (index+n-1)%n } else { (index+1)%n }
+        if !m.rows[index].disabled { return index }
+    }
+    std.u64.MAX
+}
+
+priv fn menu_frame(m: BarMenu) needs { Win,Desk } {
+    let elapsed = Desk.uptime_ms()-m.start
+    let lift = if m.motion { pixels(6-eased_pixels(elapsed,150,6),m.scale) } else { 0 }
+    let alpha = if m.motion { 64+eased_pixels(elapsed,150,191) } else { 255 }
+    let y = if m.options.top { m.y-lift } else { m.y+lift }
+    let _ = Win.move_bar(m.hwnd,0,m.x,y,0,0,0x15)
+    let _ = Desk.alpha(m.hwnd,0,alpha.to_u8(),2)
+    if elapsed >= 150 || !m.motion { let _ = Desk.stop_timer(m.hwnd,14) }
+}
+
+priv fn menu_page(mut m: BarMenu,page: u32,keys: bool) -> bool needs { Win,Desk } {
+    m.page = page
+    m.rows = command_list(m,page)
+    m.height = menu_height(m.rows)-(if page == 100 { 38 } else { 0 })
+    m.down = std.u64.MAX
+    m.hot = std.u64.MAX
+    if keys { m.hot = menu_step(m,false) }
+    let zone = m.work
+    let scale = std.num.min((zone.right-zone.left-16)*100/menu_width(m),(zone.bottom-zone.top-22)*100/m.height)
+    if scale < 65 { return false }
+    m.scale = std.num.min(m.options.scale,scale.to_u32())
+    let w = pixels(menu_width(m),m.scale)
+    let h = pixels(m.height,m.scale)
+    m.x = std.num.clamp(m.origin-w/2,zone.left+8,zone.right-8-w)
+    let y = if m.options.top { m.anchor.bottom+8 } else { m.anchor.top-8-h }
+    m.y = std.num.clamp(y,zone.top+10,zone.bottom-10-h)
+    if Win.move_bar(m.hwnd,0,m.x,m.y,w,h,0x14) == 0 { return false }
+    let r = pixels(28,m.scale)
+    let mask = Win.round(0,0,w+1,h+1,r,r)
+    if mask != 0 && Win.mask_window(m.hwnd,mask,1) == 0 { let _ = Win.delete(mask) }
+    if !paint_menu(m) { return false }
+    if m.motion && Win.timer(m.hwnd,14,16,0) == 0 { m.motion = false }
+    m.start = Desk.uptime_ms()
+    menu_frame(m)
+    true
+}
+
+priv fn open_menu(mut m: BarMenu,bar: u64,x: i32,page: u32,keys: bool) -> bool needs { Win,Desk } {
+    m.root = page
+    m.origin = x
+    m.work = screen_at(display_point()).work
+    let anchor = Bounds {}
+    if Desk.rect(bar,mut anchor) == 0 { return false }
+    m.anchor = anchor
+    if m.hidden {
+        m.options.top = false
+        m.anchor.top = m.work.bottom-4
+        m.origin = m.work.right-176
+    }
+    m.hwnd = Win.create(0x80088,wide("STATIC"),wide("Команды Leaf Bar"),0x8000010e,m.work.left,m.work.top,318,56,0,0,0,0)
+    if m.hwnd == 0 { return false }
+    if Desk.subclass(m.hwnd,Desk.panel_proc().raw(),2,0) == 0 || !menu_page(mut m,page,keys) {
+        dismiss_menu(mut m)
+        return false
+    }
+    let _ = Win.show(m.hwnd,5)
+    let _ = Win.focus(m.hwnd)
+    let _ = Win.hot(m.hwnd)
+    true
+}
+
+// Keep the ordinary panel loop running while a menu is open. A mouse press
+// must end on the same row. The popup never carries over a stale row index.
+priv fn menu_event(mut m: BarMenu,e: Event) -> u32 needs { Win,Desk } {
+    if e.message == 16 || e.message == 0x8065 || e.message == 0x8068 || (e.message == 0x204 && m.root != 109) || e.message == 0x104 {
+        dismiss_menu(mut m)
+        return 0
+    }
+    if e.message == 0x113 && e.wp == 14 { menu_frame(m); return 0 }
+    let keyboard = e.message == 0x100
+    let choose = false
+    let previous = false
+    if keyboard {
+        if e.wp == 27 { dismiss_menu(mut m); return 0 }
+        if e.wp == 37 || e.wp == 8 { previous = m.page != m.root }
+        else if e.wp == 38 || e.wp == 40 || e.wp == 9 || e.wp == 35 || e.wp == 36 {
+            if e.wp == 35 || e.wp == 36 { m.hot = std.u64.MAX }
+            m.hot = menu_step(m,e.wp == 38 || e.wp == 35 || (e.wp == 9 && Win.key(16) < 0))
+            let _paint = paint_menu(m)
+        } else if (e.lp & 0x40000000) == 0 {
+            choose = (m.root == 109 && e.wp == 93) || e.wp == 13 || e.wp == 32 || (e.wp == 39 && m.hot < m.rows.len() && m.rows[m.hot].code >= 100)
+        }
+    } else if e.message == 0x200 || e.message == 0x201 || e.message == 0x202 || e.message == 0x204 || e.message == 0x205 || e.message == 0x2a3 {
+        let x = ((e.lp & 65535)*100/m.scale.to_u64()).to_i32()
+        let y = (((e.lp>>16) & 65535)*100/m.scale.to_u64()).to_i32()
+        let at = if e.message == 0x2a3 { std.u64.MAX } else { menu_hit(m,x,y) }
+        let redraw = at != m.hot || e.message != 0x200
+        m.hot = at
+        if e.message == 0x201 || e.message == 0x204 { m.down = at; m.right_down = e.message == 0x204 }
+        if e.message == 0x202 || e.message == 0x205 { choose = m.right_down == (e.message == 0x205) && at == m.down && at != std.u64.MAX; m.down = std.u64.MAX }
+        if e.message == 0x2a3 { m.down = std.u64.MAX }
+        if redraw {
+            if e.message == 0x200 {
+                let watch = MouseWatch { hwnd: m.hwnd }
+                let _ = Desk.watch(mut watch)
+            }
+            let _paint = paint_menu(m)
+        }
+    } else {
+        let _ = Win.translate(e)
+        let _ = Win.dispatch(e)
+    }
+    if choose && m.hot == m.rows.len() { previous = true }
+    if previous {
+        let page = m.previous.pop() ?? m.root
+        if !menu_page(mut m,page,keyboard) { dismiss_menu(mut m) }
+    } else if choose && m.hot < m.rows.len() && !m.rows[m.hot].disabled {
+        let code = m.rows[m.hot].code
+        if code < 100 { dismiss_menu(mut m); return code }
+        m.previous.push(m.page)
+        if !menu_page(mut m,code,keyboard) { dismiss_menu(mut m) }
+    }
+    0
+}
+
+priv fn native_commands() -> bool needs { Win } {
+    // HIGHCONTRASTW is 16 bytes on Win64. Both SPI calls write fixed-size
+    // scalar fields at the start of this zeroed, pointer-sized buffer.
+    let reader = Bounds {}
+    if Win.work(0x46,0,mut reader,0) != 0 && reader.left != 0 { return true }
+    let contrast = Bounds { left: 16 }
+    Win.work(0x42,16,mut contrast,0) != 0 && (contrast.top&1) != 0
+}
+
+priv fn open_commands(mut sheet: BarMenu,hwnd: u64,x: i32,page: u32,keys: bool,pins: Vec<Link>,at: u64,opts: DeskOptions,
+    tray: bool,hidden: bool,autohide: bool,motion: bool) -> bool needs { Win,Desk,std.sys.Env,std.sys.Fs } {
+    if sheet.hwnd != 0 { dismiss_menu(mut sheet) }
+    if native_commands() { return false }
+    sheet = BarMenu { english: english_ui(),motion,options: opts,tray,hidden,autohide,recent: !latest_shot().is_empty() }
+    if at < pins.len() {
+        sheet.pin = pins[at].id
+        sheet.heading = short_label(pins[at].title.split("?")[0].split("#")[0],32)
+        if sheet.heading.is_empty() { sheet.heading = "Закладка" }
+        sheet.left = at > 0
+        sheet.right = at+1 < pins.len()
+    }
+    open_menu(mut sheet,hwnd,x,page,keys)
+}

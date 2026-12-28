@@ -1,0 +1,166 @@
+namespace leaf
+
+priv enum RailChange {
+    Appearance { revision: u64,theme: str,compact: bool,motion: bool }
+    Drop { urls: Vec<str>,title: str,place: Placement }
+    Revert { undo: UndoDrop }
+    Remove { id: u64,group: bool,trash: bool }
+    Move { id: u64,target: u64,into: bool }
+}
+
+priv fn apply_rail(mut lib: Library,change: RailChange,mut undo: UndoDrop) -> bool {
+    match change {
+        .Appearance { revision,theme,compact,motion } => {
+            if lib.revision != revision || !valid_theme(theme) { return false }
+            lib.theme = theme.clone()
+            lib.compact = compact
+            lib.motion = motion
+            true
+        }
+        .Drop { urls,title,place } => {
+            if place.folder != 0 && !lib.order.contains(place.folder) { return false }
+            if place.before != 0 && !lib.order.contains(place.before) { return false }
+            undo = remember_batch(lib,urls)
+            accept_batch(mut lib,urls,title,place)
+        }
+        .Revert { undo: prior } => revert_drop(mut lib,prior)
+        .Remove { id,group,trash } => {
+            if !lib.order.contains(id) { return false }
+            if group {
+                if trash { return false }
+                let index = for i in 0..lib.folders.len() { if lib.folders[i].id == id { break i } } else { return false }
+                lib.folders[index].pinned = false
+                lib.folders[index].pin_batch = 0
+                lib.folders[index].batch = 0
+            } else {
+                let index = full_index(lib,id)
+                if index >= lib.links.len() || !lib.links[index].pinned { return false }
+                lib.links[index].pinned = false
+                lib.links[index].trashed = trash
+                lib.links[index].batch = 0
+                lib.links[index].pin_batch = 0
+            }
+            lib.order.retain { v => v != id }
+            true
+        }
+        .Move { id,target,into } => {
+            if !lib.order.contains(id) || !lib.order.contains(target) { return false }
+            let index = full_index(lib,id)
+            if index < lib.links.len() {
+                lib.links[index].batch = 0
+                lib.links[index].pin_batch = 0
+            } else {
+                let slot = for i in 0..lib.folders.len() { if lib.folders[i].id == id { break i } } else { return false }
+                lib.folders[slot].batch = 0
+                lib.folders[slot].pin_batch = 0
+            }
+            if !into { return move_reference(mut lib.order,id,target) }
+            if index >= lib.links.len() { return false }
+            let name = collection_name(lib,target)
+            join_folder(mut lib.links[index],target,name,0)
+        }
+    }
+}
+
+priv fn touched_items(mut db: bsqlite.Database,mut lib: Library,change: RailChange) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let ids = Set.new<u64>()
+    match change {
+        .Appearance { .. } => {}
+        .Drop { urls,.. } => {
+            if urls.len() > 99 { fail bsqlite.Error.Usage }
+            for raw in urls {
+                if item_at(mut db,bookmark_address(raw))? is .Some(row) && ids.insert(row.id) { lib.links.push(row.clone()) }
+            }
+        }
+        .Revert { undo } => {
+            if undo.revision != lib.revision { fail bsqlite.Error.Busy }
+            for row in undo.before { lib.links.push(link_by_id(mut db,row.id)?) }
+            for url in undo.added {
+                let .Some(item) = item_at(mut db,url)? else { fail bsqlite.Error.Busy }
+                lib.links.push(item.clone())
+            }
+        }
+        .Remove { id,group,.. } => { if !group { lib.links.push(link_by_id(mut db,id)?) } }
+        .Move { id,.. } => { if collection_name(lib,id).is_empty() { lib.links.push(link_by_id(mut db,id)?) } }
+    }
+}
+
+priv fn visible_count(items: Vec<Link>) -> u64 {
+    let n: u64 = 0
+    for row in items { if front_visible(row) { n += 1 } }
+    n
+}
+
+priv fn vault_rail(path: str,change: RailChange,mut undo: UndoDrop,now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let hdr = vault_header(mut db)?
+    if !hdr.indexed || hdr.meta.revision >= 0x7ffffffffffffffe { fail bsqlite.Error.Busy }
+    let old = hdr.meta.clone()
+    touched_items(mut db,mut old,change)?
+    let next = old.clone()
+    if !apply_rail(mut next,change,mut undo) { fail bsqlite.Error.Constraint }
+    let delta = differences(old,mut next,false,now)
+    for row in next.links { if !valid_item(row) { fail bsqlite.Error.Constraint } }
+    for id in delta.undo.added {
+        match try link_by_id(mut db,id) {
+            .Ok { .. } => fail bsqlite.Error.Constraint
+            .Err { error: .NotFound } => {}
+            .Err { error } => fail error
+        }
+        if !collection_name(next,id).is_empty() { fail bsqlite.Error.Constraint }
+    }
+    erase_links(mut db,delta.removed,false)?
+    erase_links(mut db,delta.removed,true)?
+    write_links(mut db,next,delta.rows)?
+    write_index(mut db,next,delta.rows)?
+    hdr.meta = metadata(next)
+    if hdr.links < old.links.len() { fail bsqlite.Error.Corrupt }
+    hdr.links = hdr.links-old.links.len()+next.links.len()
+    if hdr.has_head {
+        let before = visible_count(old.links)
+        let after = visible_count(next.links)
+        if before > hdr.inbox { fail bsqlite.Error.Corrupt }
+        hdr.inbox = hdr.inbox-before+after
+        if before != after || change is .Revert { .. } { refresh_head(mut db,mut hdr)? }
+    }
+    hdr.meta.revision += 1
+    vault_put(mut db,hdr,delta.undo)?
+    let _ = db.exec("COMMIT")?
+}
+
+priv fn write_rail(change: RailChange,mut undo: UndoDrop) -> bool needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    let dir = folder()
+    if dir.is_empty() { return false }
+    let path = "$dir/library.db"
+    if !(std.sys.Fs.exists(path) ?? true) {
+        let .Some(old) = legacy(dir) else { return false }
+        let next = old.clone()
+        return apply_rail(mut next,change,mut undo) && persist(old,mut next)
+    }
+    let fd = std.sys.Fs.open("$dir/write.lock",.ReadWriteCreate) catch { std.sys.IoError { .. } => return false }
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    if (try std.sys.Fs.lock(fd,.ExclusiveNonBlocking)).is_err() { return false }
+    if (try vault_rail(path,change,mut undo,std.sys.Clock.wall().ns/1000000)).is_err() { return false }
+    if (try fast_panel(path,version_stamp())) is .Ok { value: panel } {
+        if (try replace_text("$dir/panel.json",std.json.encode(panel))).is_err() { return true }
+    }
+    true
+}
+
+test "rail operations target stable live pins and reject stale drops or unpins" {
+    let lib = Library {}
+    assert add(mut lib,"https://a.org","A",true)
+    let id = make_folder(mut lib,"Проект",0)
+    lib.folders[0].pinned = true
+    normalize_order(mut lib)
+    let undo = UndoDrop {}
+    assert !apply_rail(mut lib,.Move { id: 1,target: 74,into: true },mut undo)
+    assert apply_rail(mut lib,.Move { id: 1,target: id,into: true },mut undo)
+    assert member(lib.links[0],id)
+    assert apply_rail(mut lib,.Remove { id,group: true,trash: false },mut undo)
+    assert !apply_rail(mut lib,.Drop { urls: ["https://b.org"],title: "",place: Placement { folder: id } },mut undo)
+    assert !apply_rail(mut lib,.Remove { id,group: true,trash: false },mut undo)
+    assert lib.links.len() == 1 && lib.order.len() == 1
+}

@@ -1,0 +1,442 @@
+namespace leaf
+
+@derive(Copy)
+pub enum BookAction { Folders,Append,Remove,Update,Rebuild,Cancel,Poll,Back,Read,Toggle,Page,Auto,Open,Link,Wiki,Manage,More,Branch,Sort }
+
+priv struct BookUI {
+    edit: RecordEdit = RecordEdit {}
+    view: ReferenceIndex = ReferenceIndex {}
+    seen: i64 = 0
+    options: ReferenceSettings = ReferenceSettings {}
+    path: str = ""
+    exclude: str = ""
+    stem: str = ""
+    started: u64 = 0
+    progress: ReferenceStats = ReferenceStats {}
+    tree: u64 = std.u64.MAX
+    ready: bool = false
+    order: u64 = 0
+    branch: str = ""
+    branches: Vec<ThemeGroup> = []
+    rows: Vec<RecordRow> = []
+    results: Vec<u64> = []
+    filter: str = ""
+    start: u64 = 0
+    manage: bool = false
+    quiet: bool = false
+    opened: u64 = std.u64.MAX
+    trail: Vec<u64> = []
+    doc: RecordCard = RecordCard {}
+    article: str = ""
+    lines: Vec<TextRow> = []
+    batch: u64 = 0
+    warning: str = ""
+    confirm: bool = false
+}
+
+priv fn book_fields(mut b: BookUI) needs { std.sys.Env,std.sys.Fs } {
+    let base = folder()
+    b.seen = records_stamp(base)
+    b.view = reference_index(base)
+    b.options = b.view.settings.clone()
+    b.path = ""
+    b.exclude = ""
+    for item in b.options.ignore {
+        if !b.exclude.is_empty() { b.exclude.push(", ") }
+        b.exclude.push(item)
+    }
+    b.confirm = false
+}
+
+priv fn stop_book(mut b: BookUI) needs { std.sys.Fs } {
+    clear_book(b.stem)
+    b.stem = ""
+    b.started = 0
+    b.progress = ReferenceStats {}
+}
+
+priv fn launch_book(exe: str,id: u64,stem: str,job: BookRequest) -> bool needs { std.sys.Fs,std.sys.Process } {
+    if (std.sys.Fs.exists("$stem.request") ?? true) || (try replace_text("$stem.request",std.json.encode(job))).is_err() { return false }
+    let command = std.sys.command(exe)
+    command.args = ["--reference-job=$id"]
+    if detached(command) { return true }
+    clear_book(stem)
+    false
+}
+
+priv fn start_book(mut s: State,rebuild: bool) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
+    if !s.books.stem.is_empty() { s.status = "Подождите завершения текущего задания"; return }
+    let base = folder()
+    let exe = std.sys.Process.self_path() ?? ""
+    let id = std.perf.now_ns()
+    let stem = book_stem(base,id)
+    if stem.is_empty() || exe.is_empty() || (try std.sys.Fs.make_dir_all("$base/jobs")).is_err() { s.status = "Нет доступа к локальным данным"; return }
+    s.books.options.ignore = []
+    for raw in s.books.exclude.split(",") {
+        let item = raw.trim()
+        if !item.is_empty() { s.books.options.ignore.push(move item) }
+    }
+    if !valid_reference_folders(base,s.books.options) { s.status = "Укажите существующие папки и исключения через запятую"; return }
+    let job = BookRequest {
+        created: std.sys.Clock.wall().ns,generation: s.books.view.generation,
+        settings: s.books.options.clone(),rebuild,follow: s.books.quiet
+    }
+    if !launch_book(exe,id,stem,job) { s.status = "Не удалось запустить разбор папки"; return }
+    s.books.stem = move stem
+    s.books.started = id
+    s.books.warning = ""
+    s.books.confirm = false
+    s.books.progress = ReferenceStats {}
+    s.status = ""
+}
+
+priv fn poll_book(mut s: State) needs { std.sys.Fs,std.sys.Env } {
+    let stem = s.books.stem.clone()
+    if stem.is_empty() { return }
+    if !(std.sys.Fs.exists("$stem.reply") ?? false) {
+        if std.perf.now_ns()-s.books.started > 1200000000000 {
+            stop_book(mut s.books)
+            s.books.warning = "Нет ответа от обработчика"
+            return
+        }
+        let page = std.sys.Fs.read_text("$stem.request.progress") ?? ""
+        if !page.is_empty() { s.books.progress = std.json.decode<ReferenceStats>(page) ?? ReferenceStats {} }
+        return
+    }
+    let text = std.sys.Fs.read_text("$stem.reply") ?? ""
+    let result = std.json.decode<BookReply>(text) ?? BookReply { message: "Не удалось прочитать результаты" }
+    let keep = if s.books.opened < s.books.rows.len() { s.books.rows[s.books.opened].path.clone() } else { "" }
+    let prior = s.books.view.generation
+    let tree = s.books.tree
+    stop_book(mut s.books)
+    book_fields(mut s.books)
+    if prior != s.books.view.generation {
+        if result.ok && !s.dirty && s.job.stage is .Idle && !(s.page is .Add) { refresh(mut s) }
+        reset_records(mut s.books)
+        if s.page is .Knowledge {
+            open_records(mut s,tree)
+            if !keep.is_empty() {
+                for j in 0..s.books.rows.len() { if s.books.rows[j].path == keep { read_record(mut s,j); break } }
+            }
+        }
+    }
+    s.books.warning = if s.books.quiet && result.ok && prior == s.books.view.generation { "" } else { result.message.clone() }
+}
+
+priv struct ThemeGroup { name: str,count: u64 = 0 }
+
+priv fn reset_records(mut b: BookUI) {
+    b.tree = std.u64.MAX
+    b.ready = false
+    b.branch = ""
+    b.branches = []
+    b.rows = []
+    b.results = []
+    b.filter = ""
+    b.opened = std.u64.MAX
+    b.lines = []
+    b.trail = []
+    b.doc = RecordCard {}
+    b.article = ""
+    b.manage = false
+    b.start = 0
+    b.confirm = false
+}
+
+priv fn record_matches(path: str,q: str) -> Map<u64,i32> needs { std.sys.Fs } {
+    let tokens = lexical_tokens(q,16)
+    if tokens.is_empty() { return Map.new<u64,i32>() }
+    let .Ok { value: db } = (try bsqlite.Database.open(path)) else { return Map.new<u64,i32>() }
+    defer bsqlite.Database.close(move db)
+    let .Ok { value: result } = (try lexical_refs(mut db,tokens,true)) else { return Map.new<u64,i32>() }
+    move result
+}
+
+priv fn records_search(mut s: State,move value: str) needs { std.sys.Fs,std.sys.Env } {
+    let q = std.text.lower(value.trim())
+    let ids: Vec<u64> = []
+    {
+        let hits = if q.is_empty() { Map.new<u64,i32>() } else { record_matches(index_file(folder(),s.books.view.generation),q) }
+        for i in 0..s.books.rows.len() {
+            let row = s.books.rows[i]
+            if s.books.tree < s.books.options.roots.len() && row.tree != s.books.options.roots[s.books.tree] { continue }
+            if !row.parent.starts_with(s.books.branch) { continue }
+            if q.is_empty() || (hits.get(row.id) ?? 0) > 0 || std.text.lower(row.label).contains(q) || std.text.lower(row.card.title).contains(q) || std.text.lower(row.card.summary).contains(q) { ids.push(i) }
+        }
+    }
+    {
+        if s.books.order == 1 { ids.sort_by_key { i => std.text.lower(s.books.rows[i].card.title) } }
+        else if s.books.order == 2 { ids.sort_by_key { i => 0-s.books.rows[i].changed } }
+    }
+    s.panes = []
+    s.books.results = move ids
+    s.books.filter = move value
+    s.books.start = 0
+}
+
+priv fn prepare_records(mut b: BookUI) {
+    b.branches = []
+    let prefix = b.branch.len()
+    if b.branch.is_empty() && b.options.roots.len() == 1 {
+        let parts = b.options.roots[0].split("/")
+        prefix = parts[parts.len()-1].len()+1
+    }
+    let children = Map.new<str,u64>()
+    for i in 0..b.rows.len() {
+        let row = b.rows[i]
+        if b.tree < b.options.roots.len() && row.tree != b.options.roots[b.tree] { continue }
+        if !row.parent.starts_with(b.branch) { continue }
+        if prefix != 0 && row.parent.len() > prefix {
+            let rest = row.parent[prefix..row.parent.len()].clone()
+            let child = rest[0..(rest.find("/") ?? rest.len())].clone()
+            let pos = children.get(child) ?? b.branches.len()
+            if pos == b.branches.len() {
+                let _ = children.insert(child.clone(),pos)
+                b.branches.push(ThemeGroup { name: child.clone() })
+            }
+            b.branches[pos].count += 1
+        }
+    }
+    b.branches.sort_by_key { item => std.text.lower(item.name) }
+}
+
+priv fn open_records(mut s: State,index: u64) needs { std.sys.Fs,std.sys.Env } {
+    let roots = s.books.view.settings.roots
+    if roots.is_empty() || s.books.view.edition < 2 { return }
+    let branch = ""
+    if index < roots.len() {
+        let parts = roots[index].split("/")
+        branch = parts[parts.len()-1].clone()
+        branch.push("/")
+    }
+    if !s.books.ready {
+        let path = index_file(folder(),s.books.view.generation)
+        let .Ok { value: data } = (try record_shelf(path)) else { s.status = "Индекс недоступен. Обновите папку."; return }
+        data.sort_by_key { row =>
+            let key = std.text.lower(row.parent)
+            key.push("\n")
+            key.push(std.text.lower(row.card.title))
+            key
+        }
+        s.books.rows = move data
+        s.books.ready = true
+    }
+    show_branch(mut s,index,move branch)
+}
+
+priv fn show_branch(mut s: State,index: u64,move path: str) needs { std.sys.Fs,std.sys.Env } {
+    s.books.tree = index
+    s.books.branch = move path
+    s.books.opened = std.u64.MAX
+    s.books.manage = false
+    s.books.confirm = false
+    s.books.trail = []
+    s.books.doc = RecordCard {}
+    s.books.article = ""
+    s.books.lines = []
+    prepare_records(mut s.books)
+    records_search(mut s,"")
+}
+
+priv fn record_article(path: str,raw: str) -> str {
+    let pos = record_body_start(path,raw)
+    valid_text(raw[pos..raw.len()].clone())
+}
+
+priv fn read_record(mut s: State,index: u64) needs { std.sys.Fs,std.sys.Env } {
+    if index >= s.books.rows.len() { return }
+    let path = index_file(folder(),s.books.view.generation)
+    let .Ok { value: db } = (try bsqlite.Database.open(path)) else { s.status = "Не удалось открыть индекс"; return }
+    defer bsqlite.Database.close(move db)
+    if (try read_reference(mut db,s.books.rows[index].id)) is .Ok { value: row } {
+        let (title,article) = row
+        if title == s.books.rows[index].label {
+            let .Ok { value: doc } = (try document_card(mut db,s.books.rows[index].id)) else { s.status = tx(s.english,"Не удалось прочитать запись","Could not read record"); return }
+            s.books.doc = move doc
+            s.books.opened = index
+            s.books.article = record_article(s.books.rows[index].path,article)
+            s.books.lines = wrap_note(s.books.article,2048)
+            s.books.batch = 0
+            return
+        }
+    }
+    s.status = "Документ изменился. Обновите папку."
+}
+priv fn records_origin(mut s: State,path: str) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    if !path.starts_with("Записи/") || !s.books.stem.is_empty() { return }
+    if s.dirty { save_day(mut s,false); if s.dirty { return } }
+    navigate(mut s,.Knowledge)
+    book_fields(mut s.books)
+    reset_records(mut s.books)
+    for i in 0..s.books.view.settings.roots.len() {
+        let parts = s.books.view.settings.roots[i].split("/")
+        let name = parts[parts.len()-1]
+        if !path.starts_with("Записи/$name/") { continue }
+        open_records(mut s,i)
+        for j in 0..s.books.rows.len() {
+            let label = s.books.rows[j].label
+            if "Записи/$label" == path { read_record(mut s,j); return }
+        }
+    }
+    s.status = "Документ перемещён или папка отключена."
+}
+
+priv fn open_wiki(mut s: State,index: u64) needs { std.sys.Fs,std.sys.Env } {
+    let n = s.books.opened
+    if n >= s.books.rows.len() || index >= s.books.doc.wiki.len() { return }
+    let raw = std.text.lower(s.books.doc.wiki[index])
+    let key = if raw.ends_with(".md") { raw[0..raw.len()-3].clone() } else { raw.clone() }
+    let candidate = std.u64.MAX
+    let best: u64 = 0
+    let ambiguous = false
+    for i in 0..s.books.rows.len() {
+        let row = s.books.rows[i]
+        if row.tree != s.books.rows[n].tree { continue }
+        let score: u64 = if std.text.lower(row.label).ends_with("/$key.md") { 3 } else if std.text.lower(record_name(row.label)) == key { 2 } else if std.text.lower(row.card.title) == key { 1 } else { 0 }
+        if score == 0 { continue }
+        if row.parent == s.books.rows[n].parent { score += 1 }
+        if score > best { best = score; candidate = i; ambiguous = false }
+        else if score == best { ambiguous = true }
+    }
+    if ambiguous { s.status = tx(s.english,"Несколько совпадений. Уточните путь в ссылке.","Several matches. Use a more specific wiki path."); return }
+    if candidate < s.books.rows.len() {
+        if candidate == n { return }
+        read_record(mut s,candidate)
+        if s.books.opened == candidate { s.books.trail.push(n) }
+        return
+    }
+    s.status = "Файл отсутствует в подключённой папке"
+}
+
+priv fn record_url(mut s: State,index: u64) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    let row = s.books.opened
+    let pos = index
+    if row >= s.books.rows.len() || pos >= s.books.doc.urls.len() { return }
+    let raw = s.books.doc.urls[pos].url.clone()
+    if find_item(raw,0) is .Some(item) { reveal_saved(mut s,item.id) }
+    else { s.status = "Обновите папку для восстановления связи" }
+}
+
+priv fn book_action(mut s: State,what: BookAction,index: u64) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
+    if !s.books.stem.is_empty() && !(what is .Poll || what is .Cancel || what is .Back || what is .More || what is .Branch || what is .Sort || what is .Open || what is .Wiki || what is .Read || what is .Link) { return }
+    if !(what is .Poll || what is .Auto) { s.status = ""; s.books.warning = ""; s.books.quiet = false }
+    match what {
+        .Poll => poll_book(mut s)
+        .Cancel => {
+            stop_book(mut s.books)
+            book_fields(mut s.books)
+            reset_records(mut s.books)
+            s.books.warning = "Обработка остановлена"
+        }
+        .Folders => { refresh_references(mut s); s.page = .Knowledge }
+        .Back => {
+            if s.books.manage { s.books.manage = false; s.books.confirm = false }
+            else if s.books.opened < s.books.rows.len() && !s.books.trail.is_empty() {
+                let previous = s.books.trail.pop() ?? std.u64.MAX
+                read_record(mut s,previous)
+            }
+            else if s.books.opened < s.books.rows.len() { s.books.opened = std.u64.MAX; s.books.doc = RecordCard {}; s.books.article = ""; s.books.lines = [] }
+            else if s.books.tree != std.u64.MAX { open_records(mut s,std.u64.MAX) }
+            else { navigate(mut s,.Library) }
+        }
+        .Page => if index < s.books.lines.len() { s.panes = []; s.books.batch = index }
+        .More => if index < s.books.results.len() { s.panes = []; s.books.start = index }
+        .Read => read_record(mut s,index)
+        .Open => open_records(mut s,index)
+        .Sort => { s.books.order = index; let value = s.books.filter.clone(); records_search(mut s,move value) }
+        .Branch => {
+            let path = s.books.branch.clone()
+            let tree = s.books.tree
+            if path.is_empty() && s.books.options.roots.len() == 1 {
+                tree = 0
+                let parts = s.books.options.roots[0].split("/")
+                path = parts[parts.len()-1].clone()
+                path.push("/")
+            }
+            if index < s.books.branches.len() {
+                path.push(s.books.branches[index].name)
+                path.push("/")
+            } else {
+                let parts = path.split("/")
+                if parts.len() <= 2 { open_records(mut s,std.u64.MAX); return }
+                path = path[0..path.len()-parts[parts.len()-2].len()-1].clone()
+            }
+            show_branch(mut s,tree,move path)
+        }
+        .Wiki => open_wiki(mut s,index)
+        .Link => record_url(mut s,index)
+        .Manage => { s.books.manage = true; s.books.confirm = false }
+        .Append => {
+            let input = reference_path(s.books.path)
+            s.books.path = ""
+            if s.books.view.edition < 2 { s.books.options = ReferenceSettings {} }
+            if input.is_empty() || !connect_root(mut s.books.options,input,folder()) { s.status = "Выберите отдельную локальную папку"; return }
+            s.books.options.automatic = true
+            reset_records(mut s.books)
+            start_book(mut s,false)
+            if s.books.stem.is_empty() { book_fields(mut s.books) }
+        }
+        .Remove => {
+            if index >= s.books.options.roots.len() { return }
+            if !s.books.confirm { s.books.confirm = true; return }
+            let old = s.books.options.roots[index].clone()
+            s.books.options.roots.retain { v => v != old }
+            reset_records(mut s.books)
+            start_book(mut s,false)
+            if s.books.stem.is_empty() { book_fields(mut s.books) }
+        }
+        .Update | .Rebuild | .Toggle | .Auto => {
+            if what is .Auto && (s.books.view.edition < 2 || !s.books.options.automatic || s.books.manage || s.books.opened < s.books.rows.len()) { return }
+            if what is .Toggle { s.books.options.automatic = !s.books.options.automatic }
+            if s.books.view.edition < 2 { s.books.options.automatic = true }
+            s.books.quiet = what is .Auto
+            s.books.manage = false
+            start_book(mut s,what is .Rebuild)
+            if s.books.stem.is_empty() { book_fields(mut s.books) }
+        }
+    }
+}
+
+// Reload an index published by the bar without closing an open document,
+// clearing the user's filter or changing which folder an index identifies.
+priv fn external_records(mut s: State) needs { std.sys.Fs,std.sys.Env } {
+    if !s.books.stem.is_empty() || s.books.manage || s.books.confirm || s.books.opened < s.books.rows.len() { return }
+    let base = folder()
+    let stamp = records_stamp(base)
+    if stamp == 0 || stamp == s.books.seen { return }
+    let generation = s.books.view.generation
+    let tree = s.books.tree
+    let paths = s.books.view.settings.roots
+    let path = if tree < paths.len() { paths[tree].clone() } else { "" }
+    let branch = s.books.branch.clone()
+    let filter = s.books.filter.clone()
+    let start = s.books.start
+    book_fields(mut s.books)
+    if generation == s.books.view.generation { return }
+    reset_records(mut s.books)
+    if !(s.page is .Knowledge) { return }
+    let current = std.u64.MAX
+    for i in 0..s.books.options.roots.len() {
+        if s.books.options.roots[i] == path { current = i; break }
+    }
+    open_records(mut s,current)
+    if !s.books.ready { return }
+    if current != std.u64.MAX && !branch.is_empty() { show_branch(mut s,current,move branch) }
+    records_search(mut s,move filter)
+    if start < s.books.results.len() { s.books.start = start }
+}
+
+priv fn refresh_references(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
+    if !s.books.stem.is_empty() { return }
+    let generation = s.books.view.generation
+    book_fields(mut s.books)
+    if generation != s.books.view.generation { reset_records(mut s.books) }
+    if !s.books.ready { open_records(mut s,std.u64.MAX) }
+    if s.books.view.edition >= 2 && s.books.options.automatic && !s.books.options.roots.is_empty() && s.books.view.stats.time < std.sys.Clock.wall().ns-600000000000 {
+        // The Windows bar owns a live folder watcher and does a catch-up
+        // scan on startup. Only standalone workspaces need a second probe.
+        if s.bar_watching { return }
+        s.books.quiet = true
+        start_book(mut s,false)
+    }
+}

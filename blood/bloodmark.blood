@@ -1,0 +1,131 @@
+namespace leaf
+
+// Each URL has one deterministic silhouette on every surface, with no icon downloads.
+priv fn pixel_seed(key: str) -> u64 {
+    let bytes = key.clone().into_bytes()
+    std.hash.crc32(bytes.view_of()).to_u64()
+}
+
+@derive(std.Json,Copy,Eq)
+priv struct PixelStyle {
+    shape: u64 = 0
+    tint: u64 = 0
+}
+
+@derive(std.Json,Copy,Eq)
+priv struct IconRules {
+    bookmarks: PixelStyle = PixelStyle {}
+    days: PixelStyle = PixelStyle { shape: 1,tint: 1 }
+    records: PixelStyle = PixelStyle { shape: 2,tint: 2 }
+}
+
+priv fn icon_tone(tint: u64,light: u64) -> u32 {
+    // Precomputed shadows, midtones and highlights for the native and UI renderers.
+    match tint {
+        1 => [0x885327u32,0xc58b49,0xe6b77a][light]
+        2 => [0x5d5184u32,0x9986c4,0xc1aedf][light]
+        3 => [0x326e68u32,0x60aca0,0x93d1c2][light]
+        4 => [0x51637cu32,0x7d9ec6,0xb0c8e5][light]
+        5 => [0x64636au32,0xa9a6ac,0xdedce0][light]
+        _ => blood_red()
+    }
+}
+
+// Mix the position and the persistent item key. Families set symmetry,
+// not a fixed outside contour. Keep islands connected to a central spine.
+priv fn mark_noise(seed: u64,x: u64,y: u64) -> u64 {
+    let n = (seed ^ (x*374761393) ^ (y*668265263)) & 0xffffffff
+    n = ((n ^ (n >> 13))*1274126177) & 0xffffffff
+    n ^ (n >> 16)
+}
+
+priv fn blood_pixel(code: u64,x: u64,y: u64,style: PixelStyle) -> u32 {
+    let dx = if x < 5 { 5-x } else { x-5 }
+    let dy = if y < 5 { 5-y } else { y-5 }
+    let a = if style.shape == 2 { x } else { dx }
+    let b = if style.shape == 1 { dy } else { y }
+    let noise = mark_noise(code,a,b)
+    let ridge = mark_noise(code,13,b)
+    let edge = if style.shape == 2 { mark_noise(code,14,x) } else { ridge }
+    let level: u64 = if noise%7 < 2 { 2 } else if noise%5 == 0 { 0 } else { 1 }
+    if style.shape == 2 {
+        // Independent, asymmetric vertical growth above and below the core.
+        let extent = if y < 5 { 1+edge%5 } else { 1+(edge>>9)%5 }
+        if dy > extent || (dx == 5 && edge%3 != 0) || (dy != 0 && dy < extent && noise%4 == 0) { return 0 }
+    } else {
+        let span = 2+ridge%4
+        if dx > span || (dy == 5 && dx > (ridge>>6)%4) { return 0 }
+        if dx == 0 && (dy == 5 || (dy != 0 && noise%5 == 0)) { return 0 }
+        if dx > 1 && dx < span && noise%3 == 0 { return 0 }
+        if dx == 1 && dy == 1 && (code & 1) != 0 { return 0 }
+    }
+    icon_tone(style.tint,level)
+}
+
+priv fn native_mark(dc: u64,left: i32,top: i32,key: str,style: PixelStyle) needs { Win } {
+    let code = pixel_seed(key)
+    for y in 0..11 {
+        for x in 0..11 {
+            let rgb = blood_pixel(code,x,y,style)
+            if rgb != 0 { block(dc,left+x.to_i32()*2,top+y.to_i32()*2,2,2,bgr(rgb)) }
+        }
+    }
+}
+
+priv fn pixel_icon(mut v: ui.View<Msg>,key: str,style: PixelStyle) {
+    let code = pixel_seed(key)
+    v.col("pixels",ui.Box { w: .Fixed(22.0),h: .Fixed(22.0) }) { mut v =>
+        for y in 0..11 {
+            for x in 0..11 {
+                let rgb = blood_pixel(code,x,y,style)
+                if rgb != 0 { fill_mark(mut v,ui.Rect.new(x.to_f32()*2.0,y.to_f32()*2.0,2.0,2.0),color_of(rgb),0.0) }
+            }
+        }
+        v.decorative()
+    }
+}
+
+priv fn icon_choices(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId) {
+    let rules = s.settings_bar.values.marks
+    let en = s.english
+    let t = tints(s.data.theme)
+    let categories = [tx(en,"Закладки","Bookmarks"),tx(en,"Дневник","Diary"),tx(en,"Записи","Records")]
+    let names = [tx(en,"Зеркало","Mirror"),tx(en,"Симметрия","Symmetry"),tx(en,"Волна","Wave"),tx(en,"Рубин","Ruby"),tx(en,"Янтарь","Amber"),tx(en,"Аметист","Amethyst"),tx(en,"Нефрит","Jade"),tx(en,"Сталь","Steel"),tx(en,"Серебро","Silver")]
+    let marks = [rules.bookmarks,rules.days,rules.records]
+    let sample = ["leaf",s.now.clone(),"notes.md"]
+    let narrow = workspace_width(v.width()) < 560.0
+    let size = if narrow { 28.0 } else { 34.0 }
+    let spacing = if narrow { 2.0 } else { 5.0 }
+    let area = v.style(ui.Style { bg: .Some(color_of(t.panel)),radius: 12.0 })
+    v.col("marks",ui.Box { style: area,pad: ui.Insets.all(12.0),gap: 6.0 }) { mut v =>
+        v.row("top",ui.Box { align: .Center,gap: 8.0,h: .Fixed(30.0) }) { mut v =>
+            v.text_box("label",tx(en,"Значки","Icons"),.Fill,.Fixed(24.0),dim)
+            if rules != (IconRules {}) {
+                v.button_box("reset",tx(en,"Сбросить","Reset"),.Fixed(98.0),.Fixed(30.0),normal,.IconChoice { section: 3,option: 0 })
+            }
+        }
+        for i in 0..3 {
+            let choice = marks[i]
+            v.row_ix(i,ui.Box { align: .Center,gap: spacing,h: .Fixed(39.0) }) { mut v =>
+                pixel_icon(mut v,sample[i],choice)
+                v.spacer("air",.Fixed(3.0),.Fixed(1.0))
+                v.text_box("title",categories[i],.Fill,.Fixed(22.0),ink)
+                for k in 0..9 {
+                    if k == 3 { v.spacer("gap",.Fixed(if narrow { 3.0 } else { 16.0 }),.Fixed(1.0)) }
+                    let selected = if k < 3 { choice.shape == k } else { choice.tint == k-3 }
+                    let box = v.style(ui.Style { bg: .Some(color_of(t.side)),hover_bg: .Some(color_of(t.hover)),radius: 8.0,border_w: 1.4,border: .Some(color_of(if selected { t.dim } else { t.side })),transition: fast_transition(use_motion(s)) })
+                    v.col_ix(k,ui.Box { w: .Fixed(size),h: .Fixed(size),style: box,align: .Center,justify: .Center }) { mut v =>
+                        if k < 3 { pixel_icon(mut v,sample[i],PixelStyle { shape: k,tint: choice.tint }) }
+                        else {
+                            let swatch = v.style(ui.Style { bg: .Some(color_of(icon_tone(k-3,1))),radius: 8.0 })
+                            v.rect("swatch",ui.Box { w: .Fixed(16.0),h: .Fixed(16.0),style: swatch })
+                        }
+                    }
+                    v.on_click(.IconChoice { section: i,option: k })
+                    v.describe_click_label(names[k])
+                    v.describe(0,names[k])
+                }
+            }
+        }
+    }
+}

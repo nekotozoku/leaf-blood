@@ -1,0 +1,70 @@
+namespace leaf
+
+priv fn shelf_title(mut v: ui.View<Msg>,s: State,title: str,n: u64,start: u64,heading: ui.StyleId,normal: ui.StyleId) {
+    let t = tints(s.data.theme)
+    let number = v.style(ui.Style { color: .Some(color_of(t.dim)),font: ui.Font.sized(12.0,16),bg: .Some(color_of(t.panel)),radius: 7.0,pad: ui.Insets.xy(8.0,4.0) })
+    let records = s.page is .Knowledge
+    let sort = if records { s.books.order } else { s.list_order }
+    let label = if sort == 1 { tx(s.english,"А–Я","A–Z") } else if sort == 2 { tx(s.english,"Недавние","Recent") } else if records { tx(s.english,"По папкам","By folder") } else { tx(s.english,"По порядку","Default") }
+    v.row("results",ui.Box { gap: 10.0,align: .Center }) { mut v =>
+        let first = start+1
+        let end = std.num.min(n,start+50)
+        v.col("title",ui.Box { w: .Fill }) { mut v =>
+            site_lines(mut v,title,workspace_width(v.width())-315.0,heading,22.0)
+            if s.sites.scanning && (s.page is .Library || s.page is .Pins) {
+                v.text("recheck",s.sites.progress,number)
+            }
+        }
+        v.text("count",if n > 50 { "$first–$end / $n" } else { "$n" },number)
+        if !(s.page is .History) {
+            v.button_box("order",label,.Fixed(116.0),.Fixed(34.0),normal,.ListOrder)
+            v.describe_click_label(tx(s.english,"Сменить сортировку","Change sort order"))
+        }
+    }
+}
+
+priv fn shelf_entry(mut v: ui.View<Msg>,s: State,key: str,title: str,summary: str,meta: str,width: f32,ink: ui.StyleId,move action: Msg) {
+    let t = tints(s.data.theme)
+    let badge = v.style(ui.Style { bg: .Some(color_of(t.panel)),radius: 9.0 })
+    let title_style = v.style(ui.Style { color: .Some(color_of(t.ink)),font: ui.Font.sized(14.0,17) })
+    let dim = v.style(ui.Style { color: .Some(color_of(t.dim)),font: ui.Font.sized(12.0,16) })
+    v.row("select",ui.Box { w: .Fill,align: .Center,gap: 13.0 }) { mut v =>
+        v.col("badge",ui.Box { w: .Fixed(34.0),h: .Fixed(34.0),align: .Center,justify: .Center,style: badge }) { mut v =>
+            let texture = if s.page is .Knowledge { 0u64 } else { site_image(s,key) }
+            if texture != 0 { v.image("favicon",ui.Size { w: 22.0,h: 22.0 },ui.ImageId { raw: texture.to_u32() }) }
+            else { pixel_icon(mut v,key,if s.page is .Knowledge { s.settings_bar.values.marks.records } else { s.settings_bar.values.marks.bookmarks }) }
+        }
+        v.col("label",ui.Box { w: .Fill,gap: 2.0 }) { mut v =>
+            v.col("name",ui.Box {}) { mut v => site_lines(mut v,title,width,title_style,14.0) }
+            if !s.data.compact {
+                if !summary.is_empty() && summary != title { v.col("summary",ui.Box {}) { mut v => site_lines(mut v,summary,width,ink,14.0) } }
+                v.col("status",ui.Box {}) { mut v => site_lines(mut v,meta,width,dim,12.0) }
+            }
+        }
+    }
+    v.on_click(move action)
+    v.describe_click_label(title)
+}
+
+priv fn page_numbers(mut v: ui.View<Msg>,s: State,start: u64,count: u64,size: u64,normal: ui.StyleId,active: ui.StyleId) {
+    if count <= size { return }
+    let total = (count-1)/size+1
+    let current = start/size
+    let width = workspace_width(v.width())-54.0
+    let span = std.num.min(total,if width >= 480.0 { 9u64 } else if width >= 328.0 { 7u64 } else { 5u64 })
+    let first = std.num.min(total-span,current-std.num.min(current,span/2))
+    let w = std.num.min(46.0,(width-6.0*span.to_f32())/span.to_f32())
+    v.row("pages",ui.Box { w: .Fill,justify: .Center,align: .Center,gap: 6.0,h: .Fixed(34.0) }) { mut v =>
+        for k in 0..span {
+            let at = if k == 0 { 0u64 } else if k == span-1 { total-1 } else { first+k }
+            let n = at+1
+            let pos = at*size
+            v.col_ix(at,ui.Box { w: .Fixed(w) }) { mut v =>
+                let msg: Msg = if !(s.page is .Knowledge) { .Turn { start: pos } }
+                    else if s.books.opened < s.books.rows.len() { .Book { what: .Page,index: pos } }
+                    else { .Book { what: .More,index: pos } }
+                v.button_box("page","$n",.Fill,.Fixed(32.0),if current == at { active } else { normal },move msg)
+            }
+        }
+    }
+}

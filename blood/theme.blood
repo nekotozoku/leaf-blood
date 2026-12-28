@@ -1,0 +1,186 @@
+namespace leaf
+
+priv fn blood_curve(enabled: bool,seconds: f32) -> ui.Transition {
+    if enabled { .Curve(motion.Spring { duration: seconds,bounce: 0.0 }) } else { .Snap }
+}
+
+priv fn fast_transition(enabled: bool) -> ui.Transition { blood_curve(enabled,0.11) }
+
+priv fn enter_style(mut v: ui.View<Msg>,enabled: bool,seconds: f32,offset: f32) -> ui.StyleId {
+    v.style(ui.Style { fade_enter: enabled,enter_dy: if enabled { offset } else { 0.0 },transition: blood_curve(enabled,seconds) })
+}
+
+priv fn detail_style(mut v: ui.View<Msg>,t: Tints,enabled: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_of(t.panel)),border_w: 1.0,border: .Some(color_of(t.line)),radius: 14.0
+        fade_enter: enabled,enter_dy: if enabled { 5.0 } else { 0.0 },transition: blood_curve(enabled,0.15)
+    })
+}
+
+// Half-point spans sampled from the SVG cubics. Overlap edges to avoid
+// antialiasing seams on fractional display scales.
+priv fn leaf_mark(mut c: ui.canvas.Ctx) {
+    let left = [21.65f32,21.16,20.66,20.14,19.61,19.06,18.50,17.92,17.33,16.73,
+        16.11,15.48,14.84,14.20,13.55,12.90,12.25,11.61,10.98,10.36,
+        9.76,9.19,8.65,8.13,7.65,7.21,6.80,6.43,6.10,5.81,
+        5.55,5.33,5.15,4.99,4.87,4.78,4.71,4.67,4.66,4.67,
+        4.70,4.76,4.84,4.95,5.09,5.25,5.45,5.67,5.94,6.24,
+        6.59,6.98,7.43,7.95,8.55,9.26,10.12,11.23,12.89]
+    let right = [21.49f32,21.51,21.56,21.64,21.74,21.86,22.00,22.16,22.34,22.54,
+        22.74,22.96,23.19,23.42,23.66,23.90,24.14,24.38,24.62,24.85,
+        25.08,25.30,25.51,25.72,25.91,26.09,26.25,26.40,26.54,26.66,
+        26.76,26.84,26.91,26.96,26.98,26.99,26.98,26.95,26.90,26.84,
+        26.75,26.65,26.52,26.37,26.20,26.00,25.77,25.51,25.22,24.90,
+        24.53,24.12,23.65,23.12,22.50,21.78,20.90,19.77,18.09]
+    let shade = ui.Color.srgb(16,7,12,1.0)
+    let red = color_of(blood_red())
+    for i in 0..left.len() {
+        let y = 1.42+i.to_f32()*0.5
+        stroke(mut c,left[i],y,right[i],y,ui.canvas.StrokeStyle { width: 1.23,ink: red,caps: 1 })
+    }
+    for i in 0..37 {
+        let t = i.to_f32()/37.0
+        let u = (i+1).to_f32()/37.0
+        let x = 19.75-13.0*t+2.25*t*t
+        let xx = 19.75-13.0*u+2.25*u*u
+        stroke(mut c,x,10.0+18.5*t,xx,10.0+18.5*u,ui.canvas.StrokeStyle { width: 0.4+2.5*t,ink: shade,caps: 1 })
+    }
+    for i in 0..18 {
+        let t = i.to_f32()/18.0
+        let u = (i+1).to_f32()/18.0
+        stroke(mut c,22.0-9.9*t,18.1+2.5*t+2.1*t*t,22.0-9.9*u,18.1+2.5*u+2.1*u*u,ui.canvas.StrokeStyle { width: 0.45+1.6*t,ink: shade,caps: 1 })
+    }
+}
+
+priv fn stroke(mut c: ui.canvas.Ctx,x: f32,y: f32,xx: f32,yy: f32,st: ui.canvas.StrokeStyle) {
+    c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(xx,yy),st)
+}
+
+priv fn glyph(mut c: ui.canvas.Ctx,id: u64,color: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.4,ink: color,caps: 1 }
+    match id {
+        0 => {
+            stroke(mut c,4.0,2.0,14.0,2.0,st)
+            stroke(mut c,14.0,2.0,14.0,16.0,st)
+            stroke(mut c,14.0,16.0,9.0,12.0,st)
+            stroke(mut c,9.0,12.0,4.0,16.0,st)
+            stroke(mut c,4.0,16.0,4.0,2.0,st)
+        }
+        1 => {
+            stroke(mut c,2.0,11.0,5.0,3.0,st)
+            stroke(mut c,5.0,3.0,13.0,3.0,st)
+            stroke(mut c,13.0,3.0,16.0,11.0,st)
+            stroke(mut c,16.0,11.0,16.0,15.0,st)
+            stroke(mut c,16.0,15.0,2.0,15.0,st)
+            stroke(mut c,2.0,15.0,2.0,11.0,st)
+            stroke(mut c,2.0,11.0,6.0,11.0,st)
+            stroke(mut c,6.0,11.0,7.0,13.0,st)
+            stroke(mut c,7.0,13.0,11.0,13.0,st)
+            stroke(mut c,11.0,13.0,12.0,11.0,st)
+            stroke(mut c,12.0,11.0,16.0,11.0,st)
+        }
+        2 => {
+            stroke(mut c,2.0,5.0,2.0,3.0,st)
+            stroke(mut c,2.0,3.0,7.0,3.0,st)
+            stroke(mut c,7.0,3.0,9.0,5.0,st)
+            stroke(mut c,9.0,5.0,16.0,5.0,st)
+            stroke(mut c,16.0,5.0,16.0,15.0,st)
+            stroke(mut c,16.0,15.0,2.0,15.0,st)
+            stroke(mut c,2.0,15.0,2.0,5.0,st)
+            stroke(mut c,2.0,5.0,9.0,5.0,st)
+        }
+        3 => {
+            stroke(mut c,6.0,5.0,2.0,9.0,st)
+            stroke(mut c,2.0,9.0,6.0,13.0,st)
+            stroke(mut c,12.0,5.0,16.0,9.0,st)
+            stroke(mut c,16.0,9.0,12.0,13.0,st)
+            stroke(mut c,10.0,3.0,8.0,15.0,st)
+        }
+        4 => {
+            stroke(mut c,2.0,3.0,16.0,3.0,st)
+            stroke(mut c,16.0,3.0,16.0,6.0,st)
+            stroke(mut c,16.0,6.0,2.0,6.0,st)
+            stroke(mut c,2.0,6.0,2.0,3.0,st)
+            stroke(mut c,3.0,6.0,3.0,15.0,st)
+            stroke(mut c,3.0,15.0,15.0,15.0,st)
+            stroke(mut c,15.0,15.0,15.0,6.0,st)
+            stroke(mut c,7.0,9.0,11.0,9.0,st)
+        }
+        5 => {
+            stroke(mut c,2.0,5.0,16.0,5.0,st)
+            stroke(mut c,4.0,5.0,5.0,16.0,st)
+            stroke(mut c,5.0,16.0,13.0,16.0,st)
+            stroke(mut c,13.0,16.0,14.0,5.0,st)
+            stroke(mut c,7.0,5.0,7.0,2.0,st)
+            stroke(mut c,7.0,2.0,11.0,2.0,st)
+            stroke(mut c,11.0,2.0,11.0,5.0,st)
+            stroke(mut c,7.0,8.0,7.5,13.0,st)
+            stroke(mut c,11.0,8.0,10.5,13.0,st)
+        }
+        6 => {
+            stroke(mut c,3.0,2.0,15.0,2.0,st)
+            stroke(mut c,15.0,2.0,15.0,12.0,st)
+            stroke(mut c,15.0,12.0,11.0,16.0,st)
+            stroke(mut c,11.0,16.0,3.0,16.0,st)
+            stroke(mut c,3.0,16.0,3.0,2.0,st)
+            stroke(mut c,11.0,16.0,11.0,12.0,st)
+            stroke(mut c,11.0,12.0,15.0,12.0,st)
+            stroke(mut c,6.0,6.0,12.0,6.0,st)
+            stroke(mut c,6.0,9.0,9.0,9.0,st)
+        }
+        7 => {
+            stroke(mut c,2.0,3.0,2.0,7.0,st)
+            stroke(mut c,2.0,7.0,6.0,7.0,st)
+            stroke(mut c,9.0,5.0,9.0,9.0,st)
+            stroke(mut c,9.0,9.0,12.0,11.0,st)
+            c.arc(ui.canvas.Pt.new(9.0,9.0),7.0,3.55,9.18,st)
+        }
+        8 => {
+            stroke(mut c,8.0,2.0,10.0,7.0,st)
+            stroke(mut c,10.0,7.0,15.0,9.0,st)
+            stroke(mut c,15.0,9.0,10.0,11.0,st)
+            stroke(mut c,10.0,11.0,8.0,16.0,st)
+            stroke(mut c,8.0,16.0,6.0,11.0,st)
+            stroke(mut c,6.0,11.0,1.0,9.0,st)
+            stroke(mut c,1.0,9.0,6.0,7.0,st)
+            stroke(mut c,6.0,7.0,8.0,2.0,st)
+            stroke(mut c,14.0,2.0,14.0,6.0,st)
+            stroke(mut c,12.0,4.0,16.0,4.0,st)
+        }
+        9 => {
+            stroke(mut c,9.0,2.0,9.0,12.0,st)
+            stroke(mut c,5.0,8.0,9.0,12.0,st)
+            stroke(mut c,9.0,12.0,13.0,8.0,st)
+            stroke(mut c,2.0,11.0,2.0,16.0,st)
+            stroke(mut c,2.0,16.0,16.0,16.0,st)
+            stroke(mut c,16.0,16.0,16.0,11.0,st)
+        }
+        10 => {
+            stroke(mut c,2.0,5.0,4.0,5.0,st)
+            stroke(mut c,8.0,5.0,16.0,5.0,st)
+            stroke(mut c,2.0,13.0,10.0,13.0,st)
+            stroke(mut c,14.0,13.0,16.0,13.0,st)
+            c.arc(ui.canvas.Pt.new(6.0,5.0),2.0,0.0,6.284,st)
+            c.arc(ui.canvas.Pt.new(12.0,13.0),2.0,0.0,6.284,st)
+        }
+        11 => {
+            stroke(mut c,4.0,14.0,14.0,4.0,st)
+            stroke(mut c,14.0,4.0,5.0,4.0,st)
+            stroke(mut c,14.0,4.0,14.0,13.0,st)
+        }
+        12 => {
+            stroke(mut c,4.0,9.0,8.0,13.0,st)
+            stroke(mut c,8.0,13.0,15.0,5.0,st)
+        }
+        13 => {
+            stroke(mut c,12.0,12.0,16.0,16.0,st)
+            c.arc(ui.canvas.Pt.new(7.5,7.5),6.0,0.0,6.284,st)
+        }
+        _ => ()
+    }
+}
+
+priv fn symbol(mut v: ui.View<Msg>,id: u64,hot: bool,tone: Tints) {
+    let color = if hot { color_of(tone.accent) } else { color_of(tone.dim) }
+    v.canvas_static("icon",ui.Size { w: 18.0,h: 18.0 }) { mut c => glyph(mut c,id,color) }
+}

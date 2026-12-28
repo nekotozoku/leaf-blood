@@ -1,0 +1,145 @@
+namespace leaf
+
+// Rebuild from the authoritative revision. Neither case-folded text nor
+// result lists leave memory. The bar and quick editor never build this table.
+priv struct SearchCache {
+    keys: Vec<str> = []
+    results: Vec<u64> = []
+    ready: bool = false
+    page: Page = .Pins
+    filter: u64 = 0
+    q: str = ""
+    scope: str = ""
+}
+
+priv fn search_keys(data: Library) -> Vec<str> {
+    let keys: Vec<str> = []
+    for link in data.links { keys.push(search_text(link)) }
+    keys
+}
+
+priv fn refresh_results(mut s: State) {
+    if !s.visible || s.capture || !(s.page is .Library || s.page is .Pins || s.page is .History) { return }
+    if s.cache.ready && s.cache.page == s.page && s.cache.filter == s.filter && s.cache.q == s.query && s.cache.scope == s.scope { return }
+    if s.cache.keys.len() != s.data.links.len() && !(s.page is .History) {
+        s.cache.keys = search_keys(s.data)
+    }
+    let hits = query(s.data,s.page,s.filter,std.text.lower(s.query.trim()),s.scope,s.cache.keys)
+    if !(s.page is .History) && s.list_order == 1 { hits.sort_by_key { i => std.text.lower(s.data.links[i].title) } }
+    else if !(s.page is .History) && s.list_order == 2 { hits.sort_by_key { i => std.u64.MAX-s.data.links[i].id } }
+    s.cache.results = move hits
+    s.cache.page = s.page
+    s.cache.filter = s.filter
+    s.cache.scope = s.scope.clone()
+    s.cache.q = s.query.clone()
+    s.cache.ready = true
+}
+
+priv fn search_benchmark() -> u8 needs { std.sys.Stdio } {
+    for size in [10000u64,100000] {
+        let data = Library {}
+        for i in 0..size {
+            data.links.push(Link { title: "Технический справочник $i",url: "https://example.net/docs/$i",group: "Документация",tags: "examples",pinned: i < 8 })
+        }
+        let before = std.perf.now_ns()
+        let keys = search_keys(data)
+        let build = (std.perf.now_ns()-before)/1000000
+        let times: Vec<u64> = []
+        let found: u64 = 0
+        for i in 0..40 {
+            let term = ["докум","/docs/99","технический","no result","examples","1234","страница","/docs/1"][i%8].clone()
+            let t = std.perf.now_ns()
+            let results = query(data,.Library,0,term,"",keys)
+            let us = (std.perf.now_ns()-t)/1000
+            found += results.len()
+            times.push(us)
+            let j = i
+            while j > 0 && times[j-1] > times[j] { times.swap(j-1,j); j -= 1 }
+        }
+        let p95 = times[37]
+        if (try std.sys.Stdio.write_out("rows=$size build_ms=$build p95_us=$p95 hits=$found\n")).is_err() { return 1 }
+    }
+    0
+}
+
+test "search refreshes on navigation and includes additional sources" {
+    let s = State { page: .Library,filter: 0 }
+    assert add(mut s.data,"https://example.net","Docs",false)
+    s.data.links[0].sources.push("Дневник.md")
+    s.query = "ДНЕВ"
+    refresh_results(mut s)
+    assert s.cache.results.len() == 1
+    s.page = .Pins
+    s.filter = 1
+    refresh_results(mut s)
+    assert s.cache.results.is_empty()
+}
+
+
+priv fn matching_folders(data: Library,q: str) -> Set<u64> {
+    let ids = Set.new<u64>()
+    if !q.is_empty() {
+        for folder in data.folders {
+            if std.text.lower(folder.name).contains(q) { let _ = ids.insert(folder.id) }
+        }
+    }
+    ids
+}
+
+priv fn matches_folders(link: Link,folders: Set<u64>) -> bool {
+    for entry in link.members { if folders.contains(entry.folder) { return true } }
+    false
+}
+
+// The trailing tab-delimited IDs are metadata. A numeric search must
+// never match the ID of an unrelated folder.
+priv fn in_catalog(key: str,q: str,folders: Set<u64>) -> bool {
+    let end = key.find("\t") ?? key.len()
+    if key[1..end].contains(q) { return true }
+    if end == key.len() || folders.is_empty() { return false }
+    let id: u64 = 0
+    for i in end+1..key.len() {
+        let c = key.byte(i)
+        if c == 9 {
+            if id != 0 && folders.contains(id) { return true }
+            id = 0
+        } else if c >= 48 && c <= 57 && id <= 0x7fffffffffffffff/10 { id = id*10+(c-48).to_u64() }
+        else { return false }
+    }
+    false
+}
+
+priv fn match_hint(data: Library,link: Link,raw: str,host: str) -> str {
+    let q = std.text.lower(raw.trim())
+    if q.is_empty() { return if link.title == host { short_label(url_title(link.url),44) } else { host.clone() } }
+    let field = if std.text.lower(link.title).contains(q) { "Название" }
+        else if std.text.lower(host).contains(q) { "Домен" }
+        else if std.text.lower(link.url).contains(q) { "Адрес" }
+        else if std.text.lower(link.tags).contains(q) { "Теги" }
+        else if std.text.lower(link.description).contains(q) { "Описание" }
+        else {
+            for entry in link.members {
+                let name = collection_name(data,entry.folder)
+                if std.text.lower(name).contains(q) { break "Папка" }
+            } else { "Источник" }
+        }
+    "$field   ·   $host"
+}
+
+test "all memberships are searchable without matching their numerical IDs" {
+    let lib = Library {}
+    assert add(mut lib,"https://a.org/wiki","Инструкция",false)
+    let first = make_folder(mut lib,"Проект",0)
+    let second = make_folder(mut lib,"Вторая папка",0)
+    assert join_folder(mut lib.links[0],first,"Проект",0)
+    assert join_folder(mut lib.links[0],second,"Вторая папка",0)
+    let keys = search_keys(lib)
+    let cat = Catalog { rows: [SearchRow { id: lib.links[0].id,key: packed_key(lib.links[0]) }] }
+    for q in ["вторая","проект","wiki"] {
+        assert catalog_query(lib,cat,.Library,0,q,"").len() == 1
+        assert query(lib,.Library,0,q,"",keys).len() == 1
+    }
+    assert catalog_query(lib,cat,.Library,0,"$second","").is_empty()
+    assert catalog_query(lib,cat,.Library,0,"","Вторая папка").len() == 1
+    assert match_hint(lib,lib.links[0],"ВТОРАЯ","a.org") == "Папка   ·   a.org"
+}

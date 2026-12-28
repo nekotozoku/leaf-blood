@@ -1,0 +1,143 @@
+namespace leaf
+
+// Scroll the content as a single clipped list. Keep the viewport, track
+// and hit target independent of the content's translation.
+@derive(Copy)
+pub struct PaneInput {
+    key: u64
+    size: ui.Size
+    view: f32
+    stamp: u64
+    wheel: bool = false
+    release: bool = false
+    precise: bool = false
+    start: bool = false
+    value: f32 = 0.0
+}
+
+@derive(Copy)
+priv struct PaneState {
+    key: u64
+    size: ui.Size
+    range: f32 = 0.0
+    stamp: u64 = 0
+    flow: Flow = Flow {}
+}
+
+priv fn pane<M>(mut v: ui.View<M>,key: str,b: ui.Box,send: |PaneInput| -> M,body: |mut ui.View<M>| -> ()) {
+    let size = v.vp()
+    let outer = v.open_row(key,ui.Box { w: b.w,h: b.h,gap: 5.0 })
+    let id = v.scope_id().bits
+    let pos = ui.ListAt { first: 0,end: 1,count: 1,anchor: 0,top: 0.0,sticky: .None }
+    v.list("flow-body",ui.Box { h: .Fill,style: b.style,pad: b.pad },pos) { mut v =>
+        v.col("content",ui.Box { gap: b.gap },body)
+    }
+    v.col("flow-rail",ui.Box { w: .Fixed(6.0),h: .Fill }) { mut v =>
+        v.spacer("gap",.Fill,.Fixed(0.0))
+        v.rect("knob",ui.Box { h: .Fixed(0.0) })
+    }
+    v.on_input { move e =>
+        let input = PaneInput { key: id,size,view: e.rect.h,stamp: e.time_ns }
+        if e.kind is .Down { button: .Left,.. } { .Send(send(PaneInput { start: true,value: e.y,..input })) }
+        else if e.kind is .Move { .Send(send(PaneInput { value: e.y,..input })) }
+        else if e.kind is .Up { .. } || e.kind is .Cancel || e.kind is .Blur { .Send(send(PaneInput { release: true,..input })) }
+        else { .Pass }
+    }
+    v.end(move outer)
+    v.on_input { move e =>
+        if e.kind is .Wheel { dy,precise,.. } && dy != 0.0 {
+            .Send(send(PaneInput { key: id,size,view: e.rect.h,stamp: e.time_ns,wheel: true,value: dy,precise }))
+        } else { .Pass }
+    }
+}
+
+priv fn pane_height(d: ui.engine.Decl,i: u64,laid: ui.engine.Laid) -> f32 {
+    let pad = d.pad_of(i)
+    laid.nat[i+1].h+pad.top+pad.bottom+2.0*d.style_of(i).border_w
+}
+
+priv fn pane_body(d: ui.engine.Decl,i: u64) -> bool {
+    if !(d.kind[i] is .List { .. }) || d.parent[i].to_u64() >= i { return false }
+    d.id[i] == d.id[d.parent[i].to_u64()].child("flow-body")
+}
+
+priv fn pane_thumb(view: f32,total: f32) -> f32 {
+    std.num.min(view,std.num.max(26.0,view*view/std.num.max(1.0,total)))
+}
+
+priv fn place_panes<M>(mut v: ui.View<M>,panes: Vec<PaneState>,tone: Tints,measure: u64) -> f32 {
+    if v.is_probe { return 0.0 }
+    let n = v.decl.len()
+    let found = for i in 0..n { if pane_body(v.decl,i) { break true } } else { false }
+    if !found { return 0.0 }
+    let layout = ui.engine.Laid.new(n)
+    ui.engine.place(v.decl,v.vw,v.vh,ui.OutlineText { line: 18.0 },mut layout)
+    for i in 0..n {
+        if !pane_body(v.decl,i) { continue }
+        let .List { at } = v.decl.kind[i] else { continue }
+        let key = v.decl.id[v.decl.parent[i].to_u64()].bits
+        let track = v.decl.end[i].to_u64()
+        if track+2 >= n { continue }
+        let total = pane_height(v.decl,i,layout)
+        if key == measure { return total }
+        let view = layout.target[i].h
+        if view <= 0.0 || total <= view { continue }
+        let f = for entry in panes { if entry.key == key { break entry.flow } } else { Flow {} }
+        let offset = std.num.clamp(f.at,0.0,total-view)
+        v.decl.lists[at.to_u64()].top = -offset
+        let h = pane_thumb(view,total)
+        v.decl.h[track+1] = .Fixed((view-h)*offset/(total-view))
+        v.decl.h[track+2] = .Fixed(h)
+        let line = v.decl.intern_style(std.u32.MAX,ui.Style { bg: .Some(color_of(tone.line)),radius: 3.0 })
+        let thumb = v.decl.intern_style(std.u32.MAX,ui.Style { bg: .Some(color_of(if f.held { tone.accent } else { tone.dim })),hover_bg: .Some(color_of(tone.accent)),radius: 3.0 })
+        v.decl.style[track] = line
+        v.decl.style[track+2] = thumb
+    }
+    0.0
+}
+
+priv fn pane_input(mut panes: Vec<PaneState>,e: PaneInput,motion: bool,measure: || -> f32) {
+    let index = for i in 0..panes.len() { if panes[i].key == e.key { break i } } else { panes.len() }
+    if !e.start && !e.wheel && (index == panes.len() || !panes[index].flow.held) { return }
+    if index == panes.len() {
+        if index >= 32 { panes.clear(); index = 0 }
+        panes.push(PaneState { key: e.key,size: e.size })
+    }
+    if e.release { panes[index].flow.held = false; return }
+    let p = panes[index]
+    // A scratch input probe omits the content. Measure an unpruned frame
+    // once per gesture and reuse it while the user is dragging or scrolling.
+    if e.start || p.stamp == 0 || p.size.w != e.size.w || p.size.h != e.size.h || e.stamp < p.stamp || e.stamp-p.stamp > 250000000 {
+        p.range = std.num.max(0.0,measure()-e.view)
+        p.size = e.size
+    }
+    p.stamp = e.stamp
+    if e.wheel { flow_event(mut p.flow,e.value,p.range,e.precise,e.stamp,motion) }
+    else if p.range > 0.0 {
+        let h = pane_thumb(e.view,p.range+e.view)
+        let travel = std.num.max(1.0,e.view-h)
+        let y = travel*std.num.clamp(p.flow.at/p.range,0.0,1.0)
+        if e.start {
+            p.flow.held = true
+            p.flow.grab = if e.value >= y && e.value < y+h { e.value-y } else { h/2.0 }
+        }
+        let pos = std.num.clamp((e.value-p.flow.grab)/travel,0.0,1.0)*p.range
+        p.flow.at = pos
+        p.flow.target = pos
+    }
+    panes[index] = p
+}
+
+priv fn panes_moving(panes: Vec<PaneState>) -> bool {
+    for p in panes { if p.flow.target != p.flow.at { return true } }
+    false
+}
+
+priv fn advance_flow(mut f: Flow) {
+    let gap = f.target-f.at
+    if gap.abs() < 0.5 { f.at = f.target } else { f.at += gap*0.28 }
+}
+
+priv fn advance_panes(mut panes: Vec<PaneState>) {
+    for i in 0..panes.len() { advance_flow(mut panes[i].flow) }
+}

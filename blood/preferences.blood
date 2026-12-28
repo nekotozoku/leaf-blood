@@ -1,0 +1,279 @@
+namespace leaf
+
+@derive(Copy,Eq)
+priv struct Shortcut { mods: u32,key: u32 }
+
+priv fn named_shortcut(key: u32) -> str {
+    match key {
+        8 => "Backspace",9 => "Tab",13 => "Enter",27 => "Esc",32 => "Space",37 => "Left",
+        38 => "Up",39 => "Right",40 => "Down",46 => "Delete",186 => ";",187 => "=",188 => ",",
+        189 => "-",190 => ".",191 => "/",192 => "`",_ => ""
+    }
+}
+
+priv fn allowed_shortcut(sc: Shortcut) -> bool {
+    if sc.mods > 15 || sc.mods & 11 == 0 { return false }
+    if sc.mods == 3 && sc.key == 66 { return false }
+    !named_shortcut(sc.key).is_empty() || (sc.key >= 48 && sc.key <= 57) || (sc.key >= 65 && sc.key <= 90) ||
+        (sc.key >= 112 && sc.key <= 135 && sc.key != 123)
+}
+
+priv fn parse_shortcut(text: str) -> Option<Shortcut> {
+    let parts = std.text.upper(text.trim()).split("+")
+    if parts.len() < 2 || parts.len() > 5 { return .None }
+    let sc = Shortcut { mods: 0,key: 0 }
+    for i in 0..parts.len()-1 {
+        let bit: u32 = match parts[i].trim() {
+            "CTRL" | "CONTROL" | "COMMANDORCONTROL" | "CMDORCTRL" => 2
+            "ALT" | "OPTION" => 1
+            "SHIFT" => 4
+            "WIN" | "SUPER" | "META" | "COMMAND" | "CMD" => 8
+            _ => return .None
+        }
+        if sc.mods & bit != 0 { return .None }
+        sc.mods |= bit
+    }
+    let end = parts[parts.len()-1].trim()
+    let normalized = match end { "RETURN" => "ENTER","ESCAPE" => "ESC","DEL" => "DELETE","~" => "`",_ => end.clone() }
+    for key in [8u32,9,13,27,32,37,38,39,40,46,186,187,188,189,190,191,192] {
+        if std.text.upper(named_shortcut(key)) == normalized { sc.key = key; break }
+    }
+    if sc.key == 0 && end.len() == 1 {
+        let c = end.byte(0)
+        if !(c >= 48 && c <= 57 || c >= 65 && c <= 90) { return .None }
+        sc.key = c.to_u32()
+    }
+    else if sc.key == 0 && end.starts_with("F") {
+        let num = std.num.parse_u64(end[1..end.len()]) ?? 0
+        if num == 0 || num > 24 { return .None }
+        sc.key = 111+num.to_u32()
+    }
+    if allowed_shortcut(sc) { .Some(sc) } else { .None }
+}
+
+priv fn shortcut_caption(o: DeskOptions) -> str {
+    let s = ""
+    if o.mods & 2 != 0 { s.push("Ctrl+") }
+    if o.mods & 1 != 0 { s.push("Alt+") }
+    if o.mods & 4 != 0 { s.push("Shift+") }
+    if o.mods & 8 != 0 { s.push("Win+") }
+    let named = named_shortcut(o.key)
+    if !named.is_empty() { s.push(named); return s }
+    if o.key >= 112 && o.key <= 135 { let n = o.key-111; return "${s}F$n" }
+    if o.key < 48 || o.key > 90 { return "" }
+    let letters = "0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let pos = o.key.to_u64()-48
+    s.push(letters[pos..pos+1])
+    s
+}
+
+priv fn bind_shortcut(hwnd: u64,mut id: i32,next: DeskOptions) -> bool needs { Win } {
+    let target: i32 = if id == 1 { 4 } else { 1 }
+    if Win.hotkey(hwnd,target,0x4000 | next.mods,next.key) == 0 { return false }
+    if id != 0 { let _ = Win.offkey(hwnd,id) }
+    id = target
+    true
+}
+
+// Use one user-scoped registration across upgrades. Do not remove a
+// different installation's entry from a portable copy of Leaf.
+priv fn login_path() -> str { "Software\\Microsoft\\Windows\\CurrentVersion\\Run" }
+
+priv fn login_command() -> str needs { std.sys.Process } {
+    let path = (std.sys.Process.self_path() ?? "").replace("/","\\")
+    if path.is_empty() || path.contains("\"") { return "" }
+    "\"$path\""
+}
+
+priv fn login_enabled() -> bool needs { Desk,std.sys.Process } {
+    if !(std.os.target() is .Windows) { return false }
+    let key = Tick {}
+    if Desk.reg_open(0xffffffff80000001,wide(login_path()),0,1,mut key) != 0 { return false }
+    defer { let _ = Desk.reg_close(key.value) }
+    let command = login_command()
+    !command.is_empty() && std.text.lower(reg_text(key.value,"LeafBlood")) == std.text.lower(command)
+}
+
+priv fn set_login(enable: bool) -> bool needs { Desk,std.sys.Process } {
+    if !(std.os.target() is .Windows) { return false }
+    if login_enabled() == enable { return true }
+    let path = wide(login_path())
+    let name = wide("LeafBlood")
+    if enable {
+        let command = login_command()
+        if command.is_empty() { return false }
+        let value = wide(command)
+        if value.len() > 260 || Desk.set_run(0xffffffff80000001,path,name,1,value,value.len().to_u32()*2) != 0 { return false }
+    } else if Desk.delete_run(0xffffffff80000001,path,name) != 0 { return false }
+    login_enabled() == enable
+}
+
+priv struct BarPreferences {
+    login: bool = false
+    changed_login: bool = false
+    hide_taskbar: bool = true
+    changed_taskbar: bool = false
+    original: DeskOptions = DeskOptions {}
+    values: DeskOptions = DeskOptions {}
+    hotkey: str = "Ctrl+Alt+L"
+    message: str = ""
+    applied: bool = false
+}
+
+priv fn bar_preferences() -> BarPreferences needs { std.sys.Fs,std.sys.Env,Desk,std.sys.Process } {
+    let o = desk_options()
+    BarPreferences { login: login_enabled(),hide_taskbar: taskbar_preference(),original: o,values: o,hotkey: shortcut_caption(o) }
+}
+
+priv fn terminal_name(id: u32) -> str {
+    match id { 1 => "PowerShell",2 => "Windows Terminal",_ => "CMD" }
+}
+
+priv fn changed_preference(mut b: BarPreferences,item: u32) {
+    b.message = ""
+    b.applied = false
+    match item {
+        1 => b.values.apps = !b.values.apps
+        2 => b.values.tray_icons = !b.values.tray_icons
+        3 => b.values.top = !b.values.top
+        4 => b.values.auto_hide = !b.values.auto_hide
+        11 => { b.login = !b.login; b.changed_login = !b.changed_login }
+        10 => b.values.launcher = !b.values.launcher
+        5 => b.values.caps = !b.values.caps
+        6 => b.values.reserve = !b.values.reserve
+        7 => b.values.autoscale = !b.values.autoscale
+        8 => { b.hide_taskbar = !b.hide_taskbar; b.changed_taskbar = !b.changed_taskbar }
+        9 => b.values.dismiss_on_blur = !b.values.dismiss_on_blur
+        20 => b.values.tray_limit = if b.values.tray_limit == 99 { 10 } else { b.values.tray_limit-std.num.min(1u32,b.values.tray_limit) }
+        21 => b.values.tray_limit = std.num.min(99u32,b.values.tray_limit+1)
+        22 => b.values.tray_limit = 99
+        23 | 24 | 25 => b.values.terminal = item-23
+        34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 77 | 79 => b.values.hidden_tools = b.values.hidden_tools ^ tool_bit(item-30)
+        100 | 125 | 150 | 175 | 200 => { b.values.autoscale = false; b.values.scale = item }
+        _ => ()
+    }
+}
+
+priv fn apply_preferences(mut b: BarPreferences) needs { std.sys.Fs,std.sys.Env,Win,Desk,std.sys.Process } {
+    b.applied = false
+    let .Some(sc) = parse_shortcut(b.hotkey) else {
+        b.message = "Добавьте Ctrl, Alt или Win. Например, Alt+Space."
+        return
+    }
+    b.values.key = sc.key
+    b.values.mods = sc.mods
+    let bar = Win.find(0,wide("Leaf Blood Bar"))
+    if bar == 0 || b.original.key != sc.key || b.original.mods != sc.mods {
+        if Win.hotkey(0,0x511,0x4000 | sc.mods,sc.key) == 0 { b.message = "Сочетание уже занято. Выберите другое."; return }
+        let _ = Win.offkey(0,0x511)
+    }
+    if b.values.caps && (!b.original.caps || bar == 0) {
+        if Win.hotkey(0,0x512,0x4000,20) == 0 { b.message = "Caps Lock занят другим приложением."; return }
+        let _ = Win.offkey(0,0x512)
+    }
+    if desk_options() != b.original { b.message = "Параметры изменились. Обновите их и повторите."; return }
+    if b.changed_login {
+        if !set_login(b.login) {
+            b.message = "Не удалось изменить автозагрузку Windows."
+            return
+        }
+        b.changed_login = false
+    }
+    if !remember(b.values) { b.message = "Не удалось записать параметры панели."; return }
+    if b.changed_taskbar && !remember_taskbar(b.hide_taskbar) {
+        b.original = b.values
+        b.message = "Не удалось записать режим панели задач."
+        return
+    }
+    b.changed_taskbar = false
+    b.hotkey = shortcut_caption(b.values)
+    b.original = b.values
+    b.applied = true
+    if bar == 0 { b.message = "Сохранено. Параметры вступят в силу при запуске панели." }
+    else {
+        let _ = Win.post(bar,0x8063,0,0)
+        b.message = "Параметры панели сохранены."
+    }
+}
+
+priv fn preference_button(english: bool,mut v: ui.View<Control>,id: u32,name: str,enabled: bool,t: ControlTheme) {
+    v.row_ix(id.to_u64(),ui.Box { align: .Center,gap: 8.0 }) { mut v =>
+        v.text_box("label",name,.Fill,.Fixed(24.0),t.ink)
+        v.button_box("toggle",if enabled { tx(english,"Вкл","On") } else { tx(english,"Выкл","Off") },.Fixed(64.0),.Fixed(36.0),if enabled { t.selected } else { t.normal },.Option { item: id })
+    }
+}
+
+priv fn preferences_view(english: bool,mut v: ui.View<Control>,b: BarPreferences,t: ControlTheme) {
+    let o = b.values
+    pane(mut v,"choices",ui.Box { h: .Fill,gap: 9.0 },|input| .Pane { input }) { mut v =>
+        v.text("title","Leaf Bar",t.heading)
+        preference_button(english,mut v,1,tx(english,"Открытые приложения","Running apps"),o.apps,t)
+        preference_button(english,mut v,2,tx(english,"Значки из трея","Tray icons"),o.tray_icons,t)
+        if o.tray_icons {
+            let n = o.tray_limit
+            v.row("visible",ui.Box { gap: 5.0,align: .Center }) { mut v =>
+                v.text_box("amount",if n == 99 { tx(english,"Все значки","All icons") } else { tx(english,"Видно: $n","Visible: $n") },.Fill,.Fixed(22.0),t.ink)
+                v.button_styled("less",tx(english,"Меньше","Fewer"),t.normal,.Option { item: 20 })
+                if n != 99 { v.button_styled("more",tx(english,"Больше","More"),t.normal,.Option { item: 21 }) }
+                v.button_styled("all",tx(english,"Все","All"),if n == 99 { t.selected } else { t.normal },.Option { item: 22 })
+            }
+        }
+        for id in [4u32,5,47,49,6,7,8,9,10,11] {
+            preference_button(english,mut v,30+id,dock_caption(english,id),tool_width(id,o.hidden_tools) != 0,t)
+        }
+        if tool_width(5,o.hidden_tools) > 0 {
+            for n in 0u32..3u32 {
+                v.button_box("app$n",terminal_name(n),.Fill,.Fixed(36.0),if o.terminal == n { t.selected } else { t.normal },.Option { item: 23+n })
+            }
+        }
+        preference_button(english,mut v,3,tx(english,"Панель сверху","Top bar"),o.top,t)
+        preference_button(english,mut v,4,tx(english,"Скрывать в полноэкранном режиме","Hide in full screen"),o.auto_hide,t)
+        preference_button(english,mut v,6,tx(english,"Оставлять место для панели","Reserve bar space"),o.reserve,t)
+        preference_button(english,mut v,7,tx(english,"Масштаб по настройкам дисплея","Use display scale"),o.autoscale,t)
+        if !o.autoscale {
+            v.row("scale",ui.Box { gap: 7.0 }) { mut v =>
+                for size in [100u32,125,150,175,200] {
+                    v.button_styled("$size","$size%",if size == o.scale { t.selected } else { t.normal },.Option { item: size })
+                }
+            }
+        }
+        preference_button(english,mut v,11,tx(english,"Автозагрузка с Windows","Start with Windows"),b.login,t)
+        preference_button(english,mut v,10,tx(english,"Поиск программ по Win","Open app search with Win"),o.launcher,t)
+        preference_button(english,mut v,5,tx(english,"Менять раскладку по Caps Lock","Switch input language with Caps Lock"),o.caps,t)
+        v.text("label",tx(english,"Быстрая заметка","Quick note"),t.ink)
+        v.field("combo","Ctrl+Alt+L",b.hotkey,ui.FieldSpec { style: t.normal,h: .Fixed(38.0) }) { move value => .Hotkey { text: move value } }
+        preference_button(english,mut v,9,tx(english,"Сохранять и закрывать при потере фокуса","Save and close on focus loss"),o.dismiss_on_blur,t)
+    }
+    if !b.message.is_empty() { v.text_box("message",notice(english,b.message),.Fill,.Fixed(40.0),if b.applied { t.ink } else { t.red }) }
+    v.row("apply",ui.Box { gap: 8.0 }) { mut v =>
+        v.button_styled("save",tx(english,"Применить","Apply"),t.selected,.Apply)
+        v.button_styled("read",tx(english,"Обновить","Refresh"),t.normal,.Read)
+        v.button_styled("reset",tx(english,"Сброс","Reset"),t.normal,.Defaults)
+    }
+}
+
+test "hotkeys normalize modifiers and reject reserved or ambiguous shortcuts" {
+    let .Some(sc) = parse_shortcut("alt + Ctrl + l") else { assert false; return }
+    assert sc.key == 76 && sc.mods == 3
+    assert parse_shortcut(shortcut_caption(DeskOptions {})) == .Some(sc)
+    assert parse_shortcut("Ctrl+Shift+F15") == .Some(Shortcut { mods: 6,key: 126 })
+    assert parse_shortcut("Win+0") == .Some(Shortcut { mods: 8,key: 48 })
+    for bad in ["L","Ctrl++","Ctrl+Ctrl+X","Shift+Q","Ctrl+Alt+B","Alt+F12","Ctrl+F25","Alt+猫","Ctrl+%","Meta+Foo"] { assert parse_shortcut(bad).is_none() }
+}
+
+test "old desktop settings keep their state and get safe defaults" {
+    let .Ok { value: o } = try std.json.decode<DeskOptions>(r#"{"scale":125,"top":true,"caps":false,"tray_icons":false,"apps":true,"auto_hide":true}"#) else { assert false; return }
+    assert o.scale == 125 && o.top && !o.tray_icons
+    assert !o.reserve && shortcut_caption(o) == "Ctrl+Alt+L"
+    assert !o.keep_in_taskbar && !o.dismiss_on_blur
+}
+
+test "Leaf classic modifier aliases and named keys round-trip" {
+    assert parse_shortcut("Alt+Space") == .Some(Shortcut { mods: 1,key: 32 })
+    assert parse_shortcut("Option+CmdOrCtrl+Return") == .Some(Shortcut { mods: 3,key: 13 })
+    assert parse_shortcut("Meta+Escape") == .Some(Shortcut { mods: 8,key: 27 })
+    for name in ["Ctrl+;","Alt+`","Ctrl+Shift+Backspace","Ctrl+Alt+Down","Ctrl+Enter","Win+Space","Ctrl+,","Ctrl+/","Ctrl+Delete","Alt+Tab"] {
+        let .Some(sc) = parse_shortcut(name) else { assert false; return }
+        assert shortcut_caption(DeskOptions { key: sc.key,mods: sc.mods }) == name
+    }
+}

@@ -1,0 +1,220 @@
+namespace leaf
+
+// All positions here are logical pixels. Painting, focus, clicks and anchored
+// windows share the same grid. A divider only exists between occupied groups.
+@derive(Copy)
+priv struct DockGrid {
+    folder: i32
+    apps: i32
+    tray: i32
+    camera: i32
+    system: i32
+    mask: u32
+    width: i32
+}
+
+priv fn tool_bit(t: u32) -> u32 {
+    let n: u32 = if t == 47 { 12 } else if t == 49 { 13 } else { t }
+    1u32 << n
+}
+
+priv fn tool_width(t: u32,mask: u32) -> i32 {
+    if mask & tool_bit(t) != 0 { return 0 }
+    match t {
+        8 => 68
+        11 => 62
+        _ => 46
+    }
+}
+
+priv fn rail_grid(slots: u64,tasks: u64,tray: u64,mask: u32) -> DockGrid {
+    let folder = 115+46*slots.to_i32()
+    let launch = tool_width(4,mask)+tool_width(5,mask)
+    let apps = folder+launch+(if slots == 0 && launch == 0 { 0 } else { 14 })
+    let icons = apps+(if tasks > 0 { 46*tasks.to_i32()+14 } else { 0 })
+    let camera = icons+(if tray > 0 { 46*tray.to_i32()+14 } else { 0 })
+    let photos = tool_width(47,mask)+tool_width(49,mask)
+    let system = camera+(if photos > 0 { photos+14 } else { 0 })
+    let tail = system
+    for t in 6u32..12u32 { tail += tool_width(t,mask) }
+    DockGrid { folder,apps,tray: icons,camera,system,mask,width: tail+9-(if tail == system { 14 } else { 0 }) }
+}
+
+priv fn rail_layout(s: Strip,pins: u64,h: Hover) -> DockGrid {
+    rail_grid(pins+(if h.extra > 0 { 1 } else { 0 }),s.task_slots,s.tray_slots,s.hidden_tools)
+}
+
+priv fn rail_divider(dc: u64,after: i32) needs { Win } {
+    block(dc,after-7,16,1,24,0x302a30)
+}
+
+priv fn rail_hover(dc: u64,center: i32,hot: bool,focused: bool) needs { Win,Desk } {
+    if focused { round_box(dc,center-22,6,44,44,22,bgr(Tints {}.accent)) }
+    if hot || focused { round_box(dc,center-20,8,40,40,18,bgr(Tints {}.selected)) }
+}
+
+priv fn rail_tool(x: u64,r: DockGrid) -> u32 {
+    if x >= 9 && x < 101 { return if x < 55 { 1 } else { 2 } }
+    if x >= r.folder.to_u64() && x < (r.folder+tool_width(4,r.mask)).to_u64() { return 4 }
+    let terminal = r.folder+tool_width(4,r.mask)
+    if x >= terminal.to_u64() && x < (terminal+tool_width(5,r.mask)).to_u64() { return 5 }
+    let edge = r.system
+    if x < edge.to_u64() { return 0 }
+    for t in 6u32..12u32 {
+        edge += tool_width(t,r.mask)
+        if x < edge.to_u64() { return t }
+    }
+    0
+}
+
+priv fn photo_at(x: u64,g: DockGrid) -> u32 {
+    let start = g.camera.to_u64()
+    if x < start { return 0 }
+    let split = start+tool_width(47,g.mask).to_u64()
+    if x < split { 47 } else if x < split+tool_width(49,g.mask).to_u64() { 49 } else { 0 }
+}
+
+priv fn rail_center(t: u32,r: DockGrid) -> i32 {
+    match t {
+        1 => 32
+        2 => 78
+        4 => r.folder+23
+        5 => r.folder+tool_width(4,r.mask)+23
+        47 => r.camera+23
+        49 => r.camera+tool_width(47,r.mask)+23
+        12 => r.folder-23
+        _ => {
+            let at = r.system
+            for n in 6u32..t { at += tool_width(n,r.mask) }
+            at+tool_width(t,r.mask)/2
+        }
+    }
+}
+
+priv fn tray_folded(s: Strip) -> bool {
+    s.tray_slots > 0 && (s.tray.len() > s.tray_slots || s.tray.len() > s.tray_limit)
+}
+
+priv fn dock_caption(english: bool,t: u32) -> str {
+    match t {
+        1 => tx(english,"Закладки и поиск","Search bookmarks")
+        2 => tx(english,"Быстрая заметка","Quick note")
+        4 => tx(english,"Мой компьютер","This PC")
+        5 => tx(english,"Консоль","Console")
+        6 => tx(english,"Подключения","Connections")
+        7 => tx(english,"Микшер звука","Audio mixer")
+        8 => tx(english,"Нагрузка и память","CPU and memory")
+        9 => tx(english,"Сменить раскладку","Switch input language")
+        10 => tx(english,"Уведомления","Notifications")
+        11 => tx(english,"Время","Clock")
+        12 => tx(english,"Все закрепления","All pins")
+        47 => tx(english,"Скриншот","Screenshot")
+        49 => tx(english,"Ссылка на снимок","Screenshot link")
+        _ => ""
+    }
+}
+
+priv fn rail_more(h: Hover,x: u64,r: DockGrid) -> bool {
+    h.extra > 0 && x >= r.folder.to_u64()-46 && x < r.folder.to_u64()
+}
+
+
+// The one-shot hover window is never activated or hit-tested. It owns
+// exactly one bitmap until the pointer moves, even on a high-DPI display.
+priv fn hide_rail_tip(owner: u64,mut tip: Tick) needs { Win,Desk } {
+    let _ = Desk.stop_timer(owner,20)
+    if tip.value == 0 { return }
+    let old = Win.signal(tip.value,0x172,0,0)
+    if old != 0 { let _ = Win.delete(old) }
+    let _ = Win.close(tip.value)
+    tip.value = 0
+}
+
+priv fn badge_tip(item: Badge) -> str needs { Win } {
+    let name = item.name.split("?")[0].split("#")[0].trim()
+    if item.window == 0 {
+        let tip = item.tray_label.split("\n")[0].trim()
+        if !tip.is_empty() && clean(tip) && !tip.contains("://") && lower(name) != lower(tip) { return tip }
+        return name
+    }
+    let text = Vec.filled<u16>(160,0)
+    if Win.read_text(item.window,mut text.items.slice_mut(0,160),160) < 1 { return name }
+    let raw = std.sys.utf16_slice_to_utf8(text) ?? ""
+    let caption = raw.split("?")[0].split("#")[0].trim()
+    if !clean(caption) || caption.is_empty() || caption == name { return name }
+    if caption.ends_with(name) { return caption }
+    "$name  ·  $caption"
+}
+
+priv fn show_rail_tip(owner: u64,mut tip: Tick,h: Hover,pins: Vec<Link>,s: Strip,grid: DockGrid,o: DeskOptions) needs { Win,Desk } {
+    hide_rail_tip(owner,mut tip)
+    if h.outside || h.drag < pins.len() || Desk.visible(owner) == 0 { return }
+    let box = Bounds {}
+    if Desk.rect(owner,mut box) == 0 { return }
+    let title = ""
+    let center = 0
+    if h.slot < pins.len() {
+        let item = pins[h.slot]
+        let short = item.title.split("?")[0].split("#")[0].trim()
+        center = 138+46*h.slot.to_i32()
+        title = short.clone()
+        if !item.url.is_empty() {
+            let host = item.url.split("/")[2].split("?")[0].split("#")[0].trim()
+            if host != short { title = if short.is_empty() { host.clone() } else { "$short  ·  $host" } }
+        }
+    } else if s.hover != std.u64.MAX {
+        let tray = s.hover >= 100
+        let i = if tray { s.hover-100 } else { s.hover }
+        let count = if tray { s.tray.len() } else { s.tasks.len() }
+        let slots = if tray { s.tray_slots } else { s.task_slots }
+        if i >= count || i >= slots { return }
+        center = (if tray { grid.tray } else { grid.apps })+23+46*i.to_i32()
+        title = if i+1 == slots && (count > slots || (tray && tray_folded(s))) { if tray { tx(h.english,"Другие значки трея","More tray icons") } else { tx(h.english,"Другие окна","More windows") } }
+            else if tray { badge_tip(s.tray[(s.tray_page+i)%count]) }
+            else { badge_tip(s.tasks[(s.page+i)%count]) }
+    } else {
+        let tool = if h.camera != 0 { h.camera } else { h.tool }
+        if tool == 0 || (h.undo && tool >= 8 && tool <= 11) { return }
+        center = rail_center(tool,grid)
+        title = if tool == 5 { terminal_name(o.terminal) } else { dock_caption(h.english,tool) }
+    }
+    if title.is_empty() { return }
+    title = short_label(title,68)
+    let screen = Win.get_dc(0)
+    if screen == 0 { return }
+    let dc = Win.buffer(screen)
+    defer { let _ = Win.release_dc(0,screen) }
+    if dc == 0 { return }
+    defer { let _ = Win.free_dc(dc) }
+    let font = Win.font(-pixels(13,o.scale),0,0,0,500,0,0,0,1,0,0,5,0,wide("Leaf Sans"))
+    let prior = Win.select(dc,font)
+    defer { let _ = Win.select(dc,prior); let _ = Win.delete(font) }
+    let _ = Win.bg(dc,1)
+    let text = wide(title)
+    let calc = Bounds {}
+    let _ = Win.text(dc,text,-1,mut calc,0xc20)
+    let area = screen_at(display_point()).work
+    let w = std.num.min(area.right-area.left-16,std.num.clamp(calc.right+pixels(26,o.scale),pixels(56,o.scale),pixels(360,o.scale)))
+    let height = pixels(33,o.scale)
+    if w < 32 || height < 12 { return }
+    let x = std.num.clamp(box.left+pixels(center,o.scale)-w/2,area.left+8,area.right-w-8)
+    let y = if o.top { box.bottom+8 } else { box.top-height-8 }
+    let popup = Win.create(0x080800a8,wide("STATIC"),wide(""),0x8000020e,x,y,w,height,owner,0,0,0)
+    if popup == 0 { return }
+    let bmp = Win.bitmap(screen,w,height)
+    if bmp == 0 { let _ = Win.close(popup); return }
+    let prev = Win.select(dc,bmp)
+    let r = pixels(16,o.scale)
+    block(dc,0,0,w,height,0x030102)
+    round_box(dc,0,0,w,height,r,bgr(blood_red()))
+    round_box(dc,1,1,w-2,height-2,r-2,0x1f1924)
+    let pad = pixels(10,o.scale)
+    let line = Bounds { left: pad,right: w-pad,bottom: height }
+    let _ = Win.ink(dc,0xf5f3f7)
+    let _ = Win.text(dc,text,-1,mut line,0x8825)
+    let _ = Win.select(dc,prev)
+    let _ = Win.signal(popup,0x172,0,bmp)
+    let _ = Desk.alpha(popup,0x030102,255,3)
+    let _ = Win.show(popup,4)
+    tip.value = popup
+}

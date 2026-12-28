@@ -1,0 +1,185 @@
+namespace leaf
+
+@derive(Copy)
+pub enum PhoneAction { Refresh,Local,Private,Books,Start,Confirm,Cancel,Reveal,Address,Copy,Stop }
+
+priv struct PhoneUI {
+    port: str = "3846"
+    secure: bool = false
+    books: bool = false
+    confirm: bool = false
+    check: u64 = 0
+    hide: u64 = 0
+    minutes: u64 = 0
+    since: i64 = 0
+    address: str = ""
+}
+
+priv fn phone_msg(what: PhoneAction) -> Msg { .Phone { what } }
+
+priv fn service_state(base: str,now: i64) -> PhoneStatus needs { std.sys.Fs } {
+    if base.is_empty() || !(std.sys.Fs.exists("$base/mobile.key") ?? false) { return PhoneStatus {} }
+    let raw = std.sys.Fs.read_text("$base/mobile.json") ?? ""
+    let status = std.json.decode<PhoneStatus>(raw) ?? PhoneStatus {}
+    if status.port < 1024 || status.port > 65535 || status.issued <= 0 ||
+        status.issued > now+5000000000 || now-status.issued >= 3600000000000 ||
+        status.updated < now-18000000000 || status.updated > now+5000000000 { return PhoneStatus {} }
+    if !status.domain.is_empty() && !private_host(status.domain) { return PhoneStatus {} }
+    move status
+}
+
+priv fn actual_phone(mut s: State) needs { std.sys.Clock,std.sys.Fs,std.sys.Env } {
+    let now = std.sys.Clock.wall().ns
+    let base = folder()
+    let state = service_state(base,now)
+    let port = state.port
+    if state.issued != s.phone.since || s.phone.hide <= std.perf.now_ns() { s.pairing = "" }
+    if port == 0 {
+        if s.phone.since != 0 {
+            s.phone.since = 0
+            s.phone.address = ""
+            s.phone.books = false
+            s.phone.secure = false
+            s.status = "Сеанс завершён"
+        }
+        if s.phone.check != 0 && !base.is_empty() {
+            let failed = std.sys.Fs.read_text("$base/mobile-error.txt") ?? ""
+            let elapsed = std.perf.now_ns()-s.phone.check
+            if !failed.is_empty() || elapsed > 18000000000 {
+                s.status = if failed.is_empty() { "Проверьте доступность порта и повторите запуск" } else { clip(failed,250) }
+                s.phone.check = 0
+            }
+        }
+        return
+    }
+    if s.phone.check != 0 { s.status = "Сеанс запущен. Передайте ключ только на своё устройство." }
+    s.phone.since = state.issued
+    s.phone.check = 0
+    s.phone.confirm = false
+    s.phone.port = "$port"
+    s.phone.minutes = (3600000000000-std.num.max(0,now-state.issued)+59999999999).to_u64()/60000000000
+    s.phone.books = state.books
+    s.phone.secure = !state.domain.is_empty()
+    let domain = state.domain
+    s.phone.address = if domain.is_empty() { "http://127.0.0.1:$port/" } else { "https://$domain/" }
+}
+
+priv fn start_mobile(port: u64,books: bool,secure: bool) -> bool needs { std.sys.Process } {
+    let path = std.sys.Process.self_path() ?? ""
+    if path.is_empty() || port < 1024 || port > 65535 { return false }
+    let cmd = std.sys.command(path)
+    let start = if secure { "--private" } else { "--serve" }
+    let suffix = if books { "-books" } else { "" }
+    cmd.args = ["$start$suffix=$port"]
+    detached(cmd)
+}
+
+priv fn stop_mobile() -> bool needs { std.sys.Env,std.sys.Fs } {
+    let dir = folder()
+    if dir.is_empty() { return false }
+    let cancel = (try std.sys.Fs.remove("$dir/mobile.pending")).is_ok()
+    (try std.sys.Fs.remove("$dir/mobile.key")).is_ok() || cancel
+}
+
+priv fn phone_action(mut s: State,what: PhoneAction) needs { ui.WindowHost,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Process } {
+    if !(s.page is .Phone) && !device_settings(s) { return }
+    actual_phone(mut s)
+    if what is .Refresh { return }
+    if what is .Stop {
+        s.pairing = ""
+        s.phone = PhoneUI { port: s.phone.port.clone() }
+        s.status = if stop_mobile() { "Доступ выключен" } else { "Нет активного сеанса" }
+        return
+    }
+    if s.phone.check != 0 { return }
+    if s.phone.since != 0 {
+        if what is .Reveal {
+            if s.pairing.is_empty() {
+                s.pairing = session_code()
+                s.phone.hide = std.perf.now_ns()+15000000000
+                s.status = if s.pairing.is_empty() { "Ключ недоступен" } else { "Ключ скроется через 15 секунд" }
+            } else { s.pairing = ""; s.status = "" }
+        } else if what is .Address || what is .Copy {
+            let data = if what is .Address { s.phone.address.clone() } else { session_code() }
+            if data.is_empty() || !ui.engine.host_clipboard_write(s.host,data) { s.status = "Не удалось скопировать"; return }
+            s.status = if what is .Address { "Адрес скопирован без ключа" } else { "Ключ скопирован. Он может остаться в истории буфера обмена." }
+        }
+        return
+    }
+    s.status = ""
+    if what is .Local { s.phone.secure = false; s.phone.confirm = false }
+    if what is .Private { s.phone.secure = true; s.phone.confirm = false }
+    if what is .Books { s.phone.books = !s.phone.books; s.phone.confirm = false }
+    if what is .Cancel { s.phone.confirm = false }
+    if !(what is .Start || what is .Confirm) { return }
+    let port = std.num.parse_u64(s.phone.port.trim()) ?? 0
+    if port < 1024 || port > 65535 { s.status = "Введите порт от 1024 до 65535"; return }
+    if s.phone.books || s.phone.secure {
+        if !s.phone.confirm || !(what is .Confirm) { s.phone.confirm = true; return }
+    }
+    s.phone.confirm = false
+    if !start_mobile(port,s.phone.books,s.phone.secure) { s.status = "Не удалось запустить мобильный модуль"; return }
+    s.phone.check = std.perf.now_ns()
+    s.status = "Запуск…"
+}
+
+priv fn phone_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,primary: ui.StyleId,card: ui.StyleId) {
+    let p = s.phone
+    v.row("top",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+        v.text("label",tx(s.english,"Мобильный доступ","Phone access"),ink)
+        v.text_box("hint",tx(s.english,"До 60 минут по ключу","Up to 60 minutes with a key"),.Fill,.Fixed(24.0),dim)
+    }
+    if p.since != 0 {
+        let n = p.minutes
+        let live = if p.secure { "Tailscale Serve" } else { tx(s.english,"Локальный сервер","Local server") }
+        v.col("live",ui.Box { gap: 12.0,style: card,pad: ui.Insets.all(16.0) }) { mut v =>
+            v.row("cap",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+                v.text_box("state",tx(s.english,"$live   ·   осталось $n мин","$live   ·   $n min left"),.Fill,.Fixed(24.0),ink)
+                v.button_styled("stop",tx(s.english,"Остановить","Stop"),primary,phone_msg(.Stop))
+            }
+            v.text("scope",if p.books { tx(s.english,"Дневник, закладки и подключённые папки знаний","Diary, bookmarks and connected folders") } else { tx(s.english,"Дневник и закладки","Diary and bookmarks") },dim)
+            v.text_box("address",short_label(p.address,72),.Fill,.Fixed(26.0),ink)
+            v.row("commands",ui.Box { gap: 8.0 }) { mut v =>
+                v.button_styled("link",tx(s.english,"Копировать адрес","Copy address"),normal,phone_msg(.Address))
+                v.button_styled("show",if s.pairing.is_empty() { tx(s.english,"Показать ключ","Show key") } else { tx(s.english,"Скрыть ключ","Hide key") },active,phone_msg(.Reveal))
+                v.button_styled("key",tx(s.english,"Копировать ключ","Copy key"),normal,phone_msg(.Copy))
+            }
+            if !s.pairing.is_empty() { v.text("code",s.pairing,ink) }
+        }
+        v.text("hint",if p.secure { tx(s.english,"Откройте адрес на устройстве в вашей сети Tailscale и введите ключ.","Open the address on your Tailscale device and enter the key.") } else { tx(s.english,"Адрес открывается на этом компьютере. Для телефона выберите Tailscale.","Local address. Use Tailscale to connect a phone.") },dim)
+        v.text("privacy",tx(s.english,"Ключ даёт доступ к чтению и изменению записей. Скрывайте его при показе экрана.","The key grants read and write access. Keep it private."),dim)
+        return
+    }
+    if p.check != 0 {
+        v.text("pending",if p.secure { tx(s.english,"Проверяю закрытый маршрут Tailscale…","Checking the Tailscale route…") } else { tx(s.english,"Запускаю локальный сервер…","Starting local server…") },ink)
+        v.button_styled("cancel",tx(s.english,"Отменить","Cancel"),normal,phone_msg(.Stop))
+        return
+    }
+    v.row("modes",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+        v.button_styled("local",tx(s.english,"Этот компьютер","This PC"),if p.secure { normal } else { active },phone_msg(.Local))
+        v.button_styled("ts","Tailscale Serve",if p.secure { active } else { normal },phone_msg(.Private))
+        v.spacer("flex",.Fill,.Fixed(1.0))
+        v.text("portLabel",tx(s.english,"Порт","Port"),dim)
+        v.col("portBox",ui.Box { w: .Fixed(100.0) }) { mut v =>
+            v.field("port","3846",p.port,ui.FieldSpec { style: normal,h: .Fixed(40.0) }) { move value => .Text { slot: 17,value: move value } }
+        }
+    }
+    v.col("info",ui.Box { gap: 13.0,style: card,pad: ui.Insets.all(16.0) }) { mut v =>
+        v.text("scope",tx(s.english,"Доступ к чтению и изменению дневника и закладок.","The connected device can read and edit your diary and bookmarks."),ink)
+        v.row("kb",ui.Box { gap: 10.0,align: .Center }) { mut v =>
+            v.button_styled("books",if p.books { tx(s.english,"Записи доступны","Folders on") } else { tx(s.english,"Записи скрыты","Folders off") },if p.books { active } else { normal },phone_msg(.Books))
+        }
+        if p.secure {
+            v.text("where",tx(s.english,"Leaf займёт HTTPS 8443 на время сеанса. Занятый маршрут останется без изменений.","The session uses HTTPS port 8443. Existing routes stay unchanged."),dim)
+        } else {
+            v.text("hint",tx(s.english,"Для телефона выберите Tailscale Serve.","Listening on 127.0.0.1. Use Tailscale Serve for phone access."),dim)
+        }
+    }
+    if p.confirm {
+        v.text("confirm",tx(s.english,"Устройства с ключом получат выбранный доступ до окончания сеанса.","Devices with the key have access until the session ends."),ink)
+        v.row("confirmRow",ui.Box { gap: 8.0 }) { mut v =>
+            v.button_styled("on",tx(s.english,"Включить на час","Enable for one hour"),primary,phone_msg(.Confirm))
+            v.button_styled("cancel",tx(s.english,"Отмена","Cancel"),normal,phone_msg(.Cancel))
+        }
+    } else { v.button_styled("start",tx(s.english,"Начать сеанс","Start session"),primary,phone_msg(.Start)) }
+}
