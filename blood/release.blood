@@ -1,6 +1,6 @@
 namespace leaf
 
-priv fn leaf_version() -> str { "0.9.10" }
+priv fn leaf_version() -> str { "0.9.11" }
 priv fn release_key() -> str { "4543533120000000ebe958734c9dc18227a95e4516bdc31a25b13547249b1b84a92175e35f2b8fc97b7db1ab68bba5f36ed40338d788b425769c9afa1a8ba9cac2872ce6692b1624" }
 priv fn release_root() -> str { "https://github.com/nekotozoku/leaf-blood/releases" }
 

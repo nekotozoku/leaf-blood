@@ -1,0 +1,48 @@
+namespace leaf
+
+// Slot 3 in the library is independent of the header, undo data and day frames.
+// Read it only on folder sync or purge. Never interpret a damaged list as empty.
+@derive(std.Json)
+priv struct RecordExclusions { hashes: Vec<str> }
+
+priv fn read_exclusions(mut db: bsqlite.Database) -> RecordExclusions needs { std.sys.Fs } fails { bsqlite.Error } {
+    let args: Vec<bsqlite.OwnedVal> = [.Int(3)]
+    let res = db.query_params("SELECT data FROM leaf_info WHERE id=?",args.view_of())?
+    if res.rows.is_empty() { return RecordExclusions { hashes: [] } }
+    let raw = res.rows[0].vals[0].as_str() ?? ""
+    let .Ok { value: saved } = try std.json.decode<RecordExclusions>(raw) else { fail bsqlite.Error.Corrupt }
+    for hash in saved.hashes {
+        if hash.len() != 64 || !std.enc.is_lower_hex(hash) { fail bsqlite.Error.Corrupt }
+    }
+    move saved
+}
+
+priv fn exclusion_set(saved: RecordExclusions) -> Set<str> {
+    let out = Set.new<str>()
+    for hash in saved.hashes { let _ = out.insert(hash.clone()) }
+    move out
+}
+
+priv fn record_exclusions(path: str,revision: u64) -> Set<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !(std.sys.Fs.exists(path) ?? true) { return Set.new<str>() }
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    if vault_header(mut db)?.meta.revision != revision { fail bsqlite.Error.Busy }
+    exclusion_set(read_exclusions(mut db)?)
+}
+
+// Run inside the same transaction as the confirmed deletion. Normal edits,
+// import rollback and deduplication must never suppress future discoveries.
+priv fn remember_purge(mut db: bsqlite.Database,patch: Delta) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let removed = patch.undo.old.links
+    if removed.is_empty() || removed.len() != patch.removed.len() { fail bsqlite.Error.Constraint }
+    let saved = read_exclusions(mut db)?
+    let seen = exclusion_set(saved)
+    for row in removed {
+        if front_visible(row) { fail bsqlite.Error.Constraint }
+        let key = site_key(bookmark_address(row.url))
+        if seen.insert(key.clone()) { saved.hashes.push(move key) }
+    }
+    let args: Vec<bsqlite.OwnedVal> = [.Int(3),bsqlite.OwnedVal.text(std.json.encode(saved))]
+    let _ = db.exec_params("INSERT OR REPLACE INTO leaf_info(id,data) VALUES(?,?)",args.view_of())?
+}

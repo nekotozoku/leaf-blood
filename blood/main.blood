@@ -262,7 +262,11 @@ pub struct State {
 }
 
 priv fn commit(mut s: State, move next: Library, message: str) -> bool needs { std.sys.Fs, std.sys.Env,std.sys.Clock } {
-    let saved = if s.locked || s.catalog.active { DayResult {} } else { persist_with_files(s.data,mut next) }
+    commit_as(mut s,move next,message,.Save)
+}
+
+priv fn commit_as(mut s: State, move next: Library, message: str,kind: WriteKind) -> bool needs { std.sys.Fs, std.sys.Env,std.sys.Clock } {
+    let saved = if s.locked || s.catalog.active { DayResult {} } else { persist_changes(s.data,mut next,kind) }
     if saved.revision == 0 {
         s.status = "Запись отклонена. Откройте закладки заново."
         return false
@@ -998,7 +1002,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
             let count = s.data.links.len()-next.links.len()
             if count == 0 || count != expected { return }
             normalize_order(mut next)
-            if commit(mut s,move next,tx(s.english,"Удалено навсегда · $count","Permanently removed · $count")) {
+            if commit_as(mut s,move next,tx(s.english,"Удалено навсегда · $count","Permanently removed · $count"),.Purge) {
                 s.detail = std.u64.MAX
                 s.card_only = false
                 s.start = 0

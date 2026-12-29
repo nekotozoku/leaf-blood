@@ -301,7 +301,7 @@ priv fn phone_api(mut access: Access,line: Vec<str>,head: str,body: str) -> str
         return phone_day(mut access,base,site[11..tail].clone(),method,format,head,body)
     }
     if method == "GET" {
-        if site == "/api/ping" { return api_reply(r#"{"ok":true,"host":"Leaf","version":"0.9.10"}"#) }
+        if site == "/api/ping" { return api_reply(r#"{"ok":true,"host":"Leaf","version":"0.9.11"}"#) }
         if site == "/api/today" { return phone_day(mut access,base,today(),method,false,head,body) }
         if site == "/api/timeline" { return phone_timeline(base,query,access) }
         if site == "/api/stats" { return phone_stats(base,reference_index(base),false,access.books) }

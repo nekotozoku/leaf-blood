@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.10 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
+  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.11 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
 </p>
 
 <p align="center">
@@ -18,9 +18,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.10/Leaf-Blood-0.9.10-win-x64.msi"><strong>Установщик Windows</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.10/Leaf-Blood-0.9.10-win-x64.zip">Архив ZIP</a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.10/Leaf-Blood-0.9.10-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.11/Leaf-Blood-0.9.11-win-x64.msi"><strong>Установщик Windows</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.11/Leaf-Blood-0.9.11-win-x64.zip">Архив ZIP</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.11/Leaf-Blood-0.9.11-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
   <a href="https://github.com/nekotozoku/leaf-blood/releases/latest">Все релизы</a>
   <br><sub>Версия для macOS в разработке</sub>
 </p>
@@ -39,7 +39,7 @@ https://github.com/user-attachments/assets/7317b3e4-82f8-47f0-88de-5670d42adfbd
 
 ## Первая минута
 
-1. **Запустите Leaf.** Установите `Leaf-Blood-0.9.10-win-x64.msi` для своей учётной записи или полностью распакуйте ZIP и откройте `Leaf.exe`. Сборки используют общий профиль. Перед установкой сверьте SHA-256. У сборок пока нет подписи Windows Authenticode. [Сборка из исходников](docs/blood/BUILD.md) · [Обновление](docs/blood/RELEASE-0.9.10.en.md#upgrade)
+1. **Запустите Leaf.** Установите `Leaf-Blood-0.9.11-win-x64.msi` для своей учётной записи или полностью распакуйте ZIP и откройте `Leaf.exe`. Сборки используют общий профиль. Перед установкой сверьте SHA-256. У сборок пока нет подписи Windows Authenticode. [Сборка из исходников](docs/blood/BUILD.md) · [Обновление](docs/blood/RELEASE-0.9.11.en.md#upgrade)
 2. **Закрепите сайт.** Перетащите адрес на панель. Откройте библиотеку по значку Leaf и нажмите на значок закладки в строке сайта. Перетаскивайте значки, чтобы менять их порядок. Если снять сайт с панели, он останется в библиотеке.
 3. **Настройте панель.** Нажмите `F7`, откройте «Панель» и при желании включите «Автозагрузка с Windows». Выберите инструменты, число видимых значков трея и решите, скрывать ли панель задач Windows. По умолчанию видны пять значков трея. При выходе Leaf возвращает прежнее состояние панели задач. Нажмите «Применить».
 
@@ -117,6 +117,8 @@ Leaf распознаёт распространённые рекламные м
 
 В «Записях» и таймлайне дневника поиск показывает найденный текст прямо в карточках. Нажмите на файл Markdown или TXT, чтобы открыть его в редакторе с предпросмотром и ИИ-форматированием. `Ctrl+S` записывает изменения в исходный файл UTF-8. Предыдущая версия остаётся в `backups/records`. Leaf сохраняет свойства в начале Markdown и проверяет, не изменился ли файл на диске. При отключении папки её документы и закладки сохраняются.
 
+**После очистки корзины** удалённые закладки больше не возвращаются при сканировании папок. Для этого Leaf хранит локальные отпечатки адресов. Добавить ссылку вручную по-прежнему можно.
+
 **При удалении записи Leaf перемещает исходный файл** в `.trash` в корне подключённой папки. Нажмите **Вернуть**, чтобы отменить последнее перемещение. Удалённые из таймлайна записи дневника можно восстановить из черновиков в разделе **Копии и черновики** (`F12`).
 
 <a id="ai"></a>
@@ -185,7 +187,7 @@ Leaf отрисовывает видимые строки и загружает 
 
 **Версия для macOS в разработке.** Сейчас доступна сборка для Windows 11 x64. Интеграции с Safari и Dock на Apple Silicon ещё требуют проверки на Mac.
 
-[Сборка](docs/blood/BUILD.md) · [Что нового в 0.9.10](docs/blood/RELEASE-0.9.10.en.md)
+[Сборка](docs/blood/BUILD.md) · [Что нового в 0.9.11](docs/blood/RELEASE-0.9.11.en.md)
 
 ## Лицензия
 

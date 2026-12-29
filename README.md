@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.10 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
+  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.11 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
 </p>
 
 <p align="center">
@@ -18,9 +18,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.10/Leaf-Blood-0.9.10-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.10/Leaf-Blood-0.9.10-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.10/Leaf-Blood-0.9.10-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.11/Leaf-Blood-0.9.11-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.11/Leaf-Blood-0.9.11-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.11/Leaf-Blood-0.9.11-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
   <a href="https://github.com/nekotozoku/leaf-blood/releases/latest">All releases</a>
   <br><sub>macOS version in development</sub>
 </p>
@@ -39,7 +39,7 @@ https://github.com/user-attachments/assets/7317b3e4-82f8-47f0-88de-5670d42adfbd
 
 ## First minute
 
-1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.10-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages share your local profile. Check the SHA-256 file before installing. The Windows builds have no Authenticode signature. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.10.en.md#upgrade)
+1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.11-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages share your local profile. Check the SHA-256 file before installing. The Windows builds have no Authenticode signature. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.11.en.md#upgrade)
 2. **Pin a site.** Drop a URL on the bar. Click the red leaf, find the saved site and click the bookmark icon on its row. Drag pins to reorder them. Unpinning keeps the bookmark.
 3. **Make the bar yours.** Press `F7`, open **Bar** and turn on **Start with Windows** if you want it at sign-in. Choose the visible tools, the number of tray icons and whether to hide the Windows taskbar. Five tray icons stay visible by default. Leaf restores the previous taskbar state when you quit. Select **Apply**.
 
@@ -117,6 +117,8 @@ Press `F9` and choose a folder, or drop an Obsidian vault into Records. Browse n
 
 Search in Records and the diary timeline shows matching passages on the cards. Click a Markdown or plain text file to open the editor with preview and AI formatting. `Ctrl+S` writes to the original UTF-8 file and keeps a backup in `backups/records`. Leaf preserves leading Markdown properties and checks for changes on disk before saving. You can disconnect a folder without deleting its files or bookmarks.
 
+**Emptying Trash** keeps deleted bookmarks out of future folder scans. Leaf stores local fingerprints of the addresses for this purpose. You can still add a link manually.
+
 **Deleting a record moves the original file** to `.trash` in the connected folder. Use **Restore** to undo the last move. Diary entries deleted from the timeline are saved as drafts under **Backups** (`F12`).
 
 <a id="ai"></a>
@@ -185,7 +187,7 @@ Leaf renders visible rows, loads document details on demand and reuses the bar b
 
 **The macOS version is in development.** Windows 11 x64 is available now. Safari and Dock integration still need validation on Apple Silicon.
 
-[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.10](docs/blood/RELEASE-0.9.10.en.md)
+[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.11](docs/blood/RELEASE-0.9.11.en.md)
 
 ## License
 

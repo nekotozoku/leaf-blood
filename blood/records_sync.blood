@@ -149,7 +149,7 @@ priv fn record_clear(mut link: Link) {
     }
 }
 
-priv fn record_publish(mut lib: Library,rows: Vec<RecordRow>) -> bool {
+priv fn record_publish(mut lib: Library,rows: Vec<RecordRow>,excluded: Set<str>) -> bool {
     let ids = Map.new<str,u64>()
     for i in 0..lib.links.len() {
         let _ = ids.insert(lib.links[i].url.clone(),i)
@@ -163,7 +163,7 @@ priv fn record_publish(mut lib: Library,rows: Vec<RecordRow>) -> bool {
             let key = bookmark_address(url.url)
             let index = ids.get(key) ?? lib.links.len()
             if index == lib.links.len() {
-                if record_icon(key) { continue }
+                if key.is_empty() || record_icon(key) || (!excluded.is_empty() && excluded.contains(site_key(key))) { continue }
                 let id = take_id(mut lib)
                 if id == 0 { return false }
                 let title = if clean(url.caption) && url.caption.len() > 0 && url.caption.len() <= 512 { url.caption.clone() } else { url_title(url.url) }
@@ -184,7 +184,9 @@ priv fn record_publish(mut lib: Library,rows: Vec<RecordRow>) -> bool {
 priv fn record_sync(rows: Vec<RecordRow>,input: str) -> bool needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
     let .Some(old) = load_library() else { return false }
     let next = old.clone()
-    if !record_publish(mut next,rows) || !(std.sys.Fs.exists(input) ?? false) { return false }
+    let base = folder()
+    let .Ok { value: excluded } = try record_exclusions("$base/library.db",old.revision) else { return false }
+    if !record_publish(mut next,rows,excluded) || !(std.sys.Fs.exists(input) ?? false) { return false }
     if next.links == old.links { return true }
     persist(old,mut next)
 }
@@ -195,10 +197,25 @@ test "record refresh merges links and provenance but never pins or writes to the
     let a = RecordRow { id: 1,path: "/A/note.md",label: "A/note.md",tree: "/A",topic: "",card: card.clone() }
     let b = RecordRow { id: 2,path: "/A/other.md",label: "A/other.md",tree: "/A",topic: "",card: card.clone() }
     let rows: Vec<RecordRow> = [move a,move b]
-    assert record_publish(mut lib,rows) && lib.links.len() == 1
-    assert record_publish(mut lib,rows) && lib.links[0].origins.len() == 2 && !lib.links[0].pinned
+    assert record_publish(mut lib,rows,Set.new<str>()) && lib.links.len() == 1
+    assert record_publish(mut lib,rows,Set.new<str>()) && lib.links[0].origins.len() == 2 && !lib.links[0].pinned
     assert lib.notes.is_empty() && lib.note == "День" && lib.order.is_empty()
     lib.links[0].candidate = true
-    assert record_publish(mut lib,rows) && lib.links[0].candidate && lib.links[0].origins.len() == 2
-    assert record_publish(mut lib,[]) && lib.links.len() == 1 && lib.links[0].origins.is_empty()
+    assert record_publish(mut lib,rows,Set.new<str>()) && lib.links[0].candidate && lib.links[0].origins.len() == 2
+    assert record_publish(mut lib,[],Set.new<str>()) && lib.links.len() == 1 && lib.links[0].origins.is_empty()
+}
+
+test "purged URLs stay out of rescans but explicit additions survive" {
+    let lib = Library {}
+    let url = "https://example.org/article"
+    let ignored = Set.new<str>()
+    let _ = ignored.insert(site_key(url))
+    let card = record_card("A/note.md","[Deleted](https://example.org/article?utm_medium=test) [New](https://example.org/new)")
+    let rows: Vec<RecordRow> = [RecordRow { id: 1,path: "/A/note.md",label: "A/note.md",tree: "/A",topic: "",card: move card }]
+    assert record_publish(mut lib,rows,ignored)
+    assert lib.links.len() == 1 && lib.links[0].url == "https://example.org/new"
+    assert record_publish(mut lib,rows,ignored) && lib.links.len() == 1
+    assert add(mut lib,url,"Manual",false)
+    assert record_publish(mut lib,rows,ignored) && lib.links.len() == 2
+    assert lib.links[1].title == "Manual" && front_visible(lib.links[1])
 }

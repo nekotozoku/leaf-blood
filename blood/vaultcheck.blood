@@ -14,7 +14,7 @@ priv fn verify_vault(path: str,count: u64) needs { std.sys.Fs,std.sys.Stdio } fa
     let text = "первое окно · 🌿"
     set_note(mut data,day,text)
     let begin = std.perf.now_ns()
-    vault_update(path,empty,mut data,true,1000)?
+    vault_update(path,empty,mut data,true,1000,.Save)?
     let loaded = std.perf.now_ns()
     {
         let after = open_vault(path)?
@@ -32,7 +32,7 @@ priv fn verify_vault(path: str,count: u64) needs { std.sys.Fs,std.sys.Stdio } fa
     if (try update_one_day(path,change)).is_ok() { fail bsqlite.Error.Transaction }
     let stale = data.clone()
     stale.links[0].pinned = false
-    if (try vault_update(path,data,mut stale,false,2000)).is_ok() { fail bsqlite.Error.Transaction }
+    if (try vault_update(path,data,mut stale,false,2000,.Save)).is_ok() { fail bsqlite.Error.Transaction }
     let reset = open_vault(path)?
     let original = prior_vault(path,reset)?
     data.revision = 2
@@ -41,7 +41,7 @@ priv fn verify_vault(path: str,count: u64) needs { std.sys.Fs,std.sys.Stdio } fa
     original.links[0].pinned = false
     original.links[1].title = "Справочник №2"
     original.links.retain { link => link.id != 7 }
-    vault_update(path,reset,mut original,false,2000)?
+    vault_update(path,reset,mut original,false,2000,.Save)?
     let save_end = std.perf.now_ns()
     let restored = open_vault(path)?
     if restored != original || restored.revision != 3 { fail bsqlite.Error.Corrupt }
@@ -49,6 +49,7 @@ priv fn verify_vault(path: str,count: u64) needs { std.sys.Fs,std.sys.Stdio } fa
     reset.revision = 3
     if undo != reset { fail bsqlite.Error.Corrupt }
     verify_one(path,restored)?
+    if count <= 1000 { verify_exclusions(path)? }
     let bulk = (loaded-begin)/1000000
     let read = (fetched-loaded)/1000000
     let note = (q-t_lookup)/1000
@@ -101,7 +102,7 @@ priv fn check_projection(path: str,count: u64) needs { std.sys.Fs,std.sys.Stdio 
     fill_page(path,mut slim,results,50,mut cache)?
     if slim.links.len() != 50 || slim.links[0].id != 51 || cache.results[50] != 0 { fail bsqlite.Error.Corrupt }
     let fragment = slim.clone()
-    if (try vault_update(path,slim,mut fragment,false,2020)).is_ok() { fail bsqlite.Error.Transaction }
+    if (try vault_update(path,slim,mut fragment,false,2020,.Save)).is_ok() { fail bsqlite.Error.Transaction }
     let times: Vec<u64> = []
     let hits: u64 = 0
     for i in 0..40 {
@@ -190,4 +191,26 @@ priv fn verify_rail(path: str) needs { std.sys.Fs,std.sys.Stdio } fails { bsqlit
     if hdr.meta.order[0] != 3 || hdr.meta.order.contains(2) || hdr.links != base.links.len() || hdr.inbox != base.links.len()-1 ||
         hdr.head[0] != 2 || hdr.meta.revision != 10 || link_by_id(mut db,2)?.pinned { fail bsqlite.Error.Corrupt }
     if (try std.sys.Stdio.write_out("drop_ms=$insert_ms undo_ms=$undo_ms rail=ok\n")).is_err() { fail bsqlite.Error.Io }
+}
+
+priv fn verify_exclusions(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let before = open_vault(path)?
+    let trash = before.clone()
+    for i in 0..trash.links.len() {
+        if i%2 == 0 {
+            trash.links[i].pinned = false
+            trash.links[i].trashed = true
+        }
+    }
+    normalize_order(mut trash)
+    vault_update(path,before,mut trash,false,11000,.Save)?
+    let next = trash.clone()
+    next.links.retain { row => front_visible(row) }
+    vault_update(path,trash,mut next,false,12000,.Purge)?
+    let blocked = record_exclusions(path,next.revision)?
+    if blocked.len() != trash.links.len()-next.links.len() { fail bsqlite.Error.Corrupt }
+    for item in trash.links {
+        if blocked.contains(site_key(item.url)) == front_visible(item) { fail bsqlite.Error.Corrupt }
+    }
+    if open_vault(path)? != next { fail bsqlite.Error.Corrupt }
 }

@@ -22,7 +22,7 @@ priv fn exercise_references(path: str,root: str,amount: u64) needs { std.sys.Fs,
         }
     }
     let sample = Library { note: "Keep" }
-    if indexed.len() != amount+2 || !record_publish(mut sample,indexed) || !record_publish(mut sample,indexed) { fail bsqlite.Error.Corrupt }
+    if indexed.len() != amount+2 || !record_publish(mut sample,indexed,Set.new<str>()) || !record_publish(mut sample,indexed,Set.new<str>()) { fail bsqlite.Error.Corrupt }
     if sample.note != "Keep" || !sample.notes.is_empty() || sample.links.len() != 1 || sample.links[0].pinned || sample.links[0].origins.len() != 2 { fail bsqlite.Error.Corrupt }
     let unchanged = ReferencePlan { settings: source.clone() }
     if probe_records(path,mut unchanged)? { fail bsqlite.Error.Corrupt }

@@ -255,7 +255,10 @@ priv fn write_note_row(mut db: bsqlite.Database,date: str,body: str,batch: u64) 
     let _ = db.exec_params("INSERT OR REPLACE INTO leaf_notes(day,body,batch) VALUES(?,?,?)",args.view_of())?
 }
 
-priv fn vault_update(path: str,old: Library,mut data: Library,initial: bool,now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+@derive(Copy)
+priv enum WriteKind { Save, Purge }
+
+priv fn vault_update(path: str,old: Library,mut data: Library,initial: bool,now: i64,kind: WriteKind) needs { std.sys.Fs } fails { bsqlite.Error } {
     if old.revision != data.revision || old.revision >= 0x7ffffffffffffffe || !reconcile(mut data) { fail bsqlite.Error.Constraint }
     let patch = differences(old,mut data,initial,now)
     let db = bsqlite.Database.open_rw(path)?
@@ -271,6 +274,7 @@ priv fn vault_update(path: str,old: Library,mut data: Library,initial: bool,now:
             rebuild = true
         }
     }
+    if kind is .Purge { remember_purge(mut db,patch)? }
     erase_links(mut db,patch.removed,false)?
     erase_links(mut db,patch.removed,true)?
     write_links(mut db,data,patch.rows)?
