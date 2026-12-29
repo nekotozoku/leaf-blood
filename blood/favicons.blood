@@ -46,9 +46,9 @@ priv fn favicon_hint(html: str,raw: str,end: u64) -> str {
         let tag = html[start..stop]
         let rel = lower(meta_value(tag,"rel"))
         if rel != "icon" && rel != "shortcut icon" && rel != "apple-touch-icon" { continue }
-        let href = meta_value(tag,"href").split("?")[0].clone()
+        let href = meta_value(tag,"href")
         if href.is_empty() || href.len() > 1024 || href.contains("#") || href.contains("..") || href.contains("\\") { continue }
-        let name = lower(href)
+        let name = lower(href.split("?")[0])
         if name.ends_with(".png") || name.ends_with(".ico") {
             if rel != "apple-touch-icon" { return href.clone() }
             fallback = href.clone()
@@ -112,34 +112,35 @@ priv fn favicon_pixels(path: str) -> Vec<u8> needs { Desk,std.sys.Fs } {
     out
 }
 
-priv fn favicon_url(root: str,hint: str) -> str {
-    if hint.is_empty() || hint.starts_with("//") { return "" }
-    let url = if hint.starts_with("/") { "$root$hint" } else if hint.contains("://") { hint.clone() } else { "$root/$hint" }
-    if favicon_origin(url) != root || !preview_allowed(url) { return "" }
-    url
-}
-
-priv fn favicon_fetch(root: str,hint: str,temp: str) -> Vec<u8> needs { Desk,std.sys.Process,std.sys.Env,std.sys.Fs,SiteNet,std.Unsafe } {
-    let host = root.split("/")[2]
-    let tls = root.starts_with("https://")
-    let ip = public_v4(host,tls)
+priv fn favicon_fetch(page: str,hint: str,temp: str) -> Vec<u8> needs { Desk,std.sys.Process,std.sys.Env,std.sys.Fs,SiteNet,std.Unsafe } {
     let bin = system_curl()
-    if ip.is_empty() || bin.is_empty() { return [] }
-    let port = if tls { "443" } else { "80" }
-    let first = favicon_url(root,hint)
-    let standard = "$root/favicon.ico"
-    for url in [first.clone(),standard.clone()] {
-        if url.is_empty() { continue }
-        let cmd = std.sys.command(bin)
-        cmd.timeout_ns = 6000000000
-        cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","262144","--max-time","4","--connect-timeout","3","--output",temp.clone(),"--write-out","%{response_code}","--config","-"]
-        let .Some(child) = pipe_config(cmd,"resolve = \"$host:$port:$ip\"\nurl = \"$url\"\n") else { return [] }
-        let reply = child.close() catch { std.sys.IoError { .. } => return [] }
-        if !reply.timed_out && reply.status is .Code { code: 0 } && reply.stdout == "200" {
-            let pixels = favicon_pixels(temp)
-            if pixels.len() == 4096 { return pixels }
+    if bin.is_empty() { return [] }
+    let root = favicon_origin(page)
+    let seen = Set.new<str>()
+    for seed in [follow_url(page,hint),"$root/favicon.ico"] {
+        let url = seed.clone()
+        for _hop in 0..4 {
+            if url.is_empty() || !seen.insert(url.clone()) || !safe_hop(url) { break }
+            let host = url.split("/")[2]
+            let tls = url.starts_with("https://")
+            let ip = public_v4(host,tls)
+            if ip.is_empty() { break }
+            let port = if tls { "443" } else { "80" }
+            let cmd = std.sys.command(bin)
+            cmd.timeout_ns = 6000000000
+            cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","262144","--max-time","4","--connect-timeout","3","--output",temp.clone(),"--write-out","%{response_code}\\n%{redirect_url}","--config","-"]
+            let .Some(child) = pipe_config(cmd,"resolve = \"$host:$port:$ip\"\nurl = \"$url\"\n") else { break }
+            let reply = child.close() catch { std.sys.IoError { .. } => return [] }
+            if reply.timed_out || !(reply.status is .Code { code: 0 }) { break }
+            let status = reply.stdout.split("\n")
+            if status[0].trim() == "200" {
+                let pixels = favicon_pixels(temp)
+                if pixels.len() == 4096 { return pixels }
+                break
+            }
+            if status.len() != 2 || !status[0].starts_with("3") { break }
+            url = follow_url(url,status[1])
         }
-        if url == standard { break }
     }
     []
 }
@@ -150,8 +151,8 @@ priv fn favicon_path(dir: str,url: str) -> str {
 }
 
 priv fn cache_favicon(dir: str,url: str,info: SiteInfo,force: bool) -> bool needs { Desk,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,SiteNet,std.Unsafe } {
-    if !(std.os.target() is .Windows) || info.code < 200 || info.code >= 400 || !preview_allowed(url) { return false }
-    let root = favicon_origin(url)
+    if !(std.os.target() is .Windows) || info.code < 200 || info.code >= 300 || !preview_allowed(url) { return false }
+    let page = if !info.redirect.is_empty() && safe_hop(info.redirect) && !info.redirect.starts_with("https://api.github.com/") { info.redirect.clone() } else { url.clone() }
     let path = favicon_path(dir,url)
     let now = std.sys.Clock.wall().ns/1000000
     let last = std.num.parse_i64(std.sys.Fs.read_text("$path.time") ?? "") ?? 0
@@ -161,7 +162,7 @@ priv fn cache_favicon(dir: str,url: str,info: SiteInfo,force: bool) -> bool need
     if (try std.sys.Fs.lock(guard,.ExclusiveNonBlocking)).is_err() { return false }
     let temp = "$path.part"
     defer { let _ = try std.sys.Fs.remove(temp) }
-    let pixels = favicon_fetch(root,info.icon,temp)
+    let pixels = favicon_fetch(page,info.icon,temp)
     if pixels.len() == 4096 && (try std.sys.Fs.write_atomic("$path.rgba",pixels)).is_err() { return true }
     let _time = try replace_text("$path.time","$now")
     let _mark = try replace_text("$dir/sites/updated","icon-$now")
@@ -222,8 +223,6 @@ priv fn page_images(mut s: State,dir: str,start: u64,end: u64) needs { std.sys.F
         let i = s.cache.results[k]
         if i >= s.data.links.len() { continue }
         let url = s.data.links[i].url
-        let info = s.sites.cards.get(url) ?? SiteInfo {}
-        if info.checked == 0 { continue }
         let root = favicon_origin(url)
         let id: u64 = 0
         for item in next { if item.root == root { id = item.id; break } }
@@ -244,8 +243,7 @@ priv fn page_images(mut s: State,dir: str,start: u64,end: u64) needs { std.sys.F
     }
     if same {
         for old in s.sites.tiles {
-            let keep = false
-            for item in next { if item.id == old.id { keep = true; break } }
+            let keep = for item in next { if item.id == old.id { break true } } else { false }
             if !keep { let _ = ui.WindowHost.release_image(s.host,old.id) }
         }
     }
@@ -256,8 +254,6 @@ priv fn page_images(mut s: State,dir: str,start: u64,end: u64) needs { std.sys.F
 
 priv fn rail_favicon(dir: str,url: str) -> u64 needs { Desk,std.sys.Fs } {
     if url.is_empty() { return 0 }
-    let info = site_cached(dir,url)
-    if info.checked <= 0 { return 0 }
     let px = icon_bytes(dir,url)
     if px.len() != 4096 { return 0 }
     // Win32 icon DIBs are bottom-up BGRA followed by a 1-bit AND mask.

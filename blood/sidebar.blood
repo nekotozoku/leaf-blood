@@ -25,6 +25,9 @@ priv fn side_link(mut v: ui.View<Msg>,s: State,id: u64,title: str,icon: u64,on: 
     if id >= 10 && id <= 15 && s.tally.revision == s.data.revision {
         let n = s.tally.totals[id-10]
         counter = "$n"
+    } else if (id == 10 || id == 14) && s.catalog.active && s.catalog.has_head {
+        let n = if id == 10 { s.catalog.inbox } else { s.catalog.count-s.catalog.inbox }
+        counter = "$n"
     } else if id >= 200000 && s.tally.revision == s.data.revision {
         let n = section_count(s.tally,id-200000)
         counter = "$n"
@@ -83,15 +86,15 @@ priv fn edition_chip(mut v: ui.View<Msg>,scale: f32) {
     let letters = [0u64,1,2,2,3,4,3,5,6,5,2,7]
     let red = color_of(blood_red())
     let ink = color_of(0xffffff)
-    v.col("edition",ui.Box { w: .Fixed(80.0*scale),h: .Fixed(15.0*scale) }) { mut v =>
+    v.col("edition",ui.Box { w: .Fixed(47.0*scale),h: .Fixed(25.0*scale) }) { mut v =>
         for k in 0..3 {
             let edge = (4.0-2.0*k.to_f32())*scale
             let top = 2.0*k.to_f32()*scale
-            fill_mark(mut v,ui.Rect.new(edge,top,80.0*scale-edge*2.0,15.0*scale-top*2.0),red,0.0)
+            fill_mark(mut v,ui.Rect.new(edge,top,47.0*scale-edge*2.0,25.0*scale-top*2.0),red,0.0)
         }
-        let x = 5u64
+        let x = 9u64
         for n in 0..letters.len() {
-            if n == 5 { x += 3 }
+            if n == 5 { x = 5 }
             let letter = letters[n]
             let width = if letter == 5 { 3u64 } else { 5u64 }
             for y in 0..7 {
@@ -100,7 +103,7 @@ priv fn edition_chip(mut v: ui.View<Msg>,scale: f32) {
                 for j in 0..width+1 {
                     if j < width && ((row >> (width-1-j).to_u32()) & 1) != 0 { run += 1 }
                     else if run != 0 {
-                        fill_mark(mut v,ui.Rect.new((x+j-run).to_f32()*scale,(y+4).to_f32()*scale,run.to_f32()*scale,scale),ink,0.0)
+                        fill_mark(mut v,ui.Rect.new((x+j-run).to_f32()*scale,(y+(if n < 5 { 4u64 } else { 14u64 })).to_f32()*scale,run.to_f32()*scale,scale),ink,0.0)
                         run = 0
                     }
                 }
@@ -122,10 +125,10 @@ priv fn sidebar(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,nor
     let rule = v.style(ui.Style { bg: .Some(color_of(t.line)) })
     let pad = if w > 180.0 { 12.0 } else { 6.0 }
     v.col("sidebar",ui.Box { w: .Fixed(w),h: .Fill,style: side,gap: 5.0,pad: ui.Insets.xy(pad,14.0) }) { mut v =>
-        let stacked = w < 220.0
+        let stacked = w < 180.0
         v.row("identity",ui.Box { align: .Center,h: .Fixed(46.0),gap: if stacked { 5.0 } else { 7.0 },pad: ui.Insets.xy(if stacked { 3.0 } else { 5.0 },0.0) }) { mut v =>
             v.canvas_static("mark",ui.Size { w: 32.0,h: 32.0 },leaf_mark)
-            let word = v.style(ui.Style { font: ui.Font.sized(if stacked { 19.0 } else { 22.0 },17),color: .Some(color_of(t.ink)) })
+            let word = v.style(ui.Style { font: ui.Font.sized(if stacked { 18.0 } else if w < 220.0 { 19.0 } else { 22.0 },17),color: .Some(color_of(t.ink)) })
             if stacked {
                 v.col("brand",ui.Box { gap: 2.0 }) { mut v =>
                     v.text("word","Leaf",word)
@@ -133,7 +136,7 @@ priv fn sidebar(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,nor
                 }
             } else {
                 v.text("word","Leaf",word)
-                edition_chip(mut v,1.2)
+                edition_chip(mut v,if w < 220.0 { 1.0 } else { 1.2 })
             }
         }
         v.on_click(.Search)

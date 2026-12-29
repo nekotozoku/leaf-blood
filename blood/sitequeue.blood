@@ -149,7 +149,7 @@ priv fn site_queue() -> u8 needs { Desk,std.sys.Process,std.sys.Clock,std.sys.Fs
         cursor = row.id
         if !front_visible(row) || !preview_allowed(row.url.split("#")[0]) { continue }
         let old = site_cached(dir,row.url)
-        let fresh = old.checked >= since && old.checked > 0 && old.code != 404 && old.code != 410 && first-old.checked < (if old.code == 0 { 1800000 } else { 604800000 })
+        let fresh = old.checked >= since && old.checked > 0 && old.code != 404 && old.code != 410 && first-old.checked < (if old.code == 0 || (old.code >= 300 && old.code < 400) { 1800000 } else { 604800000 })
         if manual { checked += 1 }
         if fresh {
             if cache_favicon(dir,row.url.split("#")[0],old,false) { count += 1 }
@@ -160,7 +160,13 @@ priv fn site_queue() -> u8 needs { Desk,std.sys.Process,std.sys.Clock,std.sys.Fs
             let _cache = try replace_text("$dir/sites/$key.json",std.json.encode(old))
             let _mark = try replace_text("$dir/sites/updated","$first-$cursor")
         } else {
-            let _result = site_probe(row.id,false)
+            // Retry a failed icon once per origin on explicit full rechecks.
+            let retry = false
+            if manual {
+                let path = favicon_path(dir,row.url)
+                retry = !(std.sys.Fs.exists("$path.rgba") ?? true) && (std.num.parse_i64(std.sys.Fs.read_text("$path.time") ?? "") ?? 0) < since
+            }
+            let _result = site_probe(row.id,retry)
             std.sys.Clock.sleep(std.time.millis(850))
         }
         if manual { let _count = try replace_text("$dir/sites/checked-count","$checked") }

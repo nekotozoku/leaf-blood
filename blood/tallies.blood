@@ -2,6 +2,7 @@ namespace leaf
 
 @derive(std.Json)
 priv struct Tallies {
+    browser: Vec<u64> = []
     sections: Vec<u64> = []
     stamp: i64 = 0
     revision: u64 = std.u64.MAX
@@ -29,72 +30,104 @@ priv fn count_catalog(dir: str,rev: u64) -> Tallies needs { std.sys.Fs } fails {
     let header = vault_header(mut db)?
     if header.meta.revision != rev { fail bsqlite.Error.Busy }
     let out = Tallies { revision: rev }
-    // Only the flag byte and a source marker are needed. Aggregate inside
-    // SQLite instead of copying the entire search corpus into the UI.
-    let rows = db.query("SELECT flags,COUNT(*),SUM(record) FROM (SELECT unicode(substr(terms,1,1)) AS flags,instr(terms,char(10)||'записи/')>0 AS record FROM leaf_search) GROUP BY flags")?
-    for row in rows.rows {
-        let flags = row.vals[0].as_i64() ?? 0
-        let n = (row.vals[1].as_i64() ?? 0).to_u64()
-        if flags & 6 != 0 { out.totals[4] += n; continue }
-        out.totals[0] += n
-        if flags & 1 != 0 { out.totals[1] += n }
-        if flags & 8 != 0 { out.totals[2] += n }
-        out.totals[5] += (row.vals[2].as_i64() ?? 0).to_u64()
-    }
-    out.totals[3] = browser_ids(mut db)?.len()
+    let counts = Map.new<u64,u64>()
     let active = for f in header.meta.folders { if f.manual { break true } } else { false }
-    if active {
-        let counts = Map.new<u64,u64>()
-        let scan = db.prepare("SELECT substr(terms,instr(terms,char(9))) FROM leaf_search WHERE instr(terms,char(9))>0 AND (unicode(substr(terms,1,1)) & 6)=0")?
-        defer { finish_statement(move scan,mut db) }
-        while scan.step(mut db)? is .Row {
-            let text = scan.column(0)?.as_str() ?? ""
-            for part in text.split("\t") {
-                let id = std.num.parse_u64(part) ?? 0
-                if id == 0 { continue }
-                let n = counts.get(id) ?? 0
-                let _ = counts.insert(id,n+1)
-            }
+    let browser = browser_ids(mut db)?
+    let stmt = db.prepare("SELECT id,terms FROM leaf_search ORDER BY id")?
+    defer { finish_statement(move stmt,mut db) }
+    while stmt.step(mut db)? is .Row {
+        let id = (stmt.column(0)?.as_i64() ?? 0).to_u64()
+        let key = stmt.column(1)?.as_str() ?? ""
+        if key.is_empty() { fail bsqlite.Error.Corrupt }
+        count_link(mut out,key)
+        if key.byte(0) & 6 != 0 { continue }
+        if browser.contains(id) { out.browser.push(id) }
+        if !active { continue }
+        let start = key.find("\t") ?? key.len()
+        if start == key.len() { continue }
+        for part in key[start..key.len()].clone().split("\t") {
+            let folder_id = std.num.parse_u64(part) ?? 0
+            if folder_id == 0 { continue }
+            let n = counts.get(folder_id) ?? 0
+            let _ = counts.insert(folder_id,n+1)
         }
-        for f in header.meta.folders {
-            if f.manual { out.sections.push(f.id); out.sections.push(counts.get(f.id) ?? 0) }
-        }
+    }
+    out.totals[3] = out.browser.len()
+    for f in header.meta.folders {
+        if f.manual { out.sections.push(f.id); out.sections.push(counts.get(f.id) ?? 0) }
     }
     move out
 }
 
-// Older search projections don't record origin kinds. Read only the ids,
-// including links whose browser origin was merged into another source.
+// Older search projections don't record origin kinds. Stream the serialized
+// rows once off the UI thread, without requiring SQLite JSON table functions.
 priv fn browser_ids(mut db: bsqlite.Database) -> Set<u64> needs { std.sys.Fs } fails { bsqlite.Error } {
     let ids = Set.new<u64>()
-    let query = db.prepare(r#"SELECT l.id FROM leaf_links l JOIN leaf_search s ON s.id=l.id
-        WHERE (unicode(substr(s.terms,1,1)) & 6)=0
-        AND (instr(l.data,'"brave"') OR instr(l.data,'"html"') OR instr(l.data,'"safari"') OR instr(l.data,'"Brave"') OR instr(l.data,'"Safari"'))
-        AND (json_extract(l.data,'$.source') IN ('Brave','Safari') OR EXISTS (
-        SELECT 1 FROM json_each(l.data,'$.origins') o WHERE json_extract(o.value,'$.kind') IN ('html','brave','safari')))"#)?
+    let query = db.prepare("SELECT id,data FROM leaf_links ORDER BY id")?
     defer { finish_statement(move query,mut db) }
-    while query.step(mut db)? is .Row { let _ = ids.insert((query.column(0)?.as_i64() ?? 0).to_u64()) }
+    while query.step(mut db)? is .Row {
+        let raw = query.column(1)?.as_str() ?? ""
+        if !(raw.contains("\"brave\"") || raw.contains("\"html\"") || raw.contains("\"safari\"") || raw.contains("\"Brave\"") || raw.contains("\"Safari\"")) { continue }
+        let compact = raw.contains("\"kind\":\"brave\"") || raw.contains("\"kind\":\"html\"") || raw.contains("\"kind\":\"safari\"") ||
+            raw.contains("\"source\":\"Brave\"") || raw.contains("\"source\":\"Safari\"")
+        if compact || ((try std.json.decode<Link>(raw)) is .Ok { value: row } && from_browser(row)) {
+            let _ = ids.insert((query.column(0)?.as_i64() ?? 0).to_u64())
+        }
+    }
     move ids
+}
+
+priv fn count_worker() -> u8 needs { std.sys.Fs,std.sys.Env } {
+    let dir = folder()
+    if dir.is_empty() { return 1 }
+    let guard = std.sys.Fs.open("$dir/sidebar.lock",.ReadWriteCreate) catch { std.sys.IoError { .. } => return 2 }
+    defer { let _ = try std.sys.Fs.close(move guard) }
+    if (try std.sys.Fs.lock(guard,.ExclusiveNonBlocking)).is_err() { return 0 }
+    let stamp = version_stamp()
+    let rev = {
+        let .Ok { value: db } = (try bsqlite.Database.open("$dir/library.db")) else { return 3 }
+        defer bsqlite.Database.close(move db)
+        let .Ok { value: h } = (try vault_header(mut db)) else { return 4 }
+        h.meta.revision
+    }
+    let .Ok { value: totals } = (try count_catalog(dir,rev)) else { return 5 }
+    if version_stamp() != stamp { return 6 }
+    totals.stamp = stamp
+    if (try replace_text("$dir/sidebar-counts-v4.json",std.json.encode(totals))).is_err() { return 7 }
+    0
+}
+
+priv fn count_tick(mut s: State) needs { std.sys.Process } {
+    if !s.catalog.active || s.tally.revision == s.data.revision { return }
+    if s.count_ticks%40 == 0 {
+        let exe = std.sys.Process.self_path() ?? ""
+        if !exe.is_empty() {
+            let cmd = std.sys.command(exe)
+            cmd.args = ["--sidebar-counts"]
+            let _ok = detached(cmd)
+        }
+    }
+    s.count_ticks += 1
+    s.read_counts = true
 }
 
 priv fn update_counts(mut s: State) needs { std.sys.Fs,std.sys.Env } {
     if !(s.page is .Library || s.page is .Pins) || s.capture || !s.visible || s.tally.revision == s.data.revision { return }
     if s.catalog.active {
+        if s.count_revision != s.data.revision {
+            s.count_ticks = 0
+            s.count_revision = s.data.revision
+            s.read_counts = true
+        }
+        if !s.read_counts { return }
+        s.read_counts = false
         let dir = folder()
-        let path = "$dir/sidebar-counts-v3.json"
-        let raw = std.sys.Fs.read_text(path) ?? ""
-        if s.stamp != 0 && raw.len() < 1024 && (try std.json.decode<Tallies>(raw)) is .Ok { value: saved } &&
-            saved.stamp == s.stamp && saved.revision == s.data.revision && saved.totals.len() == 6 &&
-            saved.totals[0] == s.catalog.inbox && saved.totals[0]+saved.totals[4] == s.catalog.count {
+        let raw = std.sys.Fs.read_text("$dir/sidebar-counts-v4.json") ?? ""
+        if raw.len() < 8388608 && (try std.json.decode<Tallies>(raw)) is .Ok { value: saved } &&
+            saved.stamp == s.stamp && saved.revision == s.data.revision && saved.totals.len() == 6 && saved.browser.len() == saved.totals[3] &&
+            (!s.catalog.has_head || saved.totals[0] == s.catalog.inbox) && saved.totals[0]+saved.totals[4] == s.catalog.count {
             s.tally = move saved
-            return
         }
-        let .Ok { value: totals } = (try count_catalog(dir,s.data.revision)) else { return }
-        if s.stamp != 0 && version_stamp() == s.stamp {
-            totals.stamp = s.stamp
-            let _cache = try replace_text(path,std.json.encode(totals))
-        }
-        s.tally = move totals
     } else {
         let totals = Tallies { revision: s.data.revision }
         for item in s.data.links {

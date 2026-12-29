@@ -81,9 +81,10 @@ priv fn record_list(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
     let plain = v.style(ui.Style { hover_bg: .Some(color_of(t.hover)),radius: 9.0,transition: fast_transition(use_motion(s)) })
     let title = if b.branch.is_empty() { tx(s.english,"Все записи","All records") } else { b.branch[0..b.branch.len()-1].clone() }
     shelf_title(mut v,s,title,count,b.start,heading,normal)
+    removal_prompt(mut v,s,normal,ink)
     // Keep the full scroll extent but build controls only near the viewport.
     let surface = list_surface(mut v,s,false)
-    let width = std.num.max(80.0,workspace_width(v.width())-270.0)
+    let width = std.num.max(80.0,workspace_width(v.width())-308.0)
     let key = v.scope_id().child("resultsList").bits
     let at = for p in s.panes { if p.key == key { break p.flow.at } } else { 0.0f32 }
     let offsets: Vec<f32> = [0.0f32]
@@ -116,8 +117,9 @@ priv fn record_list(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
             let summary = if !b.filter.trim().is_empty() { record_summary(b,row,s.data.compact) } else if s.data.compact { "" } else { brief_text(mut v,row.card.summary,std.num.min(520.0,width),2) }
             let height = offsets[j-b.start+1]-offsets[j-b.start]-12.0
             v.row_ix(i,ui.Box { h: .Fixed(height),align: .Center,style: surface,pad: ui.Insets.xy(11.0,if s.data.compact { 4.0 } else { 10.0 }),gap: 8.0 }) { mut v =>
-                shelf_entry(mut v,s,row.label,row.card.title,summary,row.parent,width,ink,.Book { what: .Read,index: i })
+                shelf_entry(mut v,s,row.label,row.card.title,summary,row.parent,width,ink,0.0,.Book { what: .Read,index: i })
                 v.button_box("read",tx(s.english,"Открыть","Open"),.Fixed(80.0),.Fixed(36.0),plain,.Book { what: .Read,index: i })
+                bookmark_tool(mut v,s,"trashFile",4,tx(s.english,"Удалить файл","Delete file"),plain,.RemoveEntry { op: .Source { index: i } })
             }
         }
         if end < last { v.spacer("below",.Fill,.Fixed(total-offsets[end-b.start]-12.0)) }

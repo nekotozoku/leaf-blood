@@ -210,6 +210,7 @@ priv fn chronology(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.Style
     let start = std.num.min(s.note_cursor,count)
     let end = std.num.min(count,start+s.feed_limit)
     let width = std.num.max(112.0,workspace_width(v.width())-137.0)
+    let trash = v.style(ui.Style { hover_bg: .Some(color_of(t.hover)),radius: 8.0 })
     let epoch = s.feed_epoch
     pane(mut v,"timeline$epoch",ui.Box { h: .Fill,gap: 12.0 },|input| .Pane { input }) { mut v =>
         for k in start..end {
@@ -233,6 +234,7 @@ priv fn chronology(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.Style
                         v.spacer("air",.Fill,.Fixed(1.0))
                         let volume = s.activity.get(date) ?? 0
                         v.text("volume",tx(s.english,"$volume зн.","$volume chars"),dim)
+                        bookmark_tool(mut v,s,"trashDay",4,tx(s.english,"Удалить запись","Delete entry"),trash,.RemoveEntry { op: .Day { date: date.clone() } })
                     }
                     if !s.diary_query.trim().is_empty() { fragment_lines(mut v,text,s.diary_query,width,t) }
                     else { v.col("text",ui.Box { w: .Fill }) { mut v => feed_text(mut v,text,rows,t,s.italic) } }
@@ -333,6 +335,7 @@ priv fn daily_workspace(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.Sty
                     v.field("findDay",tx(en,"Поиск по тексту и дате","Search by text or date"),s.diary_query,ui.FieldSpec { style: normal,h: .Fixed(40.0) }) { move value => .Text { slot: 22,value: move value } }
                     if !s.diary_query.is_empty() { v.button_styled("clear",tx(en,"Сбросить","Clear"),normal,.Text { slot: 22,value: "" }) }
                 }
+                removal_prompt(mut v,s,normal,ink)
                 chronology(mut v,s,dim,normal)
             } else { note_body(mut v,s,ink,dim,normal,active,card) }
         }

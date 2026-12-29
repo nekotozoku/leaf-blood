@@ -302,10 +302,14 @@ priv fn compact_results(mut s: State) -> bool needs { std.sys.Env,std.sys.Fs } {
     if !same || upgrade {
         if upgrade && (try load_index(path,s.data.revision,mut s.catalog)).is_err() { return false }
         if s.filter == 3 && !s.catalog.browser_loaded {
-            let .Ok { value: db } = (try bsqlite.Database.open(path)) else { return false }
-            defer bsqlite.Database.close(move db)
-            let .Ok { value: ids } = (try browser_ids(mut db)) else { return false }
-            s.catalog.browser = move ids
+            if s.tally.revision == s.data.revision {
+                for id in s.tally.browser { let _ = s.catalog.browser.insert(id) }
+            } else {
+                let .Ok { value: db } = (try bsqlite.Database.open(path)) else { return false }
+                defer bsqlite.Database.close(move db)
+                let .Ok { value: ids } = (try browser_ids(mut db)) else { return false }
+                s.catalog.browser = move ids
+            }
             s.catalog.browser_loaded = true
         }
         s.catalog.matches = if front && !s.catalog.loaded { first_matches(s.catalog) }

@@ -137,6 +137,13 @@ priv fn site_html(mut info: SiteInfo,html: str) {
         let name = lower(meta_value(tag,"name"))
         let value = meta_value(tag,"content")
         if value.is_empty() { continue }
+        if lower(meta_value(tag,"http-equiv")) == "refresh" {
+            let at = value.find(";") ?? value.len()
+            if at < value.len() && (std.num.parse_u64(value[0..at].trim()) ?? 10) <= 3 {
+                let target = value[at+1..value.len()].trim()
+                if lower(target).starts_with("url=") { info.redirect = target[4..target.len()].trim().replace("\"","").replace("'","") }
+            }
+        }
         if prop == "og:title" { info.title = value.clone() }
         let priority: u64 = if name == "description" || prop == "description" { 3 }
             else if prop == "og:description" || name == "og:description" { 2 }
@@ -145,8 +152,63 @@ priv fn site_html(mut info: SiteInfo,html: str) {
     }
 }
 
+// Only allow short, non-personal resource selectors on a follow-up hop.
+// User-entered URLs with query strings still stay out of automatic checks.
+priv fn safe_hop(url: str) -> bool {
+    if !url.contains("?") { return preview_allowed(url) }
+    let parts = url.split("?")
+    if parts.len() != 2 || parts[1].len() > 160 || !preview_allowed(parts[0]) || sensitive(url) { return false }
+    for field in parts[1].split("&") {
+        let pair = field.split("=")
+        if pair.len() != 2 || pair[1].len() > 48 || pair[1].is_empty() { return false }
+        let key = lower(pair[0])
+        let fields: Vec<str> = ["lang","language","locale","hl","v","version","page","size","w","h","format","theme"]
+        if !fields.contains(key) { return false }
+        for c in pair[1].chars() {
+            if !(std.text.is_alphanumeric(c) || c == 45 || c == 46 || c == 95) { return false }
+        }
+    }
+    true
+}
+
+priv fn follow_url(base: str,raw: str) -> str {
+    let path = raw.trim().split("#")[0].clone()
+    if path.is_empty() || path.len() > 4096 || path.contains("\\") { return "" }
+    let root = favicon_origin(base)
+    let target = if path.starts_with("//") { let scheme = base.split("/")[0]; "$scheme$path" }
+        else if path.contains("://") { path.clone() }
+        else if path.starts_with("/") { "$root$path" }
+        else {
+            if path.contains(":") { return "" }
+            let source = base.split("?")[0]
+            let i = source.len()
+            while i > 0 && source.byte(i-1) != 47 { i -= 1 }
+            let dir = if i <= root.len() { "$root/" } else { source[0..i].clone() }
+            "$dir$path"
+        }
+    let next = address(without_tracking(target))
+    if next.is_empty() || !safe_hop(next) || (base.starts_with("https:") && !next.starts_with("https:")) { return "" }
+    next
+}
+
+priv fn fetch_page(first: str,mut info: SiteInfo) needs { std.sys.Process,std.sys.Env,SiteNet,std.Unsafe } {
+    let request = first.clone()
+    let seen = Set.new<str>()
+    for _i in 0..8 {
+        if !seen.insert(request.clone()) { break }
+        let result = SiteInfo { key: info.key.clone() }
+        let location = fetch_site(request,mut result)
+        if request != first { result.redirect = request.clone() }
+        info = move result
+        if location.is_empty() { break }
+        let next = follow_url(request,location)
+        if next.is_empty() { break }
+        request = move next
+    }
+}
+
 priv fn fetch_site(url: str,mut info: SiteInfo) -> str needs { std.sys.Process,std.sys.Env,SiteNet,std.Unsafe } {
-    if !preview_allowed(url) { return "" }
+    if !safe_hop(url) { return "" }
     let host = url.split("/")[2]
     let ip = public_v4(host,url.starts_with("https://"))
     let binary = system_curl()
@@ -154,7 +216,7 @@ priv fn fetch_site(url: str,mut info: SiteInfo) -> str needs { std.sys.Process,s
     let port = if url.starts_with("https://") { "443" } else { "80" }
     let cmd = std.sys.command(binary)
     cmd.timeout_ns = 9000000000
-    cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","2097152","--max-time","7","--connect-timeout","4","--user-agent","LeafBlood/0.9.9","--write-out","\nLEAF_HTTP:%{response_code}\n%{redirect_url}","--config","-"]
+    cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","2097152","--max-time","7","--connect-timeout","4","--user-agent","LeafBlood/0.9.10","--write-out","\nLEAF_HTTP:%{response_code}\n%{redirect_url}","--config","-"]
     let .Some(child) = pipe_config(cmd,"resolve = \"$host:$port:$ip\"\nurl = \"$url\"\n") else { return "" }
     let reply = child.close() catch { std.sys.IoError { .. } => return "" }
     if reply.timed_out || reply.stdout.len() > 2113536 { return "" }
@@ -164,17 +226,24 @@ priv fn fetch_site(url: str,mut info: SiteInfo) -> str needs { std.sys.Process,s
     start = out.find_from("\nLEAF_HTTP:",start) ?? out.len()
     if start+15 > out.len() { return "" }
     let status = out[start+11..out.len()].clone().split("\n")
-    let code = std.num.parse_u64(status[0]) ?? 0
+    let code = std.num.parse_u64(status[0].trim()) ?? 0
     if code == 0 || code > 599 { return "" }
     info.code = code
-    if code >= 300 && code < 400 && status.len() == 2 { return address(status[1]) }
+    if code >= 300 && code < 400 && status.len() == 2 { return status[1].trim() }
     if code >= 200 && code < 300 {
         let body = out[0..start]
         if host == "api.github.com" {
             let data = std.json.Cursor.new(body)
             info.title = data.str_or("full_name","") ?? ""
             info.summary = data.str_or("description","") ?? ""
-        } else { site_html(mut info,body) }
+        } else {
+            site_html(mut info,body)
+            if !info.redirect.is_empty() {
+                let location = info.redirect.clone()
+                info = SiteInfo { key: info.key.clone(),code: 302 }
+                return location
+            }
+        }
     }
     ""
 }
@@ -201,26 +270,31 @@ priv fn site_probe(id: u64,force: bool) -> u8 needs { Desk,std.sys.Process,std.s
     let project = repo(url)
     let api = !project.is_empty() && !project.contains("%") && !project.contains("..") && (lower(url) == "https://github.com/$project" || lower(url) == "https://github.com/$project/" || lower(url) == "https://github.com/$project.git")
     let request = if api { "https://api.github.com/repos/$project" } else { url.clone() }
-    for _i in 0..3 {
-        let next = fetch_site(request,mut info)
-        if next.is_empty() || next == request || !preview_allowed(next) || (request.starts_with("https:") && !next.starts_with("https:")) { break }
-        request = next.clone()
-        info.redirect = request.clone()
-    }
-    if api && (info.summary.is_empty() || info.code == 0 || info.code == 403 || info.code == 429 || info.code == 404 || info.code == 410) {
+    fetch_page(request,mut info)
+    if api && (info.summary.is_empty() || info.code < 200 || info.code >= 300) {
         info = SiteInfo { key: key.clone() }
-        let _fallback = fetch_site(url,mut info)
+        fetch_page(url,mut info)
+    }
+    if info.code == 0 && url.starts_with("http://") {
+        let rest = url[7..url.len()]
+        let tls = "https://$rest"
+        let retry = SiteInfo { key: key.clone() }
+        fetch_page(tls,mut retry)
+        if retry.code >= 200 && retry.code < 300 {
+            if retry.redirect.is_empty() { retry.redirect = tls.clone() }
+            info = move retry
+        }
     }
     let missing = false
     if info.code == 404 || info.code == 410 {
         // Confirm against the page itself. An API error, a login redirect
         // or a broken intermediary is not sufficient to archive a bookmark.
         let confirm = SiteInfo { key: key.clone() }
-        let _retry = fetch_site(url,mut confirm)
+        fetch_page(url,mut confirm)
         missing = confirm.code == 404 || confirm.code == 410
         if !missing { info = move confirm }
     }
-    if info.code == 0 || info.code >= 400 {
+    if info.code < 200 || info.code >= 300 {
         info.title = previous.title.clone()
         info.summary = previous.summary.clone()
     }
@@ -229,6 +303,7 @@ priv fn site_probe(id: u64,force: bool) -> u8 needs { Desk,std.sys.Process,std.s
         info.ru = previous.ru.clone()
     }
     if !missing { localize_summary(dir,mut info) }
+    let _icon = cache_favicon(dir,url,info,force)
     info.checked = std.sys.Clock.wall().ns/1000000
     if (try replace_text("$dir/sites/$key.json",std.json.encode(info))).is_err() { return 1 }
     if missing && (checks_enabled(dir) || scan_pending(dir)) && !(std.sys.Fs.exists("$dir/sites/$key.keep") ?? true) {
@@ -236,7 +311,6 @@ priv fn site_probe(id: u64,force: bool) -> u8 needs { Desk,std.sys.Process,std.s
     }
     let stamp = info.checked
     let _mark = try replace_text("$dir/sites/updated","$stamp")
-    let _icon = cache_favicon(dir,url,info,force)
     0
 }
 
@@ -308,7 +382,7 @@ priv fn inspect_saved(raw: str,force: bool) -> bool needs { std.sys.Clock,std.sy
     if dir.is_empty() || exe.is_empty() { return false }
     let last = site_cached(dir,url)
     let now = std.sys.Clock.wall().ns/1000000
-    if !force && last.checked > 0 && last.code != 404 && last.code != 410 && now-last.checked < (if last.code == 0 { 1800000 } else { 86400000 }) { return false }
+    if !force && last.checked > 0 && last.code != 404 && last.code != 410 && now-last.checked < (if last.code == 0 || (last.code >= 300 && last.code < 400) { 1800000 } else { 86400000 }) { return false }
     let id = saved_id(url)
     if id == 0 { return false }
     let cmd = std.sys.command(exe)
@@ -395,12 +469,14 @@ priv fn site_status(s: State,item: Link,info: SiteInfo) -> str {
     if code == 404 || code == 410 { return tx(en,"Не найден · $code","Not found · $code") }
     if code == 401 || code == 403 || code == 451 { return tx(en,"Ограничен · $code","Restricted · $code") }
     if code == 429 { return tx(en,"Лимит запросов","Rate limited") }
-    if code >= 300 && code < 400 { return tx(en,"Переадресация","Redirect") }
+    if code >= 300 && code < 400 { return tx(en,"Не удалось открыть конечную страницу","Could not reach destination") }
     "HTTP $code"
 }
 
 priv fn site_title(item: Link,info: SiteInfo) -> str {
-    if !item.title.is_empty() && item.title != item.url && item.title != url_title(item.url) { return item.title.clone() }
+    let label = lower(item.title.trim())
+    let stub = label.starts_with("redirecting") || label == "redirect" || label.starts_with("301 moved") || label.starts_with("302 found") || label == "moved permanently" || label.starts_with("перенаправление")
+    if !stub && !item.title.is_empty() && item.title != item.url && item.title != url_title(item.url) { return item.title.clone() }
     if !info.title.is_empty() { return info.title.clone() }
     let project = repo(item.url)
     if !project.is_empty() { return project }
@@ -464,7 +540,7 @@ priv fn refresh_sites(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock
         if i >= s.data.links.len() || !front_visible(s.data.links[i]) { continue }
         let url = s.data.links[i].url.clone()
         let cached = s.sites.cards.get(url) ?? SiteInfo {}
-        if !preview_allowed(url.split("#")[0]) || ((cached.code != 404 && cached.code != 410) && now-cached.checked < (if cached.code == 0 { 1800000 } else { 86400000 })) { continue }
+        if !preview_allowed(url.split("#")[0]) || ((cached.code != 404 && cached.code != 410) && now-cached.checked < (if cached.code == 0 || (cached.code >= 300 && cached.code < 400) { 1800000 } else { 86400000 })) { continue }
         if cached.code == 404 || cached.code == 410 {
             let key = site_key(url)
             if std.sys.Fs.exists("$dir/sites/$key.keep") ?? false { continue }
@@ -518,4 +594,22 @@ priv fn list_offsets(mut v: ui.View<Msg>,s: State,start: u64,end: u64,width: f32
         offsets.push(next)
     }
     offsets
+}
+
+test "redirects and resource hints resolve against the final document" {
+    let page = "https://example.org/news/index.html"
+    let info = SiteInfo {}
+    site_html(mut info,"<meta http-equiv='Refresh' content='0; URL=/about'><title>Redirecting</title>")
+    assert info.redirect == "/about"
+    assert follow_url(page,info.redirect) == "https://example.org/about"
+    assert follow_url(page,"img/favicon.png?v=2") == "https://example.org/news/img/favicon.png?v=2"
+    assert follow_url(page,"//cdn.example.org/favicon.ico") == "https://cdn.example.org/favicon.ico"
+    assert follow_url(page,"http://example.org/").is_empty()
+    assert follow_url(page,"https://localhost/").is_empty()
+    assert follow_url(page,"https://example.org/?token=sample").is_empty()
+    let item = Link { id: 1,url: page,title: "Redirecting...",pinned: false }
+    info.title = "News"
+    assert site_title(item,info) == "News"
+    item.title = "My bookmark"
+    assert site_title(item,info) == "My bookmark"
 }

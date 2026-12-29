@@ -19,7 +19,17 @@ priv fn record_editable(path: str) -> bool {
 }
 
 priv fn source_available(path: str,tree: str) -> bool needs { Desk,std.sys.Fs,std.sys.Env } {
-    if path == tree || reference_path(path) != path || !nested_path(path,tree) || !record_editable(path) { return false }
+    record_editable(path) && connected_file(path,tree)
+}
+
+priv fn connected_file(path: str,tree: str) -> bool needs { Desk,std.sys.Fs,std.sys.Env } {
+    checked_connection(path,tree,false)
+}
+
+priv fn checked_connection(path: str,tree: str,missing: bool) -> bool needs { Desk,std.sys.Fs,std.sys.Env } {
+    let n = std.text.lower(path)
+    if !supported_text(n) && !n.ends_with(".canvas") { return false }
+    if path == tree || reference_path(path) != path || !nested_path(path,tree) { return false }
     let settings = reference_index(folder()).settings
     if !(settings.roots.any { root => root == tree }) { return false }
     let current = path.clone()
@@ -30,6 +40,7 @@ priv fn source_available(path: str,tree: str) -> bool needs { Desk,std.sys.Fs,st
         if start == 0 || start == current.len() { return false }
         let end = if start == 1 || (start == 3 && current.byte(1) == 58) { start } else { start-1 }
         let parent = current[0..end].clone()
+        if missing && current == path { current = move parent; continue }
         if std.os.target() is .Windows {
             let attrs = Desk.attributes(wide(current.replace("/","\\")))
             if attrs == 0xffffffff || attrs & 0x400 != 0 { return false }

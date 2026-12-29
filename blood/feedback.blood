@@ -37,6 +37,8 @@ priv fn workspace_hint(mut v: ui.View<Msg>,s: State) -> str {
         let .Some(index) = v.decl.msg[i] else { return "" }
         if index.to_u64() >= v.msgs.len() { return "" }
         return match v.msgs[index.to_u64()] {
+            .RemoveEntry { op: .Day { .. } } => tx(en,"Удалить запись за этот день","Delete this day's entry")
+            .RemoveEntry { op: .Source { .. } } => tx(en,"Переместить исходный файл в .trash","Move source file to .trash")
             .DisplayLinks { kind } => if kind == 0 { tx(en,"Сравнить сайты по числу закладок","Compare sites by bookmark count") } else if kind == 1 { tx(en,"Показать список с описаниями","Show list with descriptions") } else { tx(en,"Показать сетку значков","Show icon grid") }
             .RecheckLink { .. } => tx(en,"Обновить статус, описание и значок","Refresh status, description and icon")
             .Trash { index } => if index < s.data.links.len() && front_visible(s.data.links[index]) { tx(en,"Переместить в корзину","Move to trash") } else { tx(en,"Вернуть в библиотеку","Restore to library") }

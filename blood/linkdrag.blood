@@ -13,12 +13,12 @@ priv struct LinkMotion {
     zones: Vec<Destination> = []
 }
 
-priv fn draggable_bookmark(mut v: ui.View<Msg>,id: u64,index: u64,title: str) {
+priv fn draggable_bookmark(mut v: ui.View<Msg>,id: u64,index: u64,title: str,limit: f32) {
     let size = v.vp()
     v.on_click(.Open { index })
     v.on_drag { ev => .Some(.MoveLink { id,ev,size }) }
     v.on_input { move e =>
-        if e.kind is .Down { button: .Right,.. } { .Send(.Select { index }) } else { .Pass }
+        if e.kind is .Down { button: .Right,.. } { .Send(.Select { index }) } else { flow_reply(e,limit) }
     }
     v.describe_click_label(title)
 }

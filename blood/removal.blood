@@ -1,0 +1,183 @@
+namespace leaf
+
+pub enum RemoveOp {
+    Day { date: str }
+    Source { index: u64 }
+    Confirm
+    Cancel
+    Undo
+}
+
+priv struct Removal {
+    day: str = ""
+    file: str = ""
+    tree: str = ""
+    changed: i64 = 0
+    revision: u64 = 0
+}
+
+priv struct RemovedFile {
+    item: Removal = Removal {}
+    moved: str = ""
+}
+
+// Use the normal inverse log without reading or rewriting the bookmark table.
+priv fn erase_day_row(path: str,rev: u64,entry: Entry) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let hdr = vault_header(mut db)?
+    if hdr.meta.revision != rev || hdr.days == 0 || !valid_day(entry.date) || rev >= 0x7ffffffffffffffe { fail bsqlite.Error.Busy }
+    let .Some(stored) = vault_day(mut db,entry.date)? else { fail bsqlite.Error.NotFound }
+    if stored != entry { fail bsqlite.Error.Busy }
+    let undo = Inverse { old: hdr.meta.clone() }
+    undo.old.notes.push(move stored)
+    let args: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(entry.date)]
+    let _ = db.exec_params("DELETE FROM leaf_notes WHERE day=?",args.view_of())?
+    erase_frame(mut db,entry.date)?
+    hdr.days -= 1
+    if hdr.days == 0 { hdr.meta.note = "" }
+    hdr.meta.revision += 1
+    vault_put(mut db,hdr,undo)?
+    let _ = db.exec("COMMIT")?
+}
+
+priv fn erase_day(base: str,rev: u64,entry: Entry) -> bool needs { std.sys.Fs,std.sys.Env } {
+    if base.is_empty() || !valid_day(entry.date) { return false }
+    let fd = std.sys.Fs.open("$base/write.lock",.ReadWriteCreate) catch { std.sys.IoError { .. } => return false }
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    if (try std.sys.Fs.lock(fd,.ExclusiveNonBlocking)).is_err() { return false }
+    let day = entry.date
+    let path = "$base/notes/$day.md"
+    let text = document_text(entry)
+    let exists = std.sys.Fs.exists(path) ?? true
+    if exists && (std.sys.Fs.read_text(path) ?? "") != text { return false }
+    if !write_recovery(day,std.perf.now_ns(),text) { return false }
+    if (try erase_day_row("$base/library.db",rev,entry)).is_err() { return false }
+    if exists && (std.sys.Fs.read_text(path) ?? "") == text { let _removed = try std.sys.Fs.remove(path) }
+    true
+}
+
+priv fn trash_folder(tree: str) -> str needs { Desk,std.sys.Fs } {
+    let dir = "$tree/.trash"
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return "" }
+    if std.os.target() is .Windows {
+        let attr = Desk.attributes(wide(dir.replace("/","\\")))
+        if attr == 0xffffffff || attr & 0x410 != 0x10 { return "" }
+    } else {
+        let list = std.sys.Fs.list(tree) ?? []
+        if !(list.any { file => file.name == ".trash" && file.kind is .Dir }) { return "" }
+    }
+    dir
+}
+
+priv fn move_source(item: Removal) -> str needs { Desk,std.sys.Fs,std.sys.Env } {
+    let path = item.file
+    if !connected_file(path,item.tree) { return "" }
+    let .Ok { value: file } = (try std.sys.Fs.stat(path)) else { return "" }
+    if !(file.kind is .File) || file.modified.ns != item.changed { return "" }
+    let dir = trash_folder(item.tree)
+    if dir.is_empty() { return "" }
+    let parts = path.split("/")
+    let name = parts[parts.len()-1]
+    let stamp = std.perf.now_ns()
+    let target = if std.sys.Fs.exists("$dir/$name") ?? true { "$dir/$stamp-$name" } else { "$dir/$name" }
+    if (std.sys.Fs.exists(target) ?? true) || (try std.sys.Fs.rename(path,target)).is_err() { return "" }
+    target
+}
+
+// .trash is deliberately excluded from the index. Validate the saved
+// file directly, including its type, parent and last modification time.
+priv fn can_restore(removed: RemovedFile) -> bool needs { Desk,std.sys.Fs,std.sys.Env } {
+    let path = removed.item.file
+    let tree = removed.item.tree
+    if !checked_connection(path,tree,true) || (std.sys.Fs.exists(path) ?? true) { return false }
+    let dir = trash_folder(tree)
+    let moved = removed.moved
+    if dir.is_empty() || !moved.starts_with("$dir/") { return false }
+    let name = moved[dir.len()+1..moved.len()]
+    if name.is_empty() || name.contains("/") || name.contains("\\") { return false }
+    if std.os.target() is .Windows {
+        let attr = Desk.attributes(wide(moved.replace("/","\\")))
+        if attr == 0xffffffff || attr & 0x411 != 0 { return false }
+    } else {
+        let files = std.sys.Fs.list(dir) ?? []
+        if !(files.any { file => file.name == name && file.kind is .File }) { return false }
+    }
+    let .Ok { value: file } = (try std.sys.Fs.stat(moved)) else { return false }
+    file.modified.ns == removed.item.changed
+}
+
+priv fn remove_entry(mut s: State,move op: RemoveOp) needs { Desk,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
+    let en = s.english
+    let item = s.removing.clone()
+    s.removing = Removal {}
+    match move op {
+        .Cancel => {}
+        .Day { date } => {
+            if s.page is .Note && s.show_feed && date != item.day { s.removing = Removal { day: move date,revision: s.data.revision } }
+        }
+        .Source { index } => {
+            if !(s.page is .Knowledge) || index >= s.books.rows.len() || record_editor(s) { return }
+            let row = s.books.rows[index]
+            if item.file != row.path { s.removing = Removal { file: row.path.clone(),tree: row.tree.clone(),changed: row.changed } }
+        }
+        .Confirm => {
+            if !item.day.is_empty() && s.page is .Note && s.show_feed && !s.dirty && !s.locked {
+                let i = for j in 0..s.data.notes.len() { if s.data.notes[j].date == item.day { break j } } else { s.data.notes.len() }
+                if i < s.data.notes.len() && erase_day(folder(),item.revision,s.data.notes[i]) {
+                    refresh(mut s)
+                    open_today(mut s,today())
+                    s.show_feed = true
+                    s.time_revision = std.u64.MAX
+                    s.status = tx(en,"Запись удалена. Восстановление в разделе «Копии»","Entry deleted. Restore it from Backups")
+                } else { s.status = tx(en,"Запись изменилась или недоступна","Entry changed or unavailable") }
+            } else if !item.file.is_empty() && s.page is .Knowledge && !record_editor(s) {
+                let moved = move_source(item)
+                if moved.is_empty() { s.status = tx(en,"Файл изменился или недоступен","File changed or unavailable"); return }
+                s.books.rows.retain { row => row.path != item.file }
+                prepare_records(mut s.books)
+                let q = s.books.filter.clone()
+                records_search(mut s,move q)
+                s.removed = RemovedFile { item: move item,moved: move moved }
+                if s.books.stem.is_empty() { start_book(mut s,false) } else { s.books.reindex_after = true }
+            }
+        }
+        .Undo => {
+            if !(s.page is .Knowledge) || s.removed.moved.is_empty() || record_editor(s) { return }
+            let prior = s.removed.item
+            let path = prior.file
+            if !can_restore(s.removed) || (try std.sys.Fs.rename(s.removed.moved,path)).is_err() {
+                s.status = tx(en,"Проверьте папку и имя файла перед восстановлением","Check the folder and file name before restoring")
+                return
+            }
+            s.removed = RemovedFile {}
+            if s.books.stem.is_empty() { start_book(mut s,false) } else { s.books.reindex_after = true }
+        }
+    }
+}
+
+priv fn removal_prompt(mut v: ui.View<Msg>,s: State,normal: ui.StyleId,ink: ui.StyleId) {
+    let en = s.english
+    let file = s.removing.file
+    let date = s.removing.day
+    if !date.is_empty() || !file.is_empty() {
+        let parts = file.split("/")
+        let name = if file.is_empty() { "" } else { parts[parts.len()-1].clone() }
+        let label = if file.is_empty() { tx(en,"Удалить запись за $date?","Delete the entry for $date?") }
+            else { tx(en,"Переместить файл $name в .trash?","Move $name to .trash?") }
+        let primary = action_style(mut v,use_motion(s),tints(s.data.theme))
+        v.row("removeConfirm",ui.Box { align: .Center,gap: 8.0 }) { mut v =>
+            v.col("label",ui.Box { w: .Fill }) { mut v => site_lines(mut v,label,workspace_width(v.width())-320.0,ink,14.0) }
+            v.button_styled("remove",tx(en,"Удалить","Delete"),primary,.RemoveEntry { op: .Confirm })
+            v.button_styled("cancel",tx(en,"Отмена","Cancel"),normal,.RemoveEntry { op: .Cancel })
+        }
+    } else if s.page is .Knowledge && !s.removed.moved.is_empty() {
+        v.row("undoFile",ui.Box { align: .Center,gap: 8.0 }) { mut v =>
+            v.text_box("notice",tx(en,"Файл перемещён в .trash","File moved to .trash"),.Fill,.Fixed(24.0),ink)
+            v.button_styled("restore",tx(en,"Вернуть","Restore"),normal,.RemoveEntry { op: .Undo })
+        }
+    } else if s.page is .Note && !s.status.is_empty() {
+        v.text_box("notice",s.status,.Fill,.Fixed(24.0),ink)
+    }
+}

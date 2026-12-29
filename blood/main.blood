@@ -1,6 +1,8 @@
 namespace leaf
 
 pub enum Msg {
+    RemoveEntry { op: RemoveOp }
+    CountTick
     DisplayLinks { kind: u64 }
     Section { what: SectionOp }
     MoveLink { id: u64,ev: ui.DragEvent,size: ui.Size }
@@ -131,6 +133,11 @@ pub enum Msg {
 pub enum Page { Pins, Library, Add, Note, Import, Settings, History, GoSettings, Knowledge, Calendar, Backups, Phone, Remote }
 
 pub struct State {
+    removing: Removal = Removal {}
+    removed: RemovedFile = RemovedFile {}
+    count_revision: u64 = std.u64.MAX
+    count_ticks: u64 = 0
+    read_counts: bool = true
     grid: bool = false
     section: SectionEdit = SectionEdit {}
     moving: LinkMotion = LinkMotion {}
@@ -433,6 +440,7 @@ priv fn begin_edit(mut s: State,index: u64) {
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,Desk,ui.WindowHost,std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    if msg is .Go { .. } || msg is .DiaryTab { .. } || msg is .Date { .. } || msg is .Text { .. } || msg is .Book { what: .Read,.. } { s.removing = Removal {} }
     if !(msg is .EmptyTrash { .. }) && (msg is .Text { .. } || msg is .ClearSearch || msg is .Select { .. } || msg is .Turn { .. }) { s.purge = std.u64.MAX }
     if record_editor(s) {
         let folder_change = msg is .Book { what: .Open,.. } || msg is .Book { what: .Branch,.. } || msg is .Book { what: .Manage,.. }
@@ -661,6 +669,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
             }
         }
         .RestartChecks => restart_checks(mut s)
+        .RemoveEntry { op } => remove_entry(mut s,move op)
+        .CountTick => count_tick(mut s)
         .CheckProgress => check_progress(mut s)
         .SiteQueue => launch_checks()
         .RecoverSite { id } => {
@@ -1301,13 +1311,13 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             v.row_at("contents",result_scope(s),ui.Box { h: .Fill,gap: 16.0,style: content }) { mut v =>
                 if !only {
                 let side = s.card_only && current == s.detail && current < s.data.links.len()
+                let view = std.num.max(100.0,v.height()-151.0-(if n > 50 && !only { 47.0 } else { 0.0 })-(if s.status.is_empty() { 0.0 } else { 34.0 }))
                 if s.grid && !(s.page is .History) && s.filter != 4 && n > 0 {
-                    icon_grid(mut v,s,start,end,plain,side)
+                    icon_grid(mut v,s,start,end,plain,side,view)
                 } else {
                 let width = std.num.max(80.0,workspace_width(v.width())-276.0-(if side { bookmark_width(v.width())+16.0 } else { 0.0 }))
                 let offsets = list_offsets(mut v,s,start,end,width)
                 let total = offsets[end-start]
-                let view = std.num.max(100.0,v.height()-151.0-(if n > 50 && !only { 47.0 } else { 0.0 })-(if s.status.is_empty() { 0.0 } else { 34.0 }))
                 let limit = std.num.max(0.0,total-view)
                 v.row("page",ui.Box { w: .Fill,h: .Fill,gap: 5.0 }) { mut v =>
                 v.list("links",ui.Box { w: .Fill,h: .Fixed(view) },flow_window(s.flow,view,total)) { mut v =>
@@ -1334,7 +1344,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                 if k-start >= s.sites.lines.len() { return }
                                 let line = s.sites.lines[k-start]
                                 let summary = if s.data.compact { "" } else { brief_text(mut v,line.summary,std.num.min(520.0,width),2) }
-                                shelf_entry(mut v,s,link.url,line.title,summary,line.meta,width,ink,if link.trashed { .Select { index: i } } else { .Open { index: i } })
+                                shelf_entry(mut v,s,link.url,line.title,summary,line.meta,width,ink,limit,if link.trashed { .Select { index: i } } else { .Open { index: i } })
                                 if !front_visible(link) { v.button_styled("restore",tx(s.english,"Вернуть","Restore"),normal,if !link.trashed && (line.code == 404 || line.code == 410) { .RecoverSite { id: link.id } } else { .Trash { index: i } }) }
                                 if !link.trashed && !link.candidate { pin_button(s.english,mut v,i,link,plain,tone) }
                                 if front_visible(link) { direct_controls(mut v,s,i,plain) }
@@ -1381,6 +1391,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.F { n: 12 },ui.Mods {},.Backups)
     v.key(.F { n: 10 },ui.Mods {},.Go { page: .Note })
     v.key(.Escape,ui.Mods {},if s.picker.opened { pick_command(.Cancel) }
+        else if !s.removing.file.is_empty() || !s.removing.day.is_empty() { .RemoveEntry { op: .Cancel } }
         else if s.section.open { .Section { what: .Cancel } }
         else if s.atlas.open { map_msg(.Back) }
         else if s.filter == 4 && s.purge == s.data.revision { .EmptyTrash { confirm: false } }
@@ -1469,6 +1480,7 @@ pub fn main() -> u8 {
         if mode == "--go-credentials" { provide { std.Unsafe } { provide { GoVault,Ole } { return go_credentials() } } }
         if mode.starts_with("--reference-job=") { return reference_worker(mode[16..mode.len()]) }
         if mode == "--test-knowledge" || mode == "--bench-knowledge" { return check_references(mode == "--bench-knowledge") }
+        if mode == "--sidebar-counts" { return count_worker() }
         if mode == "--test-vault" || mode == "--bench-vault" { return check_vault(mode == "--bench-vault") }
         if mode == "--bench-search" { return search_benchmark() }
         if mode == "--audit" { return audit_file(std.sys.Env.arg(1) ?? "") }
@@ -1784,6 +1796,9 @@ pub enum Surface { Bar, Workspace, Capture, Popover, Hint }
 
 priv fn shell(s: State, mut sh: ui.app.Shell<Surface,Msg>) {
     if s.page is .Library || s.page is .Pins || (s.page is .Settings && s.settings_section == 3) { sh.at("initialCheck",0,.CheckProgress); sh.every("checkProgress",std.time.millis(2000),.CheckProgress) }
+    if s.visible && !s.capture && (s.page is .Library || s.page is .Pins) && s.catalog.active && s.tally.revision != s.data.revision {
+        sh.every("counts",std.time.millis(if s.count_ticks < 40 { 100 } else { 1000 }),.CountTick)
+    }
     if !s.capture { sh.every("siteQueue",std.time.millis(60000),.SiteQueue) }
     if !s.sites.waiting.is_empty() { sh.every("site",std.time.millis(380),.SiteTick) }
     if s.flow.at != s.flow.target || panes_moving(s.panes) { sh.every("flow",std.time.millis(15),.FlowTick) }
