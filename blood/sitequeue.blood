@@ -152,7 +152,7 @@ priv fn site_queue() -> u8 needs { Desk,std.sys.Process,std.sys.Clock,std.sys.Fs
         let fresh = old.checked >= since && old.checked > 0 && old.code != 404 && old.code != 410 && first-old.checked < (if old.code == 0 { 1800000 } else { 604800000 })
         if manual { checked += 1 }
         if fresh {
-            if cache_favicon(dir,row.url.split("#")[0],old) { count += 1 }
+            if cache_favicon(dir,row.url.split("#")[0],old,false) { count += 1 }
             if !translate || !translation_needed(old.summary,en) || (en && !old.en.is_empty()) || (!en && !old.ru.is_empty()) { continue }
             localize_summary(dir,mut old)
             if old.en.is_empty() && old.ru.is_empty() { continue }
@@ -160,7 +160,7 @@ priv fn site_queue() -> u8 needs { Desk,std.sys.Process,std.sys.Clock,std.sys.Fs
             let _cache = try replace_text("$dir/sites/$key.json",std.json.encode(old))
             let _mark = try replace_text("$dir/sites/updated","$first-$cursor")
         } else {
-            let _result = site_probe(row.id)
+            let _result = site_probe(row.id,false)
             std.sys.Clock.sleep(std.time.millis(850))
         }
         if manual { let _count = try replace_text("$dir/sites/checked-count","$checked") }

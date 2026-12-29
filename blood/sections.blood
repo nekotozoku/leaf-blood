@@ -1,0 +1,155 @@
+namespace leaf
+
+pub enum SectionOp {
+    Begin { id: u64 }
+    Name { value: str }
+    Visit { id: u64 }
+    Save
+    Remove
+    Cancel
+}
+
+priv struct SectionEdit {
+    open: bool = false
+    id: u64 = 0
+    name: str = ""
+    confirm: bool = false
+}
+
+priv fn file_bookmark(mut lib: Library,index: u64,destination: u64) -> bool {
+    if index >= lib.links.len() || !front_visible(lib.links[index]) { return false }
+    let previous: Vec<u64> = []
+    let valid = destination == 0
+    for f in lib.folders {
+        if !f.manual { continue }
+        if f.id == destination { valid = true }
+        else if member(lib.links[index],f.id) { previous.push(f.id) }
+    }
+    if !valid { return false }
+    for id in previous { let _left = leave_folder(mut lib,index,id) }
+    if destination != 0 && !member(lib.links[index],destination) {
+        let name = collection_name(lib,destination)
+        if !join_folder(mut lib.links[index],destination,name,0) { return false }
+    }
+    lib.links[index].batch = 0
+    true
+}
+
+priv fn visit_section(mut s: State,name: str) {
+    s.section = SectionEdit {}
+    s.page = .Library
+    s.atlas = Atlas {}
+    s.flow = Flow {}
+    s.purge = std.u64.MAX
+    s.query = ""
+    s.filter = 0
+    s.scope = name.clone()
+    s.start = 0
+    s.detail = std.u64.MAX
+    s.card_only = false
+    s.fallback = ""
+    s.status = ""
+}
+
+priv fn section_action(mut s: State,move op: SectionOp,mut cmds: ui.Cmds<Msg>) needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    if !(s.page is .Library || s.page is .Pins) { return }
+    let en = s.english
+    match move op {
+        .Visit { id } => {
+            let name = collection_name(s.data,id)
+            if !name.is_empty() { visit_section(mut s,name) }
+        }
+        .Begin { id } => {
+            if s.section.open && s.section.id == id { s.section = SectionEdit {}; return }
+            s.atlas = Atlas {}
+            s.section = SectionEdit { open: true,id,name: collection_name(s.data,id) }
+            s.status = ""
+            cmds.focus(ui.Id.root().child("viewport").child("leaf").child("workspace").child("sectionTools").child("name"))
+        }
+        .Cancel => { s.section = SectionEdit {}; s.status = "" }
+        .Name { value } => { s.section.name = move value; s.section.confirm = false; s.status = "" }
+        .Remove => {
+            let id = s.section.id
+            if !s.section.open || id == 0 { return }
+            if !s.section.confirm { s.section.confirm = true; return }
+            if !materialize(mut s) { return }
+            let next = s.data.clone()
+            if remove_collection(mut next,id) && commit(mut s,move next,"") { visit_section(mut s,"") }
+        }
+        .Save => {
+            if !s.section.open { return }
+            let name = s.section.name.trim()
+            if name.is_empty() || name.char_count() > 48 || !clean(name) {
+                s.status = tx(en,"Введите от 1 до 48 символов","Enter 1 to 48 characters")
+                return
+            }
+            let id = s.section.id
+            for f in s.data.folders {
+                if f.id != id && std.text.lower(f.name) == std.text.lower(name) {
+                    s.status = tx(en,"Это имя уже занято","Name already in use")
+                    return
+                }
+            }
+            if !materialize(mut s) { return }
+            let next = s.data.clone()
+            if id == 0 {
+                if make_folder(mut next,name,0) == 0 { return }
+                next.folders[next.folders.len()-1].manual = true
+            } else {
+                if name == collection_name(next,id) { s.section = SectionEdit {}; return }
+                if !rename_collection(mut next,id,name) { return }
+            }
+            if commit(mut s,move next,"") {
+                if id == 0 {
+                    s.section = SectionEdit {}
+                    s.status = tx(en,"Раздел «$name» создан. Перетащите в него закладки","Created $name. Drag bookmarks into it")
+                } else { visit_section(mut s,name) }
+            }
+        }
+    }
+}
+
+priv fn section_editor(mut v: ui.View<Msg>,s: State,normal: ui.StyleId,primary: ui.StyleId,ink: ui.StyleId) {
+    let en = s.english
+    v.row("sectionTools",ui.Box { align: .Center,gap: 8.0 }) { mut v =>
+        if s.section.confirm {
+            v.text_box("keep",tx(en,"Закладки останутся в библиотеке","Bookmarks stay in your library"),.Fill,.Fixed(34.0),ink)
+            v.button_styled("remove",tx(en,"Удалить раздел","Delete section"),primary,.Section { what: .Remove })
+        } else {
+            v.field("name",tx(en,"Название раздела","Section name"),s.section.name,ui.FieldSpec { style: normal,h: .Fixed(40.0) }) { move value => .Section { what: .Name { value: move value } } }
+            if s.section.id > 0 { v.button_styled("remove",tx(en,"Удалить","Delete"),normal,.Section { what: .Remove }) }
+            v.button_styled("save",if s.section.id == 0 { tx(en,"Создать","Create") } else { tx(en,"Сохранить","Save") },primary,.Section { what: .Save })
+            v.key(.Enter,ui.Mods {},.Section { what: .Save })
+        }
+        v.button_styled("cancel",tx(en,"Отмена","Cancel"),normal,.Section { what: .Cancel })
+        v.key(.Escape,ui.Mods {},.Section { what: .Cancel })
+    }
+}
+
+priv fn section_links(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.StyleId) {
+    let en = s.english
+    let selected = collection_id(s.data,s.scope)
+    let editing = for f in s.data.folders { if f.manual && f.id == selected { break true } } else { false }
+    v.row("sectionHead",ui.Box { h: .Fixed(44.0),align: .Center,gap: 4.0 }) { mut v =>
+        v.text_box("title",tx(en,"Разделы","Sections"),.Fill,.Fixed(24.0),dim)
+        if editing { bookmark_tool(mut v,s,"rename",6,tx(en,"Настроить раздел","Manage section"),normal,.Section { what: .Begin { id: selected } }) }
+        bookmark_tool(mut v,s,"new",5,tx(en,"Создать раздел","Create section"),normal,.Section { what: .Begin { id: 0 } })
+    }
+    for f in s.data.folders {
+        if f.manual { side_link(mut v,s,200000+f.id,f.name,20,selected == f.id,.Section { what: .Visit { id: f.id } }) }
+    }
+}
+
+test "manual sections keep imported memberships and a single canonical bookmark" {
+    let lib = Library {}
+    assert add(mut lib,"https://example.org/","Demo",true)
+    assert place_in(mut lib,0,"Imported",17)
+    let a = make_folder(mut lib,"Reading",0)
+    let b = make_folder(mut lib,"Tools",0)
+    lib.folders[1].manual = true
+    lib.folders[2].manual = true
+    assert file_bookmark(mut lib,0,a) && file_bookmark(mut lib,0,b)
+    assert !member(lib.links[0],a) && member(lib.links[0],b)
+    assert lib.links[0].members.len() == 2 && lib.links[0].pinned
+    assert remove_collection(mut lib,b) && lib.links.len() == 1 && lib.links[0].group == "Imported"
+}

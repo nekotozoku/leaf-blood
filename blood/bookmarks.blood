@@ -62,7 +62,8 @@ priv fn empty_library(mut v: ui.View<Msg>,s: State,heading: ui.StyleId,dim: ui.S
             } else if history { v.button_styled("today",tx(s.english,"Записать мысль","New note"),primary,.Go { page: .Note }) }
             else if s.filter == 4 { v.button_styled("all",tx(s.english,"К закладкам","Bookmarks"),normal,.Go { page: .Library }) }
             else {
-                if !fresh && s.filter == 1 { v.button_styled("browse",tx(s.english,"Выбрать в библиотеке","Choose from library"),primary,.Go { page: .Library }) }
+                if !s.scope.is_empty() { v.button_styled("browse",tx(s.english,"Все закладки","All bookmarks"),primary,.Filter { kind: 0 }) }
+                else if !fresh && s.filter == 1 { v.button_styled("browse",tx(s.english,"Выбрать в библиотеке","Choose from library"),primary,.Go { page: .Library }) }
                 else { v.button_styled("import",tx(s.english,"Импортировать","Import"),primary,.Go { page: .Import }) }
             }
         }

@@ -37,6 +37,10 @@ priv fn workspace_hint(mut v: ui.View<Msg>,s: State) -> str {
         let .Some(index) = v.decl.msg[i] else { return "" }
         if index.to_u64() >= v.msgs.len() { return "" }
         return match v.msgs[index.to_u64()] {
+            .DisplayLinks { kind } => if kind == 0 { tx(en,"Сравнить сайты по числу закладок","Compare sites by bookmark count") } else if kind == 1 { tx(en,"Показать список с описаниями","Show list with descriptions") } else { tx(en,"Показать сетку значков","Show icon grid") }
+            .RecheckLink { .. } => tx(en,"Обновить статус, описание и значок","Refresh status, description and icon")
+            .Trash { index } => if index < s.data.links.len() && front_visible(s.data.links[index]) { tx(en,"Переместить в корзину","Move to trash") } else { tx(en,"Вернуть в библиотеку","Restore to library") }
+            .Section { what: .Begin { id } } => if id == 0 { tx(en,"Создать раздел закладок","Create bookmark section") } else { tx(en,"Переименовать или удалить раздел","Rename or delete section") }
             .SetBar { item } => match item {
                 1 => tx(en,"Показывать окна запущенных программ","Show running application windows")
                 2 => tx(en,"Показывать фоновые приложения","Show background applications")
@@ -60,7 +64,7 @@ priv fn workspace_hint(mut v: ui.View<Msg>,s: State) -> str {
                 1 => tx(en,"Отражать узор по обеим осям","Mirror each pattern on both axes")
                 _ => tx(en,"Строить контур из столбцов разной высоты","Vary each column to form a wave")
             } } else { "" }
-            .Open { .. } => tx(en,"Открыть ссылку в браузере","Open this site in your browser")
+            .Open { .. } => tx(en,"Открыть сайт · ПКМ для редактирования","Open site · Right-click to edit")
             .Pin { index } => if index < s.data.links.len() && s.data.links[index].pinned { tx(en,"Убрать с панели, сохранив ссылку","Remove from the bar and keep the link") } else { tx(en,"Открывать эту ссылку прямо с панели","Add a shortcut to the bar") }
             .Book { what: .Read,.. } => tx(en,"Читать документ с оформлением Markdown","Read the rendered Markdown document")
             .Book { what: .Open,.. } | .Book { what: .Branch,.. } => tx(en,"Показать документы этой папки","Show documents in this folder")
@@ -83,7 +87,6 @@ priv fn workspace_hint(mut v: ui.View<Msg>,s: State) -> str {
             .Date { .. } => tx(en,"Открыть текст дня в редакторе","Open this day in the editor")
             .Save => tx(en,"Сохранить изменения ссылки","Save bookmark changes")
             .RecoverSite { .. } => tx(en,"Вернуть ссылку в активные закладки","Restore the link to active bookmarks")
-            .Trash { .. } => tx(en,"Переместить ссылку в корзину","Move the link to trash")
             _ => ""
         }
     }

@@ -4,6 +4,8 @@ namespace leaf
 // as whole-library edits. Unrelated bookmarks never enter this process.
 priv enum OneAction {
     Collect
+    FileIn { destination: u64 }
+    PinAt { gap: u64 }
     ArchiveMissing { changed: i64 }
     Pin
     Trash
@@ -93,6 +95,8 @@ priv fn apply_one(mut data: Library,change: ChangeOne) -> bool {
     let key = data.links[0].id
     let collecting = change.action is .Collect
     match change.action {
+        .PinAt { gap } => { if !pin_at(mut data,0,gap) { return false } }
+        .FileIn { destination } => { if !file_bookmark(mut data,0,destination) { return false } }
         .ArchiveMissing { changed } => {
             if !front_visible(data.links[0]) || data.links[0].url != url || data.links[0].changed != changed { return false }
             data.links[0].candidate = true
@@ -108,7 +112,8 @@ priv fn apply_one(mut data: Library,change: ChangeOne) -> bool {
             data.links[0].pinned = !data.links[0].pinned
         }
         .Trash => {
-            data.links[0].trashed = !data.links[0].trashed
+            data.links[0].trashed = front_visible(data.links[0])
+            data.links[0].candidate = false
             data.links[0].pinned = false
         }
         .Order { up } => {
@@ -298,7 +303,7 @@ priv fn single_action(mut s: State,msg: Msg) -> bool needs { std.sys.Fs,std.sys.
     let id = item.id
     let label = match action {
         .Pin => if item.pinned { "Осталось в библиотеке" } else { "Закреплено" }
-        .Trash => if item.trashed { "Восстановлено" } else { "В корзине" }
+        .Trash => if !front_visible(item) { "Восстановлено" } else { "В корзине" }
         _ => "Порядок обновлён"
     }
     let change = ChangeOne { revision: s.data.revision,id,action }

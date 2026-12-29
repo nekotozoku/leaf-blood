@@ -1,0 +1,207 @@
+namespace leaf
+
+@derive(Copy)
+priv struct Destination { key: u64,rect: ui.Rect }
+priv struct LinkMotion {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    id: u64 = 0
+    target: u64 = 0
+    bar: u64 = 0
+    gap: u64 = std.u64.MAX
+    crossed: bool = false
+    zones: Vec<Destination> = []
+}
+
+priv fn draggable_bookmark(mut v: ui.View<Msg>,id: u64,index: u64,title: str) {
+    let size = v.vp()
+    v.on_click(.Open { index })
+    v.on_drag { ev => .Some(.MoveLink { id,ev,size }) }
+    v.on_input { move e =>
+        if e.kind is .Down { button: .Right,.. } { .Send(.Select { index }) } else { .Pass }
+    }
+    v.describe_click_label(title)
+}
+
+// Resolve destinations from the same clipped, scrolled sidebar as the visible view.
+priv fn destinations(s: State,size: ui.Size) -> Vec<Destination> {
+    let v = ui.View.new<Msg>(256,size.w,size.h)
+    let t = tints(s.data.theme)
+    let ink = v.style(ui.Style { color: .Some(color_of(t.ink)),font: ui.Font.sized(14.0,16) })
+    let dim = v.style(ui.Style { color: .Some(color_of(t.dim)),font: ui.Font.sized(13.0,16) })
+    let normal = style(mut v,false,use_motion(s),t)
+    v.stack("viewport",ui.Box { w: .Fill,h: .Fill }) { mut v =>
+        v.row("leaf",ui.Box { w: .Fill,h: .Fill }) { mut v => sidebar(mut v,s,ink,dim,normal) }
+    }
+    let _placed = place_panes(mut v,s.panes,t,0)
+    let layout = ui.engine.Laid.new(v.decl.len())
+    ui.engine.place(v.decl,v.vw,v.vh,ui.OutlineText { line: 18.0 },mut layout)
+    let zones: Vec<Destination> = []
+    let clip = ui.Rect.new(0.0,0.0,0.0,0.0)
+    for i in 0..v.decl.len() {
+        if pane_body(v.decl,i) { clip = layout.target[i] }
+        let .Some(index) = v.decl.msg[i] else { continue }
+        let key = match v.msgs[index.to_u64()] {
+            .Section { what: .Visit { id } } => 200000+id
+            .Filter { kind: 1 } => 11u64
+            .Filter { kind: 0 } => 10u64
+            .Filter { kind: 4 } => 14u64
+            _ => continue
+        }
+        let rect = layout.target[i]
+        let top = std.num.max(clip.y,rect.y)
+        let bottom = std.num.min(clip.y+clip.h,rect.y+rect.h)
+        if top < bottom { zones.push(Destination { key,rect: ui.Rect.new(rect.x,top,rect.w,bottom-top) }) }
+    }
+    move zones
+}
+
+priv fn pin_at(mut data: Library,index: u64,gap: u64) -> bool {
+    if index >= data.links.len() || !front_visible(data.links[index]) { return false }
+    let id = data.links[index].id
+    data.links[index].pinned = true
+    data.links[index].pin_batch = 0
+    data.links[index].batch = 0
+    if gap == std.u64.MAX && data.order.contains(id) { return true }
+    let at = std.num.min(gap,data.order.len())
+    let order: Vec<u64> = []
+    for j in 0..data.order.len() {
+        if j == at { order.push(id) }
+        if data.order[j] != id { order.push(data.order[j]) }
+    }
+    if at == data.order.len() { order.push(id) }
+    data.order = move order
+    true
+}
+
+priv fn bar_slot(bounds: Bounds,point: u64) -> u64 {
+    let x = point.to_u32().to_i32()
+    let y = (point>>32).to_u32().to_i32()
+    if x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom { return std.u64.MAX }
+    let px = (x-bounds.left).to_u64()*56/(bounds.bottom-bounds.top).to_u64()
+    if px < 115 { 0u64 } else { (px-115+23)/46 }
+}
+
+priv fn bar_drop(mut motion: LinkMotion,ending: bool,cancel: bool) needs { Desk,Win } {
+    let point = Tick {}
+    let bounds = Bounds {}
+    let hwnd = if cancel { 0u64 } else { Win.find(0,wide("Leaf Blood Bar")) }
+    let over = false
+    if hwnd != 0 && Desk.cursor(mut point) != 0 && Desk.rect(hwnd,mut bounds) != 0 {
+        let gap = bar_slot(bounds,point.value)
+        over = gap != std.u64.MAX
+        if over { motion.target = 11; motion.gap = gap }
+    }
+    if motion.bar != 0 && (!over || ending || motion.bar != hwnd) {
+        let _ = Win.post(motion.bar,0x8064,0,0)
+        motion.bar = 0
+    }
+    if over && !ending {
+        motion.bar = hwnd
+        let _ = Win.post(hwnd,0x8064,1,point.value)
+    }
+}
+
+priv fn link_motion(mut s: State,id: u64,ev: ui.DragEvent,size: ui.Size,mut cmds: ui.Cmds<Msg>) needs { Desk,Win,std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    if ev.kind is .Start { s.moving = LinkMotion { id }; return }
+    if s.moving.id != id { return }
+    let i = full_index(s.data,id)
+    let cancel = ev.kind is .Cancel || i >= s.data.links.len() || !front_visible(s.data.links[i])
+    let ending = cancel || ev.kind is .End
+    if !s.moving.crossed && !cancel && ev.dx*ev.dx+ev.dy*ev.dy > 25.0 {
+        let zones = destinations(s,size)
+        s.moving.zones = move zones
+        s.moving.crossed = true
+    }
+    if !s.moving.crossed {
+        if ending {
+            s.moving = LinkMotion {}
+            if !cancel { cmds.send(.Open { index: i }) }
+        }
+        return
+    }
+    s.moving.x = ev.x
+    s.moving.y = ev.y
+    s.moving.target = 0
+    s.moving.gap = std.u64.MAX
+    for z in s.moving.zones {
+        let r = z.rect
+        if ev.x >= r.x && ev.x < r.x+r.w && ev.y >= r.y && ev.y < r.y+r.h { s.moving.target = z.key; break }
+    }
+    if std.os.target() is .Windows {
+        bar_drop(mut s.moving,ending,cancel)
+    }
+    if !ending { return }
+    let key = s.moving.target
+    let gap = s.moving.gap
+    s.moving = LinkMotion {}
+    if cancel || key == 0 || s.locked { return }
+    if key == 14 { cmds.send(.Trash { index: i }); return }
+    let pin = key == 11
+    let dest = if key >= 200000 { key-200000 } else { 0u64 }
+    let name = collection_name(s.data,dest)
+    let label = if pin { tx(s.english,"Закреплено на панели","Pinned to bar") }
+        else if dest == 0 { tx(s.english,"Без раздела","Unfiled") } else { tx(s.english,"Перемещено в «$name»","Moved to $name") }
+    if s.catalog.active {
+        let action: OneAction = if pin { .PinAt { gap } } else { .FileIn { destination: dest } }
+        if save_item(ChangeOne { id,revision: s.data.revision,action }) == 0 {
+            s.status = tx(s.english,"Не удалось переместить ссылку","Could not move bookmark")
+            return
+        }
+        let start = s.start
+        refresh(mut s)
+        s.start = start
+        s.status = label
+    } else {
+        let next = s.data.clone()
+        let ok = if pin { pin_at(mut next,i,gap) } else { file_bookmark(mut next,i,dest) }
+        if ok { let _ok = commit(mut s,move next,label) }
+    }
+}
+
+priv fn moving_badge(mut v: ui.View<Msg>,s: State) {
+    let drag = s.moving
+    if drag.bar != 0 || drag.x < 0.0 || drag.y < 0.0 || drag.x > v.vw || drag.y > v.vh { return }
+    let i = full_index(s.data,drag.id)
+    if i >= s.data.links.len() { return }
+    let t = tints(s.data.theme)
+    let target = drag.target
+    let en = s.english
+    let label = if target == 11 { tx(en,"На панель","Pin to bar") }
+        else if target == 10 { tx(en,"Без раздела","Unfile") }
+        else if target == 14 { tx(en,"В корзину","Move to trash") }
+        else if target >= 200000 { collection_name(s.data,target-200000) }
+        else { tx(en,"На панель или в раздел","Drop on bar or section") }
+    let font = ui.Font.sized(13.0,17)
+    let width = std.num.min(v.vw-12.0,v.measure_text(label,font)*1.03+72.0)
+    let x = std.num.clamp(drag.x+14.0,6.0,v.vw-width-6.0)
+    let y = std.num.clamp(drag.y+16.0,6.0,v.vh-49.0)
+    let pass = v.style(ui.Style { overlay: true,blocks_input: false })
+    let tile = v.style(ui.Style { overlay: true,blocks_input: false,radius: 10.0,border_w: 1.0,
+        bg: .Some(color_of(t.panel)),border: .Some(color_of(if target == 0 { t.line } else { t.accent })) })
+    let caption = v.style(ui.Style { font,color: .Some(color_of(t.ink)),blocks_input: false })
+    v.col("moving",ui.Box { w: .Fill,h: .Fill,style: pass,pad: ui.Insets { left: x,top: y } }) { mut v =>
+        v.row("ghost",ui.Box { w: .Fixed(width),h: .Fixed(40.0),style: tile,gap: 8.0,align: .Center,justify: .Center }) { mut v =>
+            let url = s.data.links[i].url
+            let texture = site_image(s,url)
+            if texture != 0 { v.image("favicon",ui.Size { w: 22.0,h: 22.0 },ui.ImageId { raw: texture.to_u32() }) }
+            else { pixel_icon(mut v,url,s.settings_bar.values.marks.bookmarks) }
+            v.text_box("caption",label,.Fixed(width-48.0),.Fixed(21.0),caption)
+            v.decorative()
+        }
+        v.decorative()
+    }
+}
+
+test "bar drops use physical screen coordinates and never duplicate pins" {
+    let r = Bounds { left: -1920,right: 0,top: -84,bottom: 0 }
+    assert bar_slot(r,desktop_point(-1749,-5)) == 0
+    assert bar_slot(r,desktop_point(-1678,-5)) == 1
+    assert bar_slot(r,desktop_point(-1678,0)) == std.u64.MAX
+    let lib = Library {}
+    assert add(mut lib,"https://example.org/a","A",true)
+    assert add(mut lib,"https://example.org/b","B",false)
+    assert pin_at(mut lib,1,0) && lib.order[0] == lib.links[1].id
+    assert pin_at(mut lib,1,2) && lib.order[1] == lib.links[1].id
+    assert pin_at(mut lib,1,std.u64.MAX) && lib.order.len() == 2 && lib.links.len() == 2
+}

@@ -154,7 +154,7 @@ priv fn fetch_site(url: str,mut info: SiteInfo) -> str needs { std.sys.Process,s
     let port = if url.starts_with("https://") { "443" } else { "80" }
     let cmd = std.sys.command(binary)
     cmd.timeout_ns = 9000000000
-    cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","2097152","--max-time","7","--connect-timeout","4","--user-agent","LeafBlood/0.9.8","--write-out","\nLEAF_HTTP:%{response_code}\n%{redirect_url}","--config","-"]
+    cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","2097152","--max-time","7","--connect-timeout","4","--user-agent","LeafBlood/0.9.9","--write-out","\nLEAF_HTTP:%{response_code}\n%{redirect_url}","--config","-"]
     let .Some(child) = pipe_config(cmd,"resolve = \"$host:$port:$ip\"\nurl = \"$url\"\n") else { return "" }
     let reply = child.close() catch { std.sys.IoError { .. } => return "" }
     if reply.timed_out || reply.stdout.len() > 2113536 { return "" }
@@ -184,7 +184,7 @@ priv fn site_key(url: str) -> str {
     std.enc.hex_32(std.crypto.sha256(raw.view_of()))
 }
 
-priv fn site_probe(id: u64) -> u8 needs { Desk,std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Env,SiteNet,std.Unsafe } {
+priv fn site_probe(id: u64,force: bool) -> u8 needs { Desk,std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Env,SiteNet,std.Unsafe } {
     if id == 0 { return 1 }
     let .Some(link) = find_item("",id) else { return 1 }
     let dir = folder()
@@ -236,7 +236,7 @@ priv fn site_probe(id: u64) -> u8 needs { Desk,std.sys.Process,std.sys.Clock,std
     }
     let stamp = info.checked
     let _mark = try replace_text("$dir/sites/updated","$stamp")
-    let _icon = cache_favicon(dir,url,info)
+    let _icon = cache_favicon(dir,url,info,force)
     0
 }
 
@@ -312,7 +312,7 @@ priv fn inspect_saved(raw: str,force: bool) -> bool needs { std.sys.Clock,std.sy
     let id = saved_id(url)
     if id == 0 { return false }
     let cmd = std.sys.command(exe)
-    cmd.args = ["--inspect-site=$id"]
+    cmd.args = [if force { "--refresh-site=$id" } else { "--inspect-site=$id" }]
     detached(cmd)
 }
 

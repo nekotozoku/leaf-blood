@@ -149,13 +149,13 @@ priv fn favicon_path(dir: str,url: str) -> str {
     "$dir/sites/icon-$key"
 }
 
-priv fn cache_favicon(dir: str,url: str,info: SiteInfo) -> bool needs { Desk,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,SiteNet,std.Unsafe } {
+priv fn cache_favicon(dir: str,url: str,info: SiteInfo,force: bool) -> bool needs { Desk,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,SiteNet,std.Unsafe } {
     if !(std.os.target() is .Windows) || info.code < 200 || info.code >= 400 || !preview_allowed(url) { return false }
     let root = favicon_origin(url)
     let path = favicon_path(dir,url)
     let now = std.sys.Clock.wall().ns/1000000
     let last = std.num.parse_i64(std.sys.Fs.read_text("$path.time") ?? "") ?? 0
-    if last > 0 && last <= now && now-last < (if std.sys.Fs.exists("$path.rgba") ?? false { 604800000 } else { 21600000 }) { return false }
+    if !force && last > 0 && last <= now && now-last < (if std.sys.Fs.exists("$path.rgba") ?? false { 604800000 } else { 21600000 }) { return false }
     let guard = std.sys.Fs.open("$path.lock",.ReadWriteCreate) catch { std.sys.IoError { .. } => return false }
     defer { let _ = try std.sys.Fs.close(move guard) }
     if (try std.sys.Fs.lock(guard,.ExclusiveNonBlocking)).is_err() { return false }

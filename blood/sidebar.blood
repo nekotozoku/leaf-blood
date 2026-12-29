@@ -9,20 +9,24 @@ priv fn workspace_width(width: f32) -> f32 { std.num.max(260.0,width-side_width(
 priv fn side_link(mut v: ui.View<Msg>,s: State,id: u64,title: str,icon: u64,on: bool,move msg: Msg) {
     let t = tints(s.data.theme)
     let emphasis = icon < 20
-    let over = v.is_hovered(v.id_at("item",id))
+    let drop = s.moving.target != 0 && s.moving.target == id
+    let over = v.is_hovered(v.id_at("item",id)) || drop
     let small = v.width() < 670.0
     let type = v.style(ui.Style {
         font: ui.Font.sized(if emphasis { 14.0 } else { 13.0 },if on || emphasis { 17 } else { 16 })
         color: .Some(color_of(if on || over || emphasis { t.ink } else { t.dim }))
     })
     let tile = v.style(ui.Style {
-        bg: if on { .Some(color_of(t.selected)) } else { .None },
+        bg: if drop { .Some(color_of(t.mark)) } else if on { .Some(color_of(t.selected)) } else { .None },
         hover_bg: .Some(color_of(if on { t.mark } else { t.hover })),
         pressed_bg: .Some(color_of(t.mark)),radius: 9.0,transition: fast_transition(use_motion(s))
     })
     let counter = ""
     if id >= 10 && id <= 15 && s.tally.revision == s.data.revision {
         let n = s.tally.totals[id-10]
+        counter = "$n"
+    } else if id >= 200000 && s.tally.revision == s.data.revision {
+        let n = section_count(s.tally,id-200000)
         counter = "$n"
     } else if s.page is .Knowledge && id == 30 {
         let n = s.books.rows.len()
@@ -167,6 +171,7 @@ priv fn sidebar(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,nor
                     for k in [0u64,1,3,5,2,4] {
                         side_link(mut v,s,10+k,labels[k],20,books && s.filter == k && s.scope.is_empty() && !s.query.starts_with("Записи/"),.Filter { kind: k })
                     }
+                    section_links(mut v,s,dim,normal)
                 } else if s.page is .Knowledge {
                     let b = s.books
                     if b.ready {

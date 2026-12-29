@@ -46,8 +46,12 @@ priv fn shelf_entry(mut v: ui.View<Msg>,s: State,key: str,title: str,summary: st
             }
         }
     }
-    v.on_click(move action)
-    v.describe_click_label(title)
+    if action is .Open { index } && index < s.data.links.len() && front_visible(s.data.links[index]) {
+        draggable_bookmark(mut v,s.data.links[index].id,index,title)
+    } else {
+        v.on_click(move action)
+        v.describe_click_label(title)
+    }
 }
 
 priv fn page_numbers(mut v: ui.View<Msg>,s: State,start: u64,count: u64,size: u64,normal: ui.StyleId,active: ui.StyleId) {

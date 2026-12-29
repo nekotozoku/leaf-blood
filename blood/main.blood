@@ -1,6 +1,10 @@
 namespace leaf
 
 pub enum Msg {
+    DisplayLinks { kind: u64 }
+    Section { what: SectionOp }
+    MoveLink { id: u64,ev: ui.DragEvent,size: ui.Size }
+    RecheckLink { index: u64 }
     EmptyTrash { confirm: bool }
     Updates { action: u64 }
     MapSites { what: MapAction }
@@ -127,6 +131,9 @@ pub enum Msg {
 pub enum Page { Pins, Library, Add, Note, Import, Settings, History, GoSettings, Knowledge, Calendar, Backups, Phone, Remote }
 
 pub struct State {
+    grid: bool = false
+    section: SectionEdit = SectionEdit {}
+    moving: LinkMotion = LinkMotion {}
     purge: u64 = std.u64.MAX
     updates: UpdateInfo = UpdateInfo {}
     atlas: Atlas = Atlas {}
@@ -362,6 +369,7 @@ priv fn save_day(mut s: State,take: bool) needs { std.sys.Fs, std.sys.Env, std.s
 priv fn device_settings(s: State) -> bool { s.page is .Settings && s.settings_section == 4 }
 
 priv fn navigate(mut s: State, page: Page) needs { std.sys.Clock } {
+    s.section = SectionEdit {}
     s.purge = std.u64.MAX
     s.atlas = Atlas {}
     if device_settings(s) && !(page is .Settings) { release_remote(mut s) }
@@ -424,7 +432,7 @@ priv fn begin_edit(mut s: State,index: u64) {
     s.page = .Add
 }
 
-priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk,ui.WindowHost,std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,Desk,ui.WindowHost,std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     if !(msg is .EmptyTrash { .. }) && (msg is .Text { .. } || msg is .ClearSearch || msg is .Select { .. } || msg is .Turn { .. }) { s.purge = std.u64.MAX }
     if record_editor(s) {
         let folder_change = msg is .Book { what: .Open,.. } || msg is .Book { what: .Branch,.. } || msg is .Book { what: .Manage,.. }
@@ -472,6 +480,28 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
     }
     match move msg {
         .Updates { action } => update_action(mut s,action)
+        .DisplayLinks { kind } => {
+            s.flow = Flow {}
+            s.detail = std.u64.MAX
+            s.card_only = false
+            s.atlas = Atlas {}
+            s.section = SectionEdit {}
+            if kind == 0 { map_action(mut s,.Open) } else {
+                s.grid = kind == 2
+                let base = folder()
+                if !base.is_empty() { let _saved = try replace_text("$base/bookmark-view.txt",if s.grid { "grid" } else { "list" }) }
+            }
+        }
+        .Section { what } => section_action(mut s,move what,mut cmds)
+        .MoveLink { id,ev,size } => link_motion(mut s,id,ev,size,mut cmds)
+        .RecheckLink { index } => {
+            if index < s.data.links.len() {
+                let url = s.data.links[index].url.clone()
+                begin_inspect(mut s,url,true)
+                if s.sites.waiting != url { s.status = tx(s.english,"Не удалось начать проверку","Could not start check") }
+                else { s.status = "" }
+            }
+        }
         .MapSites { what } => map_action(mut s,what)
         .KeepCard => {
             s.card_next = .None
@@ -1000,6 +1030,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
         }
         .DismissOpen => { s.fallback = ""; s.status = "" }
         .Filter { kind } => {
+            s.section = SectionEdit {}
             s.purge = std.u64.MAX
             s.atlas = Atlas {}
             s.flow = Flow {}
@@ -1166,7 +1197,9 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("workspace",ui.Box { w: .Fill,h: .Fill,gap: if v.height() < 500.0 { 7.0 } else { 13.0 },pad: ui.Insets.xy(if workspace_width(v.width()) < 540.0 { 10.0 } else { 23.0 },if v.height() < 500.0 { 9.0 } else { 18.0 }) }) { mut v =>
         let list = s.page is .History || s.page is .Library || s.page is .Pins
         let records = s.page is .Knowledge && s.books.ready && !s.books.manage && s.books.opened >= s.books.rows.len()
-        if !s.atlas.open && !s.picker.opened && (records || !(s.page is .Add || s.page is .Note || s.page is .Knowledge || s.page is .Settings || s.page is .Import || remote_editor(s))) {
+        if s.section.open && (s.page is .Library || s.page is .Pins) {
+            section_editor(mut v,s,normal,primary,ink)
+        } else if !s.atlas.open && !s.picker.opened && (records || !(s.page is .Add || s.page is .Note || s.page is .Knowledge || s.page is .Settings || s.page is .Import || remote_editor(s))) {
             v.row("tools",ui.Box { gap: 10.0,align: .Center }) { mut v =>
                 if list || records {
                     v.col("search",ui.Box { w: .Fill }) { mut v =>
@@ -1200,8 +1233,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                         }
                     }
                 } else if list && !(s.page is .History) {
-                    v.button_box("map",tx(s.english,"Карта","Map"),.Fixed(88.0),.Fixed(40.0),normal,map_msg(.Open))
-                    v.describe_click_label(tx(s.english,"Сравнить сайты по числу закладок","Compare sites by bookmark count"))
+                    display_buttons(mut v,s)
                     v.button_box("add",tx(s.english,"Добавить","Add"),.Fixed(108.0),.Fixed(40.0),primary,.Go { page: .Add }) }
                 else if s.page is .GoSettings || s.page is .Backups || s.page is .Phone { v.button_styled("back",tx(s.english,"Настройки","Settings"),normal,.Go { page: .Settings }) }
             }
@@ -1258,18 +1290,21 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             shelf_title(mut v,s,title,n,start,heading,normal)
             let current = if start < n { results[start] } else { std.u64.MAX }
             for k in start..end { if results[k] == s.detail { current = s.detail; break } }
-            if current < s.data.links.len() && !s.data.links[current].trashed { v.key(.Enter,ui.Mods {},.Open { index: current }) }
+            if !s.section.open && current < s.data.links.len() && !s.data.links[current].trashed { v.key(.Enter,ui.Mods {},.Open { index: current }) }
             else if current >= s.data.links.len() && current-s.data.links.len() < s.data.notes.len() {
                 let date = s.data.notes[current-s.data.links.len()].date.clone()
                 v.key(.Enter,ui.Mods {},.Date { date })
             }
             let narrow = workspace_width(v.width()) < 760.0
             let only = narrow && s.card_only && s.detail == current && current < s.data.links.len()
-            if !only { result_keys(mut v,s,start,end,current) }
+            if !only && !s.section.open { result_keys(mut v,s,start,end,current) }
             v.row_at("contents",result_scope(s),ui.Box { h: .Fill,gap: 16.0,style: content }) { mut v =>
                 if !only {
                 let side = s.card_only && current == s.detail && current < s.data.links.len()
-                let width = std.num.max(80.0,workspace_width(v.width())-270.0-(if side { bookmark_width(v.width())+16.0 } else { 0.0 }))
+                if s.grid && !(s.page is .History) && s.filter != 4 && n > 0 {
+                    icon_grid(mut v,s,start,end,plain,side)
+                } else {
+                let width = std.num.max(80.0,workspace_width(v.width())-276.0-(if side { bookmark_width(v.width())+16.0 } else { 0.0 }))
                 let offsets = list_offsets(mut v,s,start,end,width)
                 let total = offsets[end-start]
                 let view = std.num.max(100.0,v.height()-151.0-(if n > 50 && !only { 47.0 } else { 0.0 })-(if s.status.is_empty() { 0.0 } else { 34.0 }))
@@ -1302,8 +1337,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                 shelf_entry(mut v,s,link.url,line.title,summary,line.meta,width,ink,if link.trashed { .Select { index: i } } else { .Open { index: i } })
                                 if !front_visible(link) { v.button_styled("restore",tx(s.english,"Вернуть","Restore"),normal,if !link.trashed && (line.code == 404 || line.code == 410) { .RecoverSite { id: link.id } } else { .Trash { index: i } }) }
                                 if !link.trashed && !link.candidate { pin_button(s.english,mut v,i,link,plain,tone) }
-                                v.button_box("detail",tx(s.english,"Детали","Details"),.Fixed(80.0),.Fixed(36.0),plain,.Select { index: i })
-                                v.describe_click_label(tx(s.english,"Карточка сайта","Site details"))
+                                if front_visible(link) { direct_controls(mut v,s,i,plain) }
                             }
                         }
                     }
@@ -1314,6 +1348,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 flow_rail(mut v,s.flow,view,total,tone)
                 }
                 v.on_input { move e => flow_reply(e,limit) }
+                }
                 }
                 if s.card_only && s.detail == current && current < s.data.links.len() {
                     bookmark_panel(mut v,s,current,only,detail,normal,primary,plain,small,ink,dim,domain,address_style,tone)
@@ -1346,6 +1381,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.F { n: 12 },ui.Mods {},.Backups)
     v.key(.F { n: 10 },ui.Mods {},.Go { page: .Note })
     v.key(.Escape,ui.Mods {},if s.picker.opened { pick_command(.Cancel) }
+        else if s.section.open { .Section { what: .Cancel } }
         else if s.atlas.open { map_msg(.Back) }
         else if s.filter == 4 && s.purge == s.data.revision { .EmptyTrash { confirm: false } }
         else if s.card_only && s.detail != std.u64.MAX && (s.page is .Pins || s.page is .Library) { .ReturnToList }
@@ -1427,8 +1463,8 @@ pub fn main() -> u8 {
         }
         if mode == "--stage-release" || mode == "--stage-auto" { return stage_release(mode == "--stage-auto") }
         if mode == "--check-library" { provide { std.Unsafe } { provide { Desk,SiteNet } { return site_queue() } } }
-        if mode.starts_with("--inspect-site=") {
-            provide { std.Unsafe } { provide { Desk,SiteNet } { return site_probe(std.num.parse_u64(mode[15..mode.len()]) ?? 0) } }
+        if mode.starts_with("--inspect-site=") || mode.starts_with("--refresh-site=") {
+            provide { std.Unsafe } { provide { Desk,SiteNet } { return site_probe(std.num.parse_u64(mode[15..mode.len()]) ?? 0,mode.starts_with("--refresh-site=")) } }
         }
         if mode == "--go-credentials" { provide { std.Unsafe } { provide { GoVault,Ole } { return go_credentials() } } }
         if mode.starts_with("--reference-job=") { return reference_worker(mode[16..mode.len()]) }
@@ -1532,7 +1568,7 @@ pub fn main() -> u8 {
         note_times(mut state)
         update_results(mut state)
         let profile = folder()
-        if !profile.is_empty() { state.sites.automatic = checks_enabled(profile); state.sites.translate = translate_enabled(profile) }
+        if !profile.is_empty() { state.grid = (std.sys.Fs.read_text("$profile/bookmark-view.txt") ?? "") == "grid"; state.sites.automatic = checks_enabled(profile); state.sites.translate = translate_enabled(profile) }
         visible_sites(mut state)
         let panel_lock: Option<std.os.Fd> = if std.os.target() is .MacOs && state.floating {
             let root = folder()
@@ -1563,7 +1599,7 @@ pub fn main() -> u8 {
                     return
                 }
                 if msg is .Pane { .. } || msg is .DragPane { .. } || msg is .DropPane || msg is .WheelPane { .. } {
-                    provide { std.Unsafe } { provide { Desk } { update(mut s,move msg,mut cmds) } }
+                    provide { std.Unsafe } { provide { Desk,Win } { update(mut s,move msg,mut cmds) } }
                     return
                 }
                 let item: u64 = 0
@@ -1633,21 +1669,21 @@ pub fn main() -> u8 {
                 else if std.os.target() is .Windows && msg is .UseDefault && valid_external(s.fallback) {
                     provide { Win } {
                         let sent = Win.shell(0,0,wide(s.fallback),0,0,1) > 32
-                        provide { std.Unsafe } { provide { Desk } { update(mut s,.Opened { sent },mut cmds) } }
+                        provide { std.Unsafe } { provide { Desk,Win } { update(mut s,.Opened { sent },mut cmds) } }
                     }
                 }
                 else if std.os.target() is .Windows && msg is .ApplyBar && s.page is .Settings {
                     provide { std.Unsafe } { provide { Win,Desk } { apply_preferences(mut s.settings_bar) } }
                 }
                 else if std.os.target() is .Windows && (msg is .Language { .. } || msg is .IconChoice { .. }) {
-                    provide { std.Unsafe } { provide { Desk } { update(mut s,move msg,mut cmds) } }
+                    provide { std.Unsafe } { provide { Desk,Win } { update(mut s,move msg,mut cmds) } }
                     provide { Win } {
                         let bar = Win.find(0,wide("Leaf Blood Bar"))
                         if bar != 0 { let _ = Win.post(bar,0x8063,0,0) }
                     }
                 }
-                else if item > 0 { provide { std.Unsafe } { provide { Desk } { update(mut s,.ShowLink { id: item },mut cmds) } } }
-                else { provide { std.Unsafe } { provide { Desk } { update(mut s,move msg,mut cmds) } } }
+                else if item > 0 { provide { std.Unsafe } { provide { Desk,Win } { update(mut s,.ShowLink { id: item },mut cmds) } } }
+                else { provide { std.Unsafe } { provide { Desk,Win } { update(mut s,move msg,mut cmds) } } }
                 if !dropped.is_empty() && s.page is .Knowledge && s.books.stem.is_empty() {
                     choose_result(mut s,.Books,ChosenPath { path: move dropped })
                     use_picked(mut s)
@@ -1799,8 +1835,11 @@ priv fn render_body(id: Surface,s: State,mut v: ui.View<Msg>) {
             else {
                 v.stack("viewport",ui.Box { w: .Fill,h: .Fill }) { mut v =>
                     draw(s,mut v)
-                    let detail = workspace_hint(mut v,s)
-                    hints(mut v,s.english,tints(s.data.theme),use_motion(s),s.help,detail)
+                    if s.moving.crossed { moving_badge(mut v,s) }
+                    else {
+                        let detail = workspace_hint(mut v,s)
+                        hints(mut v,s.english,tints(s.data.theme),use_motion(s),s.help,detail)
+                    }
                 }
             }
         }

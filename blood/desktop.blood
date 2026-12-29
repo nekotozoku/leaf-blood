@@ -279,13 +279,15 @@ priv fn layout_label() -> str needs { Desk } {
 
 priv fn pixels(logical: i32, scale: u32) -> i32 { logical * scale.to_i32() / 100 }
 
-priv fn capacity(area: Bounds, scale: u32) -> u64 {
-    std.num.clamp(((area.right-area.left)*100/scale.to_i32()-rail_grid(0,0,0,0).width-16)/46,0,8).to_u64()
-}
-
 test "scaled bar on a secondary display with negative coordinates" {
     let area = Bounds { left: -1280, right: 0, bottom: 960 }
-    assert capacity(area,125) == 8 && pixels(56,125) == 70
+    let h = Hover {}
+    let opts = DeskOptions { scale: 125,apps: false,tray_icons: false }
+    let slots = available(area,opts,mut h)
+    assert pixels(56,125) == 70
+    assert pixels(rail_grid(slots,0,0,0).width+16,125) <= area.right-area.left
+    assert pixels(rail_grid(slots+1,0,0,0).width+16,125) > area.right-area.left
+    assert available(Bounds { left: -1920,right: 0,bottom: 1080 },opts,mut h) == 8
     assert full_cover(area,area)
     assert !full_cover(Bounds { left: -1280, right: 0, bottom: 900 },area)
 }

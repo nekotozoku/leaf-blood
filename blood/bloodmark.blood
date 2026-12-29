@@ -73,12 +73,16 @@ priv fn native_mark(dc: u64,left: i32,top: i32,key: str,style: PixelStyle) needs
 }
 
 priv fn pixel_icon(mut v: ui.View<Msg>,key: str,style: PixelStyle) {
+    pixel_stamp(mut v,key,style,2.0)
+}
+
+priv fn pixel_stamp(mut v: ui.View<Msg>,key: str,style: PixelStyle,unit: f32) {
     let code = pixel_seed(key)
-    v.col("pixels",ui.Box { w: .Fixed(22.0),h: .Fixed(22.0) }) { mut v =>
+    v.col("pixels",ui.Box { w: .Fixed(11.0*unit),h: .Fixed(11.0*unit) }) { mut v =>
         for y in 0..11 {
             for x in 0..11 {
                 let rgb = blood_pixel(code,x,y,style)
-                if rgb != 0 { fill_mark(mut v,ui.Rect.new(x.to_f32()*2.0,y.to_f32()*2.0,2.0,2.0),color_of(rgb),0.0) }
+                if rgb != 0 { fill_mark(mut v,ui.Rect.new(x.to_f32()*unit,y.to_f32()*unit,unit,unit),color_of(rgb),0.0) }
             }
         }
         v.decorative()

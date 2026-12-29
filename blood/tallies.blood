@@ -2,6 +2,7 @@ namespace leaf
 
 @derive(std.Json)
 priv struct Tallies {
+    sections: Vec<u64> = []
     stamp: i64 = 0
     revision: u64 = std.u64.MAX
     totals: Vec<u64> = [0u64,0,0,0,0,0]
@@ -17,10 +18,16 @@ priv fn count_link(mut out: Tallies,key: str) {
     if key.contains("\nзаписи/") { out.totals[5] += 1 }
 }
 
+priv fn section_count(t: Tallies,id: u64) -> u64 {
+    for k in 0..t.sections.len()/2 { if t.sections[k*2] == id { return t.sections[k*2+1] } }
+    0
+}
+
 priv fn count_catalog(dir: str,rev: u64) -> Tallies needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open("$dir/library.db")?
     defer bsqlite.Database.close(move db)
-    if vault_header(mut db)?.meta.revision != rev { fail bsqlite.Error.Busy }
+    let header = vault_header(mut db)?
+    if header.meta.revision != rev { fail bsqlite.Error.Busy }
     let out = Tallies { revision: rev }
     // Only the flag byte and a source marker are needed. Aggregate inside
     // SQLite instead of copying the entire search corpus into the UI.
@@ -35,6 +42,24 @@ priv fn count_catalog(dir: str,rev: u64) -> Tallies needs { std.sys.Fs } fails {
         out.totals[5] += (row.vals[2].as_i64() ?? 0).to_u64()
     }
     out.totals[3] = browser_ids(mut db)?.len()
+    let active = for f in header.meta.folders { if f.manual { break true } } else { false }
+    if active {
+        let counts = Map.new<u64,u64>()
+        let scan = db.prepare("SELECT substr(terms,instr(terms,char(9))) FROM leaf_search WHERE instr(terms,char(9))>0 AND (unicode(substr(terms,1,1)) & 6)=0")?
+        defer { finish_statement(move scan,mut db) }
+        while scan.step(mut db)? is .Row {
+            let text = scan.column(0)?.as_str() ?? ""
+            for part in text.split("\t") {
+                let id = std.num.parse_u64(part) ?? 0
+                if id == 0 { continue }
+                let n = counts.get(id) ?? 0
+                let _ = counts.insert(id,n+1)
+            }
+        }
+        for f in header.meta.folders {
+            if f.manual { out.sections.push(f.id); out.sections.push(counts.get(f.id) ?? 0) }
+        }
+    }
     move out
 }
 
@@ -56,7 +81,7 @@ priv fn update_counts(mut s: State) needs { std.sys.Fs,std.sys.Env } {
     if !(s.page is .Library || s.page is .Pins) || s.capture || !s.visible || s.tally.revision == s.data.revision { return }
     if s.catalog.active {
         let dir = folder()
-        let path = "$dir/sidebar-counts-v2.json"
+        let path = "$dir/sidebar-counts-v3.json"
         let raw = std.sys.Fs.read_text(path) ?? ""
         if s.stamp != 0 && raw.len() < 1024 && (try std.json.decode<Tallies>(raw)) is .Ok { value: saved } &&
             saved.stamp == s.stamp && saved.revision == s.data.revision && saved.totals.len() == 6 &&
@@ -75,6 +100,13 @@ priv fn update_counts(mut s: State) needs { std.sys.Fs,std.sys.Env } {
         for item in s.data.links {
             count_link(mut totals,packed_key(item))
             if front_visible(item) && from_browser(item) { totals.totals[3] += 1 }
+        }
+        for f in s.data.folders {
+            if !f.manual { continue }
+            let n: u64 = 0
+            for item in s.data.links { if front_visible(item) && member(item,f.id) { n += 1 } }
+            totals.sections.push(f.id)
+            totals.sections.push(n)
         }
         s.tally = move totals
     }

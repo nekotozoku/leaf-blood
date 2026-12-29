@@ -125,8 +125,14 @@ test "tracking similarity keeps anchors, query case and separate records" {
         candidate(mut p,value,"",Origin { group: "Docs",source: "a" })
     }
     related_links(mut p)
-    assert p.related.len() == 1 && p.rows.len() == 4 && p.related[0].index == 0
-    assert p.related[0].first == "https://example.net/a?id=X#A" && p.related[0].other == p.rows[0].url
+    assert p.rows.len() == 3 && p.duplicates == 1 && p.related.is_empty()
+    assert p.rows[0].url == "https://example.net/a?id=X#A"
+    assert p.rows[1].url == "https://example.net/a?id=x#A" && p.rows[2].url == "https://example.net/a?id=X#B"
+    // Older plans can still contain raw addresses from before canonical import.
+    p.rows.push(Link { url: "https://example.net/a?id=X&utm_source=leaf#A",title: "",pinned: false })
+    related_links(mut p)
+    assert p.related.len() == 1 && p.related[0].index == 3
+    assert p.related[0].first == p.rows[0].url && p.related[0].other == p.rows[3].url
     assert without_tracking("https://example.net/?utm_campaign=x") == "https://example.net/"
     assert without_tracking("https://example.net/#?utm_campaign=x") == "https://example.net/#?utm_campaign=x"
     assert origin_day(SourceRef { path: "notes/2025-01-03.md",kind: "note" }) == "2025-01-03"

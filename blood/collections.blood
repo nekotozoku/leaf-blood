@@ -4,6 +4,7 @@ namespace leaf
 // an ordered reference. Changing the panel never changes the import order.
 @derive(std.Json,Eq)
 pub struct Collection {
+    manual: bool = false
     id: u64
     name: str
     pinned: bool = false

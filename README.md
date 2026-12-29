@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.8 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
+  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.9 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
 </p>
 
 <p align="center">
@@ -18,9 +18,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.8/Leaf-Blood-0.9.8-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.8/Leaf-Blood-0.9.8-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.8/Leaf-Blood-0.9.8-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.9/Leaf-Blood-0.9.9-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.9/Leaf-Blood-0.9.9-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.9/Leaf-Blood-0.9.9-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
   <a href="https://github.com/nekotozoku/leaf-blood/releases/latest">All releases</a>
   <br><sub>macOS version in development</sub>
 </p>
@@ -39,7 +39,7 @@ https://github.com/user-attachments/assets/7317b3e4-82f8-47f0-88de-5670d42adfbd
 
 ## First minute
 
-1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.8-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages share your local profile. Check the SHA-256 file before installing. The Windows builds have no Authenticode signature. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.8.en.md#upgrade)
+1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.9-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages share your local profile. Check the SHA-256 file before installing. The Windows builds have no Authenticode signature. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.9.en.md#upgrade)
 2. **Pin a site.** Drop a URL on the bar. Click the red leaf, find the saved site and click the bookmark icon on its row. Drag pins to reorder them. Unpinning keeps the bookmark.
 3. **Make the bar yours.** Press `F7`, open **Bar** and turn on **Start with Windows** if you want it at sign-in. Choose the visible tools, the number of tray icons and whether to hide the Windows taskbar. Five tray icons stay visible by default. Leaf restores the previous taskbar state when you quit. Select **Apply**.
 
@@ -85,7 +85,11 @@ Open **Map** to see which sites account for the most bookmarks. Hover over a til
 
 ![Bookmark map with sample data](docs/blood/assets/bookmark-map.png)
 
-Once Leaf checks a site, its favicon appears in the library and on pinned shortcuts. If no suitable PNG or ICO is available, Leaf keeps the pixel icon. **Details** lets you open, copy or pin the link. Choose **More** to edit it, see its sources, run another check or move it to trash.
+Switch between a site map, a list with descriptions and a desktop-style icon grid. Leaf remembers your list or grid preference. Checked sites use their favicons in the library and on the bar. A pixel icon fills in if the site has no suitable PNG or ICO.
+
+Click the **plus beside Sections** and drag a bookmark into the new section. Drop it on **All bookmarks** to unfile it. Open a section and click the pencil to rename or delete it. Your bookmarks stay in the library.
+
+Drag a bookmark onto **Leaf Bar** or **On bar** to pin it. Use refresh to check the page and update its description and favicon, or the bin to move it to Trash. Right-click a title or icon to edit the bookmark or see its sources.
 
 Press `F6` to import a Brave Bookmarks file, browser HTML, a Safari export or a Leaf backup. Review folders and duplicates before saving. The initial scan reads files locally. You can undo the latest import for items that haven’t changed. **From browser** collects active browser imports, including links merged with existing bookmarks.
 
@@ -179,7 +183,7 @@ Leaf renders visible rows, loads document details on demand and reuses the bar b
 
 **The macOS version is in development.** Windows 11 x64 is available now. Safari and Dock integration still need validation on Apple Silicon.
 
-[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.8](docs/blood/RELEASE-0.9.8.en.md)
+[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.9](docs/blood/RELEASE-0.9.9.en.md)
 
 ## License
 

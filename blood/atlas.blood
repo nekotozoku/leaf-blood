@@ -182,7 +182,7 @@ priv fn map_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,no
             v.button_box("trash",tx(en,"В корзину","Move to trash"),.Fixed(145.0),.Fixed(38.0),primary,map_msg(.Trash))
         } else {
             v.text_box("total",tx(en,"Все сайты · $n      Закладки · $total","All sites · $n      Bookmarks · $total"),.Fill,.Fixed(24.0),ink)
-            v.button_box("list",tx(en,"Список","List"),.Fixed(100.0),.Fixed(38.0),normal,map_msg(.Back))
+            display_buttons(mut v,s)
         }
     }
     let tiles: Vec<SiteTile> = []
