@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.7 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
+  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.8 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
 </p>
 
 <p align="center">
@@ -18,9 +18,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.7/Leaf-Blood-0.9.7-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.7/Leaf-Blood-0.9.7-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.7/Leaf-Blood-0.9.7-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.8/Leaf-Blood-0.9.8-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.8/Leaf-Blood-0.9.8-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.8/Leaf-Blood-0.9.8-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
   <a href="https://github.com/nekotozoku/leaf-blood/releases/latest">All releases</a>
   <br><sub>macOS version in development</sub>
 </p>
@@ -39,7 +39,7 @@ https://github.com/user-attachments/assets/7317b3e4-82f8-47f0-88de-5670d42adfbd
 
 ## First minute
 
-1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.7-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages share your local profile. Check the SHA-256 file before installing. The Windows builds have no Authenticode signature. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.7.en.md#upgrade)
+1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.8-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages share your local profile. Check the SHA-256 file before installing. The Windows builds have no Authenticode signature. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.8.en.md#upgrade)
 2. **Pin a site.** Drop a URL on the bar. Click the red leaf, find the saved site and click the bookmark icon on its row. Drag pins to reorder them. Unpinning keeps the bookmark.
 3. **Make the bar yours.** Press `F7`, open **Bar** and turn on **Start with Windows** if you want it at sign-in. Choose the visible tools, the number of tray icons and whether to hide the Windows taskbar. Five tray icons stay visible by default. Leaf restores the previous taskbar state when you quit. Select **Apply**.
 
@@ -73,7 +73,7 @@ Type part of an app name and press `Enter`. Leaf recognizes the other keyboard l
 | Switch between pins and results | `Tab` |
 | Clear the query, then close the launcher | `Esc` |
 
-Enable **Switch input language with Caps Lock** independently to change layouts once per press and preserve letter case. Hold does not repeat the switch. `Shift+Caps Lock` still changes letter case.
+Enable **Switch input language with Caps Lock** independently to change layouts once per press and preserve letter case. Hold does not repeat the switch. `Shift+Caps Lock` still changes letter case. If Caps Lock is stuck on, right-click the language indicator and choose **Reset Caps Lock**.
 
 <a id="library"></a>
 
@@ -87,13 +87,13 @@ Open **Map** to see which sites account for the most bookmarks. Hover over a til
 
 Once Leaf checks a site, its favicon appears in the library and on pinned shortcuts. If no suitable PNG or ICO is available, Leaf keeps the pixel icon. **Details** lets you open, copy or pin the link. Choose **More** to edit it, see its sources, run another check or move it to trash.
 
-Press `F6` to import a Brave Bookmarks file, browser HTML, a Safari export or a Leaf backup. Review folders and duplicates before saving. The initial scan reads files locally. You can undo the latest import for items that haven’t changed.
+Press `F6` to import a Brave Bookmarks file, browser HTML, a Safari export or a Leaf backup. Review folders and duplicates before saving. The initial scan reads files locally. You can undo the latest import for items that haven’t changed. **From browser** collects active browser imports, including links merged with existing bookmarks.
 
 Leaf recognizes common tracking parameters, GitHub repository aliases and YouTube share links. Merged links retain their sources. Video timestamps and named anchors stay distinct.
 
 ![Pinned sites and project links in the Windows bookmark library](docs/blood/assets/bookmarks-095.png)
 
-**Settings → Data → Recheck all bookmarks** starts a fresh pass. Follow progress in Bookmarks or Settings. After two HTTP 404 or 410 responses, a page moves to Archive. Restore a page to keep it out of automatic archiving.
+**Settings → Data → Recheck all bookmarks** starts a fresh pass. Follow progress in Bookmarks or Settings. After two 404 or 410 responses, the link moves to **Trash** alongside manually deleted bookmarks. Restore individual links or empty the bin. Leaf shows the count before you confirm permanent deletion.
 
 ### 02 &nbsp; / &nbsp; Diary
 
@@ -111,7 +111,7 @@ Press `F9` and choose a folder, or drop an Obsidian vault into Records. Browse n
 
 ![Records showing design and research folders with document counts](docs/blood/assets/records-094.png)
 
-**Edit** opens a Markdown or plain text file. `Ctrl+S` writes to the original UTF-8 file and keeps a backup in `backups/records`. Leaf preserves leading Markdown properties and checks for changes on disk before saving. You can disconnect a folder without deleting its files or bookmarks.
+Search in Records and the diary timeline shows matching passages on the cards. Click a Markdown or plain text file to open the editor with preview and AI formatting. `Ctrl+S` writes to the original UTF-8 file and keeps a backup in `backups/records`. Leaf preserves leading Markdown properties and checks for changes on disk before saving. You can disconnect a folder without deleting its files or bookmarks.
 
 <a id="ai"></a>
 
@@ -132,7 +132,7 @@ AI removes repeated messages, sender labels and chat timestamps while keeping de
 - **Website description translation** translates descriptions of checked bookmarks into your interface language.
 - **Group records automatically** finds shared topics across selected folders, including Obsidian vaults. Select folders and choose **Allow grouping**. Your files stay where they are. Do not enable online grouping for confidential material.
 
-**What leaves your PC.** Formatting sends the full note to OpenCode Go before names and timestamps are removed. Translation sends the site description. Grouping sends titles and excerpts from approved folders. Requests use your OpenCode Go quota. Search, imports, editing and link checks work without an AI key.
+**What leaves your PC.** Formatting sends the note or record text to OpenCode Go before names and timestamps are removed. Translation sends the site description. Grouping sends titles and excerpts from approved folders. Requests use your OpenCode Go quota. Search, imports, editing and link checks work without an AI key.
 
 ## Appearance and wallpaper
 
@@ -151,7 +151,7 @@ Both packages include the **5120 × 1440** Blood ultrawide wallpaper. Press `F7`
 | --- | --- |
 | Right-click the leaf | Open a section, Control Panel or Task Manager |
 | This PC and Console | Browse drives or start CMD, PowerShell or Windows Terminal |
-| Camera and chain | Capture a region as PNG and copy its local file link. Shift-click the chain to open the image |
+| Camera and chain | Select a region to copy the image and save a PNG. Click the chain to copy its local link or Shift-click to open the file |
 | Tray count | Show hidden icons. Right-click a supported icon for the app’s menu |
 | `Ctrl+Alt+B` | Bring the bar to display 1 and select a pin |
 | `Ctrl+K` | Focus library search |
@@ -179,7 +179,7 @@ Leaf renders visible rows, loads document details on demand and reuses the bar b
 
 **The macOS version is in development.** Windows 11 x64 is available now. Safari and Dock integration still need validation on Apple Silicon.
 
-[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.7](docs/blood/RELEASE-0.9.7.en.md)
+[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.8](docs/blood/RELEASE-0.9.8.en.md)
 
 ## License
 

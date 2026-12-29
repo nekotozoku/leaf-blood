@@ -1,6 +1,7 @@
 namespace leaf
 
 pub enum Msg {
+    EmptyTrash { confirm: bool }
     Updates { action: u64 }
     MapSites { what: MapAction }
     HintReady { seq: u64 }
@@ -47,7 +48,6 @@ pub enum Msg {
     KeepCard
     DiscardCard
     Book { what: BookAction,index: u64 }
-    EditSource
     CancelSource
     RecordSource { path: str }
     Timeline { date: str }
@@ -127,6 +127,7 @@ pub enum Msg {
 pub enum Page { Pins, Library, Add, Note, Import, Settings, History, GoSettings, Knowledge, Calendar, Backups, Phone, Remote }
 
 pub struct State {
+    purge: u64 = std.u64.MAX
     updates: UpdateInfo = UpdateInfo {}
     atlas: Atlas = Atlas {}
     help: HintGate = HintGate {}
@@ -361,6 +362,7 @@ priv fn save_day(mut s: State,take: bool) needs { std.sys.Fs, std.sys.Env, std.s
 priv fn device_settings(s: State) -> bool { s.page is .Settings && s.settings_section == 4 }
 
 priv fn navigate(mut s: State, page: Page) needs { std.sys.Clock } {
+    s.purge = std.u64.MAX
     s.atlas = Atlas {}
     if device_settings(s) && !(page is .Settings) { release_remote(mut s) }
     s.visible = true
@@ -423,14 +425,16 @@ priv fn begin_edit(mut s: State,index: u64) {
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk,ui.WindowHost,std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    if !(msg is .EmptyTrash { .. }) && (msg is .Text { .. } || msg is .ClearSearch || msg is .Select { .. } || msg is .Turn { .. }) { s.purge = std.u64.MAX }
     if record_editor(s) {
-        if msg is .ShowLink { .. } || msg is .Text { slot: 21,.. } || msg is .Book { .. } || msg is .Browse { .. } || msg is .RecordSource { .. } || msg is .EditSource { return }
-        if msg is .Go { .. } || msg is .Closing || msg is .Exit || msg is .QuickNote || msg is .Search || msg is .Backups {
+        let folder_change = msg is .Book { what: .Open,.. } || msg is .Book { what: .Branch,.. } || msg is .Book { what: .Manage,.. }
+        if msg is .ShowLink { .. } || msg is .Text { slot: 21,.. } || (msg is .Book { .. } && !folder_change) || msg is .Browse { .. } || msg is .RecordSource { .. } { return }
+        if folder_change || msg is .Go { .. } || msg is .Closing || msg is .Exit || msg is .QuickNote || msg is .Search || msg is .Backups {
             if s.books.edit.original != s.books.edit.text {
                 s.status = tx(s.english,"Сохраните изменения или нажмите «Отменить»","Save your changes or choose Cancel")
                 return
             }
-            s.books.edit = RecordEdit {}
+            leave_source(mut s)
         }
     }
     if msg is .Pane { input } {
@@ -541,7 +545,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
             else { edit_draft(mut s,move action,grid,mut cmds) }
         }
         .Remote { what,index } => remote_action(mut s,what,index)
-        .ReadPage { start } => { if s.page is .Remote { s.remote.page = start } else { s.read_page = start } }
+        .ReadPage { start } => { if record_editor(s) { s.books.edit.page = start } else if s.page is .Remote { s.remote.page = start } else { s.read_page = start } }
         .DayCheck => {
             let now = today()
             if s.page is .Note {
@@ -734,11 +738,18 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
         .FullLibrary => { if s.floating { navigate(mut s,.Library) } else { s.open_library = true } }
         .Focus { key } => cmds.focus(key)
         .Phone { what } => phone_action(mut s,what)
-        .Book { what,index } => book_action(mut s,what,index)
+        .Book { what,index } => {
+            book_action(mut s,what,index)
+            if (what is .Read || what is .Wiki) && s.books.opened < s.books.rows.len() && record_editable(s.books.rows[s.books.opened].path) {
+                edit_source(mut s,mut cmds)
+            }
+        }
         .AI { what } => ai_action(mut s,what)
-        .EditSource => edit_source(mut s,mut cmds)
         .CancelSource => leave_source(mut s)
-        .RecordSource { path } => records_origin(mut s,path)
+        .RecordSource { path } => {
+            records_origin(mut s,path)
+            if s.books.opened < s.books.rows.len() && record_editable(s.books.rows[s.books.opened].path) { edit_source(mut s,mut cmds) }
+        }
         .DiaryTab { feed,search } => {
             if feed && !s.show_feed && s.dirty { save_day(mut s,false); if s.dirty { return } }
             sync_library(mut s)
@@ -932,10 +943,33 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
             next.links[index].candidate = false
             let _ok = commit(mut s, move next, if pin { "Закреплено" } else { "Осталось в библиотеке" })
         }
+        .EmptyTrash { confirm } => {
+            if !(s.page is .Library) || s.filter != 4 || !s.query.is_empty() || !s.scope.is_empty() || s.locked { return }
+            if !confirm {
+                s.purge = if s.purge == s.data.revision { std.u64.MAX } else { s.data.revision }
+                return
+            }
+            if s.purge != s.data.revision { return }
+            s.purge = std.u64.MAX
+            let expected = s.cache.results.len()
+            if !materialize(mut s) { return }
+            let next = s.data.clone()
+            next.links.retain { link => front_visible(link) }
+            let count = s.data.links.len()-next.links.len()
+            if count == 0 || count != expected { return }
+            normalize_order(mut next)
+            if commit(mut s,move next,tx(s.english,"Удалено навсегда · $count","Permanently removed · $count")) {
+                s.detail = std.u64.MAX
+                s.card_only = false
+                s.start = 0
+                s.flow = Flow {}
+            }
+        }
         .Trash { index } => {
             if index >= s.data.links.len() { return }
             let next = s.data.clone()
-            let remove = !next.links[index].trashed
+            let remove = front_visible(next.links[index])
+            next.links[index].candidate = false
             next.links[index].trashed = remove
             next.links[index].pinned = false
             next.links[index].batch = 0
@@ -966,6 +1000,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk
         }
         .DismissOpen => { s.fallback = ""; s.status = "" }
         .Filter { kind } => {
+            s.purge = std.u64.MAX
             s.atlas = Atlas {}
             s.flow = Flow {}
             s.fallback = ""
@@ -1154,6 +1189,16 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 if records {
                     v.button_box("add",tx(s.english,"Добавить","Add"),.Fixed(108.0),.Fixed(40.0),primary,.Browse { target: .Books })
                     v.describe_click_label(tx(s.english,"Добавить папку","Add folder"))
+                } else if s.page is .Library && s.filter == 4 {
+                    if !s.cache.results.is_empty() && s.query.is_empty() && s.scope.is_empty() {
+                        let amount = s.cache.results.len()
+                        if s.purge == s.data.revision {
+                            v.button_styled("purge",tx(s.english,"Удалить навсегда · $amount","Delete permanently · $amount"),primary,.EmptyTrash { confirm: true })
+                            v.button_styled("cancelPurge",tx(s.english,"Отмена","Cancel"),normal,.EmptyTrash { confirm: false })
+                        } else {
+                            v.button_styled("emptyBin",tx(s.english,"Очистить корзину","Empty trash"),normal,.EmptyTrash { confirm: false })
+                        }
+                    }
                 } else if list && !(s.page is .History) {
                     v.button_box("map",tx(s.english,"Карта","Map"),.Fixed(88.0),.Fixed(40.0),normal,map_msg(.Open))
                     v.describe_click_label(tx(s.english,"Сравнить сайты по числу закладок","Compare sites by bookmark count"))
@@ -1197,13 +1242,14 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             import_screen(mut v,s,heading,ink,dim,normal,active,primary,card)
         } else {
             let title = if s.page is .History { tx(s.english,"История заметок","Note history") } else if !s.scope.is_empty() { s.scope.clone() }
-                else { match s.filter { 1 => tx(s.english,"Закреплено","Pinned"), 2 => "GitHub", 3 => tx(s.english,"Архив","Archive"), 4 => tx(s.english,"Корзина","Trash"), 5 => tx(s.english,"Из записей","From Records"), _ => tx(s.english,"Все закладки","All bookmarks") } }
+                else { match s.filter { 1 => tx(s.english,"Закреплено","Pinned"), 2 => "GitHub", 3 => tx(s.english,"Из браузера","From browser"), 4 => tx(s.english,"Корзина","Trash"), 5 => tx(s.english,"Из записей","From Records"), _ => tx(s.english,"Все закладки","All bookmarks") } }
             let results = s.cache.results
             let n = results.len()
             let start: u64 = if s.start >= n { 0 } else { s.start }
             let end = std.num.min(n,start+50)
             let plain = v.style(ui.Style { hover_bg: .Some(color_of(tone.hover)),radius: 9.0,transition: fast_transition(use_motion(s)) })
-            let selected = v.style(ui.Style { bg: .Some(color_of(tone.selected)),radius: 11.0,transition: fast_transition(use_motion(s)) })
+            let surface = list_surface(mut v,s,false)
+            let selected = list_surface(mut v,s,true)
             let domain = v.style(ui.Style { color: .Some(color_of(tone.dim)),font: ui.Font.sized(12.0,16) })
             let address_style = v.style(ui.Style { color: .Some(color_of(tone.ink)),font: ui.Font.sized(12.0,16) })
             let content = enter_style(mut v,use_motion(s) && s.query.is_empty(),0.16,4.0)
@@ -1230,16 +1276,16 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 let limit = std.num.max(0.0,total-view)
                 v.row("page",ui.Box { w: .Fill,h: .Fill,gap: 5.0 }) { mut v =>
                 v.list("links",ui.Box { w: .Fill,h: .Fixed(view) },flow_window(s.flow,view,total)) { mut v =>
-                v.col("items",ui.Box { w: .Fill,h: .Fixed(std.num.max(total,view)),gap: 3.0 }) { mut v =>
+                v.col("items",ui.Box { w: .Fill,h: .Fixed(std.num.max(total,view)),gap: 12.0 }) { mut v =>
                     let offset = std.num.clamp(s.flow.at,0.0,limit)
                     let first = start
                     let last = end
                     while first < end && offsets[first-start+1] < offset-60.0 { first += 1 }
                     while last > first && offsets[last-start-1] > offset+view+60.0 { last -= 1 }
-                    if first > start { v.spacer("above",.Fill,.Fixed(offsets[first-start]-3.0)) }
+                    if first > start { v.spacer("above",.Fill,.Fixed(offsets[first-start]-12.0)) }
                     for k in first..last {
                         let i = results[k]
-                        v.row_ix(i,ui.Box { h: .Fixed(offsets[k-start+1]-offsets[k-start]-3.0),align: .Center,style: if s.detail == i { selected } else { plain },pad: ui.Insets.xy(11.0,if s.data.compact { 4.0 } else { 10.0 }),gap: 8.0 }) { mut v =>
+                        v.row_ix(i,ui.Box { h: .Fixed(offsets[k-start+1]-offsets[k-start]-12.0),align: .Center,style: if s.detail == i { selected } else { surface },pad: ui.Insets.xy(11.0,if s.data.compact { 4.0 } else { 10.0 }),gap: 8.0 }) { mut v =>
                             if i >= s.data.links.len() {
                                 let day = s.data.notes[i-s.data.links.len()]
                                 let date = day.date.clone()
@@ -1254,14 +1300,14 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                 let line = s.sites.lines[k-start]
                                 let summary = if s.data.compact { "" } else { brief_text(mut v,line.summary,std.num.min(520.0,width),2) }
                                 shelf_entry(mut v,s,link.url,line.title,summary,line.meta,width,ink,if link.trashed { .Select { index: i } } else { .Open { index: i } })
-                                if !link.trashed && link.candidate && (line.code == 404 || line.code == 410) { v.button_styled("restore",tx(s.english,"Вернуть","Restore"),normal,.RecoverSite { id: link.id }) }
+                                if !front_visible(link) { v.button_styled("restore",tx(s.english,"Вернуть","Restore"),normal,if !link.trashed && (line.code == 404 || line.code == 410) { .RecoverSite { id: link.id } } else { .Trash { index: i } }) }
                                 if !link.trashed && !link.candidate { pin_button(s.english,mut v,i,link,plain,tone) }
                                 v.button_box("detail",tx(s.english,"Детали","Details"),.Fixed(80.0),.Fixed(36.0),plain,.Select { index: i })
                                 v.describe_click_label(tx(s.english,"Карточка сайта","Site details"))
                             }
                         }
                     }
-                    if last < end { v.spacer("below",.Fill,.Fixed(total-offsets[last-start]-3.0)) }
+                    if last < end { v.spacer("below",.Fill,.Fixed(total-offsets[last-start]-12.0)) }
                     if n == 0 { empty_library(mut v,s,heading,dim,normal,primary) }
                 }
                 }
@@ -1301,9 +1347,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.F { n: 10 },ui.Mods {},.Go { page: .Note })
     v.key(.Escape,ui.Mods {},if s.picker.opened { pick_command(.Cancel) }
         else if s.atlas.open { map_msg(.Back) }
+        else if s.filter == 4 && s.purge == s.data.revision { .EmptyTrash { confirm: false } }
         else if s.card_only && s.detail != std.u64.MAX && (s.page is .Pins || s.page is .Library) { .ReturnToList }
         else if !s.query.is_empty() && (s.page is .History || s.page is .Pins || s.page is .Library) { .ClearSearch }
-        else if s.page is .Note && s.polish.phase != 0 { .Polish { step: 0 } }
+        else if (s.page is .Note || record_editor(s)) && s.polish.phase != 0 { .Polish { step: 0 } }
         else if s.page is .Note && !s.saved_review.is_empty() { .SavedReview }
         else if s.page is .Note && s.show_feed && !s.diary_query.is_empty() { .Text { slot: 22,value: "" } }
         else if s.page is .Note && s.editing_entry { .SaveNote }
@@ -1345,12 +1392,6 @@ priv fn query(lib: Library, page: Page, filter: u64, q: str, scope: str,keys: Ve
             return ordered
         }
         if filter == 2 { return group_projects(lib,rows) }
-        if filter == 3 && q.is_empty() {
-            let ranked: Vec<u64> = []
-            for i in rows { if !lib.links[i].sources.is_empty() { ranked.push(i) } }
-            for i in rows { if lib.links[i].sources.is_empty() { ranked.push(i) } }
-            return ranked
-        }
     }
     if page is .History {
         for k in 0..lib.notes.len() {
@@ -1369,7 +1410,7 @@ pub fn main() -> u8 {
         if std.os.target() is .MacOs && mode == "--test-apple" {
             provide { std.Unsafe } { provide { Cocoa } { return verify_apple() } }
         }
-        if std.os.target() is .MacOs && (mode == "--screenshot" || mode == "--screenshot-display") { return apple_shot(mode == "--screenshot-display") }
+        if std.os.target() is .MacOs && (mode == "--screenshot" || mode == "--screenshot-display") { provide { std.Unsafe } { provide { Cocoa } { return apple_shot(mode == "--screenshot-display") } } }
         if mode.starts_with("--scan-work=") { return scan_worker(mode[12..mode.len()],false) }
         if mode.starts_with("--scan-apply=") { return scan_worker(mode[13..mode.len()],true) }
         if mode == "--serve" { return companion(3846,false,false) }
@@ -1711,7 +1752,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Surface,Msg>) {
     if !s.sites.waiting.is_empty() { sh.every("site",std.time.millis(380),.SiteTick) }
     if s.flow.at != s.flow.target || panes_moving(s.panes) { sh.every("flow",std.time.millis(15),.FlowTick) }
     if s.floating { rail_shell(s,mut sh) }
-    if !s.books.stem.is_empty() { sh.every("books",std.time.millis(170),.Book { what: .Poll,index: 0 }) }
+    if !s.books.stem.is_empty() && !record_editor(s) { sh.every("books",std.time.millis(170),.Book { what: .Poll,index: 0 }) }
     else if (s.visible && s.page is .Knowledge) || (s.floating && std.os.target() is .MacOs) {
         sh.every("refreshRecords",std.time.millis(60000),.Book { what: .Auto,index: 0 })
     }

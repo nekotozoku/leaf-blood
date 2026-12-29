@@ -10,8 +10,7 @@ priv struct Tallies {
 priv fn count_link(mut out: Tallies,key: str) {
     if key.is_empty() { return }
     let flags = key.byte(0)
-    if flags & 2 != 0 { out.totals[4] += 1; return }
-    if flags & 4 != 0 { out.totals[3] += 1; return }
+    if flags & 6 != 0 { out.totals[4] += 1; return }
     out.totals[0] += 1
     if flags & 1 != 0 { out.totals[1] += 1 }
     if flags & 8 != 0 { out.totals[2] += 1 }
@@ -29,25 +28,39 @@ priv fn count_catalog(dir: str,rev: u64) -> Tallies needs { std.sys.Fs } fails {
     for row in rows.rows {
         let flags = row.vals[0].as_i64() ?? 0
         let n = (row.vals[1].as_i64() ?? 0).to_u64()
-        if flags & 2 != 0 { out.totals[4] += n; continue }
-        if flags & 4 != 0 { out.totals[3] += n; continue }
+        if flags & 6 != 0 { out.totals[4] += n; continue }
         out.totals[0] += n
         if flags & 1 != 0 { out.totals[1] += n }
         if flags & 8 != 0 { out.totals[2] += n }
         out.totals[5] += (row.vals[2].as_i64() ?? 0).to_u64()
     }
+    out.totals[3] = browser_ids(mut db)?.len()
     move out
+}
+
+// Older search projections don't record origin kinds. Read only the ids,
+// including links whose browser origin was merged into another source.
+priv fn browser_ids(mut db: bsqlite.Database) -> Set<u64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let ids = Set.new<u64>()
+    let query = db.prepare(r#"SELECT l.id FROM leaf_links l JOIN leaf_search s ON s.id=l.id
+        WHERE (unicode(substr(s.terms,1,1)) & 6)=0
+        AND (instr(l.data,'"brave"') OR instr(l.data,'"html"') OR instr(l.data,'"safari"') OR instr(l.data,'"Brave"') OR instr(l.data,'"Safari"'))
+        AND (json_extract(l.data,'$.source') IN ('Brave','Safari') OR EXISTS (
+        SELECT 1 FROM json_each(l.data,'$.origins') o WHERE json_extract(o.value,'$.kind') IN ('html','brave','safari')))"#)?
+    defer { finish_statement(move query,mut db) }
+    while query.step(mut db)? is .Row { let _ = ids.insert((query.column(0)?.as_i64() ?? 0).to_u64()) }
+    move ids
 }
 
 priv fn update_counts(mut s: State) needs { std.sys.Fs,std.sys.Env } {
     if !(s.page is .Library || s.page is .Pins) || s.capture || !s.visible || s.tally.revision == s.data.revision { return }
     if s.catalog.active {
         let dir = folder()
-        let path = "$dir/sidebar-counts-v1.json"
+        let path = "$dir/sidebar-counts-v2.json"
         let raw = std.sys.Fs.read_text(path) ?? ""
         if s.stamp != 0 && raw.len() < 1024 && (try std.json.decode<Tallies>(raw)) is .Ok { value: saved } &&
             saved.stamp == s.stamp && saved.revision == s.data.revision && saved.totals.len() == 6 &&
-            saved.totals[0] == s.catalog.inbox && saved.totals[0]+saved.totals[3]+saved.totals[4] == s.catalog.count {
+            saved.totals[0] == s.catalog.inbox && saved.totals[0]+saved.totals[4] == s.catalog.count {
             s.tally = move saved
             return
         }
@@ -59,7 +72,10 @@ priv fn update_counts(mut s: State) needs { std.sys.Fs,std.sys.Env } {
         s.tally = move totals
     } else {
         let totals = Tallies { revision: s.data.revision }
-        for item in s.data.links { count_link(mut totals,packed_key(item)) }
+        for item in s.data.links {
+            count_link(mut totals,packed_key(item))
+            if front_visible(item) && from_browser(item) { totals.totals[3] += 1 }
+        }
         s.tally = move totals
     }
 }

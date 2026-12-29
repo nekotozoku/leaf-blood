@@ -112,7 +112,7 @@ priv fn prefs_screen(mut v: ui.View<Msg>,s: State,heading: ui.StyleId,ink: ui.St
                 v.button_styled("restore",tx(s.english,"Вернуть прежний фон","Restore previous wallpaper"),normal,.Wall { restore: true })
             }
         } else if group == 3 {
-            pref_line(mut v,20,tx(s.english,"Проверять сайты и архивировать 404 и 410","Check sites and archive 404 and 410"),if s.sites.automatic { tx(s.english,"Вкл","On") } else { tx(s.english,"Выкл","Off") },0,.SiteAuto,t,ink,dim,row)
+            pref_line(mut v,20,tx(s.english,"Переносить ссылки с 404 и 410 в корзину","Move 404 and 410 links to trash"),if s.sites.automatic { tx(s.english,"Вкл","On") } else { tx(s.english,"Выкл","Off") },0,.SiteAuto,t,ink,dim,row)
             pref_line(mut v,21,tx(s.english,"Перепроверить всю базу","Recheck all bookmarks"),s.sites.progress,0,.RestartChecks,t,ink,dim,row)
             pref_line(mut v,10,tx(s.english,"Импорт","Import"),"Brave, Safari, Markdown",9,.Go { page: .Import },t,ink,dim,row)
             pref_line(mut v,11,tx(s.english,"Экспорт","Export"),tx(s.english,"HTML, JSON и ZIP","HTML, JSON and ZIP"),11,.Export,t,ink,dim,row)

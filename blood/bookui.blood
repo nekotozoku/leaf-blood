@@ -21,9 +21,11 @@ priv struct BookUI {
     rows: Vec<RecordRow> = []
     results: Vec<u64> = []
     filter: str = ""
+    fragments: Map<u64,str> = Map.new<u64,str>()
     start: u64 = 0
     manage: bool = false
     quiet: bool = false
+    reindex_after: bool = false
     opened: u64 = std.u64.MAX
     trail: Vec<u64> = []
     doc: RecordCard = RecordCard {}
@@ -90,7 +92,7 @@ priv fn start_book(mut s: State,rebuild: bool) needs { std.sys.Fs,std.sys.Env,st
     s.status = ""
 }
 
-priv fn poll_book(mut s: State) needs { std.sys.Fs,std.sys.Env } {
+priv fn poll_book(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
     let stem = s.books.stem.clone()
     if stem.is_empty() { return }
     if !(std.sys.Fs.exists("$stem.reply") ?? false) {
@@ -107,6 +109,9 @@ priv fn poll_book(mut s: State) needs { std.sys.Fs,std.sys.Env } {
     let result = std.json.decode<BookReply>(text) ?? BookReply { message: "Не удалось прочитать результаты" }
     let keep = if s.books.opened < s.books.rows.len() { s.books.rows[s.books.opened].path.clone() } else { "" }
     let prior = s.books.view.generation
+    let branch = s.books.branch.clone()
+    let filter = s.books.filter.clone()
+    let start = s.books.start
     let tree = s.books.tree
     stop_book(mut s.books)
     book_fields(mut s.books)
@@ -115,11 +120,17 @@ priv fn poll_book(mut s: State) needs { std.sys.Fs,std.sys.Env } {
         reset_records(mut s.books)
         if s.page is .Knowledge {
             open_records(mut s,tree)
+            if s.books.ready {
+                if !branch.is_empty() { show_branch(mut s,tree,move branch) }
+                records_search(mut s,move filter)
+                if start < s.books.results.len() { s.books.start = start; update_fragments(mut s.books) }
+            }
             if !keep.is_empty() {
                 for j in 0..s.books.rows.len() { if s.books.rows[j].path == keep { read_record(mut s,j); break } }
             }
         }
     }
+    if s.books.reindex_after { s.books.reindex_after = false; start_book(mut s,false) }
     s.books.warning = if s.books.quiet && result.ok && prior == s.books.view.generation { "" } else { result.message.clone() }
 }
 
@@ -133,6 +144,7 @@ priv fn reset_records(mut b: BookUI) {
     b.rows = []
     b.results = []
     b.filter = ""
+    b.fragments = Map.new<u64,str>()
     b.opened = std.u64.MAX
     b.lines = []
     b.trail = []
@@ -172,6 +184,7 @@ priv fn records_search(mut s: State,move value: str) needs { std.sys.Fs,std.sys.
     s.books.results = move ids
     s.books.filter = move value
     s.books.start = 0
+    update_fragments(mut s.books)
 }
 
 priv fn prepare_records(mut b: BookUI) {
@@ -340,7 +353,7 @@ priv fn book_action(mut s: State,what: BookAction,index: u64) needs { std.sys.Fs
             else { navigate(mut s,.Library) }
         }
         .Page => if index < s.books.lines.len() { s.panes = []; s.books.batch = index }
-        .More => if index < s.books.results.len() { s.panes = []; s.books.start = index }
+        .More => if index < s.books.results.len() { s.panes = []; s.books.start = index; update_fragments(mut s.books) }
         .Read => read_record(mut s,index)
         .Open => open_records(mut s,index)
         .Sort => { s.books.order = index; let value = s.books.filter.clone(); records_search(mut s,move value) }
@@ -423,7 +436,7 @@ priv fn external_records(mut s: State) needs { std.sys.Fs,std.sys.Env } {
     if !s.books.ready { return }
     if current != std.u64.MAX && !branch.is_empty() { show_branch(mut s,current,move branch) }
     records_search(mut s,move filter)
-    if start < s.books.results.len() { s.books.start = start }
+    if start < s.books.results.len() { s.books.start = start; update_fragments(mut s.books) }
 }
 
 priv fn refresh_references(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {

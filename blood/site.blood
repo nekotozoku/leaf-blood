@@ -154,7 +154,7 @@ priv fn fetch_site(url: str,mut info: SiteInfo) -> str needs { std.sys.Process,s
     let port = if url.starts_with("https://") { "443" } else { "80" }
     let cmd = std.sys.command(binary)
     cmd.timeout_ns = 9000000000
-    cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","2097152","--max-time","7","--connect-timeout","4","--user-agent","LeafBlood/0.9.7","--write-out","\nLEAF_HTTP:%{response_code}\n%{redirect_url}","--config","-"]
+    cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","2097152","--max-time","7","--connect-timeout","4","--user-agent","LeafBlood/0.9.8","--write-out","\nLEAF_HTTP:%{response_code}\n%{redirect_url}","--config","-"]
     let .Some(child) = pipe_config(cmd,"resolve = \"$host:$port:$ip\"\nurl = \"$url\"\n") else { return "" }
     let reply = child.close() catch { std.sys.IoError { .. } => return "" }
     if reply.timed_out || reply.stdout.len() > 2113536 { return "" }
@@ -455,7 +455,7 @@ priv fn refresh_sites(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock
     if dir.is_empty() { return }
     let stamp = std.sys.Fs.read_text("$dir/sites/updated") ?? ""
     if stamp != s.sites.stamp { s.sites.stamp = stamp.clone(); s.sites.revision = std.u64.MAX }
-    if !s.sites.automatic || !s.sites.waiting.is_empty() || s.filter == 3 || s.filter == 4 { return }
+    if !s.sites.automatic || !s.sites.waiting.is_empty() || s.filter == 4 { return }
     let now = std.sys.Clock.wall().ns/1000000
     if s.start >= s.cache.results.len() { return }
     // At most one background request at a time, only on the current page.
@@ -514,7 +514,7 @@ priv fn list_offsets(mut v: ui.View<Msg>,s: State,start: u64,end: u64,width: f32
                 h += 2.0+fit_rows(mut v,line.meta,width,ui.Font.sized(12.0,17)).len().to_f32()*18.0
             }
         }
-        let next = offsets[k-start]+std.num.max(36.0,h)+(if s.data.compact { 11.0 } else { 23.0 })
+        let next = offsets[k-start]+std.num.max(36.0,h)+(if s.data.compact { 20.0 } else { 32.0 })
         offsets.push(next)
     }
     offsets

@@ -5,6 +5,8 @@ namespace leaf
 priv struct SearchRow { id: u64,key: str }
 
 priv struct Catalog {
+    browser: Set<u64> = Set.new<u64>()
+    browser_loaded: bool = false
     active: bool = false
     loaded: bool = false
     count: u64 = 0
@@ -153,19 +155,17 @@ priv fn catalog_query(data: Library,catalog: Catalog,page: Page,filter: u64,q: s
             if i >= catalog.rows.len() { continue }
             let key = catalog.rows[i].key
             let flags = key.byte(0)
-            if ((flags & 2) != 0) != (filter == 4) { continue }
+            if ((flags & 6) != 0) != (filter == 4) { continue }
             if filter == 1 && (flags & 1) == 0 { continue }
             if filter == 2 && (flags & 8) == 0 { continue }
             if filter == 5 && !key.contains("\nзаписи/") { continue }
-            if filter == 3 && (flags & 4) == 0 { continue }
-            if filter != 3 && filter != 4 && (flags & 4) != 0 { continue }
+            if filter == 3 && !catalog.browser.contains(catalog.rows[i].id) { continue }
             if selected != 0 && !key.contains(marker) { continue }
             if q.starts_with("site:") { if map_host(indexed_url(key)) != q[5..q.len()] { continue } }
             else if !q.is_empty() && !in_catalog(key,q,named) { continue }
             let value = if filter == 2 { i } else { catalog.rows[i].id }
             if q.is_empty() {
-                if filter == 3 && (flags & 16) == 0 { rest.push(value) }
-                else { rows.push(value) }
+                rows.push(value)
             } else {
                 let offset = std.num.min(key.len(),(key.find("\n") ?? 0)+1)
                 if key[1..key.len()].starts_with(exact) || key[offset..key.len()].starts_with(exact) { rows.push(value) }
@@ -301,6 +301,13 @@ priv fn compact_results(mut s: State) -> bool needs { std.sys.Env,std.sys.Fs } {
     let upgrade = !s.catalog.loaded && !front && !pins && !(s.page is .History)
     if !same || upgrade {
         if upgrade && (try load_index(path,s.data.revision,mut s.catalog)).is_err() { return false }
+        if s.filter == 3 && !s.catalog.browser_loaded {
+            let .Ok { value: db } = (try bsqlite.Database.open(path)) else { return false }
+            defer bsqlite.Database.close(move db)
+            let .Ok { value: ids } = (try browser_ids(mut db)) else { return false }
+            s.catalog.browser = move ids
+            s.catalog.browser_loaded = true
+        }
         s.catalog.matches = if front && !s.catalog.loaded { first_matches(s.catalog) }
             else if pins { pinned_matches(s.data) }
             else { catalog_query(s.data,s.catalog,s.page,s.filter,std.text.lower(s.query.trim()),s.scope) }

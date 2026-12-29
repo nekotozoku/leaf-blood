@@ -84,7 +84,7 @@ priv fn run_shot(all: bool) -> bool needs { std.sys.Process } {
     detached(cmd)
 }
 
-priv fn apple_shot(all: bool) -> u8 needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
+priv fn apple_shot(all: bool) -> u8 needs { Cocoa,std.Unsafe, std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
     let dir = shot_dir()
     let name = next_shot()
     if dir.is_empty() || !shot_name(name) || (try std.sys.Fs.make_dir_all(dir)).is_err() { return 1 }
@@ -96,7 +96,19 @@ priv fn apple_shot(all: bool) -> u8 needs { std.sys.Env,std.sys.Fs,std.sys.Proce
     let done: Option<std.sys.Output> = try std.sys.Process.run(cmd)
     let .Some(result) = done else { return 3 }
     if !(result.status is .Code { code: 0 }) || result.timed_out { return 4 }
-    if finish_shot(dir,name) { 0 } else { 5 }
+    if !finish_shot(dir,name) { return 5 }
+    {
+        let pool = Cocoa.push()
+        defer Cocoa.pop(pool)
+        let img = ns_arg(ns(Cocoa.cls(c_name("NSImage")),"alloc"),"initWithContentsOfFile:",ns_string("$dir/$name"))
+        if img == 0 { return 6 }
+        defer { let _ = ns(img,"release") }
+        let board = ns(Cocoa.cls(c_name("NSPasteboard")),"generalPasteboard")
+        let objects = ns_arg(Cocoa.cls(c_name("NSArray")),"arrayWithObject:",img)
+        let _ = ns(board,"clearContents")
+        if ns_arg(board,"writeObjects:",objects) & 255 == 0 { return 6 }
+    }
+    0
 }
 
 test "Leaf screenshot names stay inside the local directory" {

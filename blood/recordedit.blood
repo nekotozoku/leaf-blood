@@ -83,7 +83,7 @@ priv fn record_body_start(path: str,raw: str) -> u64 {
 
 priv fn edit_source(mut s: State,mut cmds: ui.Cmds<Msg>) needs { Desk,std.sys.Fs,std.sys.Env } {
     let i = s.books.opened
-    if !(s.page is .Knowledge) || i >= s.books.rows.len() || !s.books.stem.is_empty() { return }
+    if !(s.page is .Knowledge) || i >= s.books.rows.len() { return }
     let row = s.books.rows[i]
     let path = row.path
     if !source_available(path,row.tree) { s.status = tx(s.english,"Файл недоступен для записи","File is not writable"); return }
@@ -100,10 +100,12 @@ priv fn edit_source(mut s: State,mut cmds: ui.Cmds<Msg>) needs { Desk,std.sys.Fs
     let draft = Draft { selection: Span { anchor: at,caret: at } }
     s.books.edit = RecordEdit { draft: move draft,path: path.clone(),before: move raw,prefix: move prefix,original: text.clone(),text: move text }
     s.status = ""
-    cmds.focus(ui.Id.root().child("viewport").child("leaf").child("workspace").child("paper"))
+    s.polish = PolishJob {}
+    cmds.focus(note_id())
 }
 
 priv fn write_source(mut s: State,move action: WriteAction,grid: Paper,mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    if action is .Preview { s.books.edit.page = 0 }
     let edit = State { page: .Remote,host: s.host,note: s.books.edit.text.clone(),draft: s.books.edit.draft.clone() }
     edit_draft(mut edit,move action,grid,mut cmds)
     if edit.dirty { s.books.edit.text = move edit.note; s.books.edit.discard = false; s.status = "" }
@@ -116,13 +118,19 @@ priv fn leave_source(mut s: State) {
         s.status = tx(s.english,"Есть правки. Сохраните или нажмите «Отменить» ещё раз","Unsaved edits. Save or choose Cancel again")
         return
     }
+    s.polish = PolishJob {}
     s.books.edit = RecordEdit {}
+    s.books.opened = std.u64.MAX
+    s.books.lines = []
+    s.books.article = ""
+    s.books.doc = RecordCard {}
     s.status = ""
 }
 
 priv fn save_source(mut s: State) needs { Desk,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
     let i = s.books.opened
     if !record_editor(s) || i >= s.books.rows.len() { return }
+    s.polish = PolishJob {}
     let edit = s.books.edit
     let row = s.books.rows[i]
     if edit.original == edit.text { leave_source(mut s); return }
@@ -151,15 +159,14 @@ priv fn save_source(mut s: State) needs { Desk,std.sys.Fs,std.sys.Env,std.sys.Pr
         s.status = tx(s.english,"Запись не выполнена. Правки остались в редакторе","Could not write file. Edits remain in the editor")
         return
     }
-    s.books.article = edit.text.clone()
-    s.books.lines = wrap_note(s.books.article,2048)
-    s.books.doc = record_card(row.label,valid_text(raw))
-    s.books.rows[i].card = RecordCard { title: s.books.doc.title.clone(),summary: s.books.doc.summary.clone() }
+    let saved = record_card(row.label,valid_text(raw))
+    s.books.rows[i].card = RecordCard { title: saved.title.clone(),summary: saved.summary.clone() }
     s.books.batch = 0
     s.books.edit = RecordEdit {}
-    s.status = tx(s.english,"Файл сохранён","File saved")
+    leave_source(mut s)
     s.books.quiet = false
-    start_book(mut s,false)
+    if s.books.stem.is_empty() { start_book(mut s,false) } else { s.books.reindex_after = true }
+    if s.status.is_empty() { s.status = tx(s.english,"Файл сохранён","File saved") }
 }
 
 test "Markdown properties stay outside the editable body and the reader uses one heading" {

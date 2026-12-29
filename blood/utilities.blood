@@ -53,7 +53,18 @@ priv fn layout_title(hkl: u64) -> str needs { Desk } {
     "Раскладка $id"
 }
 
-priv fn keyboard_menu(hwnd: u64,x: i32,y: i32) -> u32 needs { Desk,Win } {
+// Tag the synthetic pair so Leaf's language hook passes only our reset through.
+priv fn reset_caps() -> bool needs { Desk,Win } {
+    if (Win.key(20) & 1) == 0 { return true }
+    if Desk.drag_escape(20) < 0 { return false }
+    let code = 20u64 | (58u64 << 16)
+    let up = code | (2u64 << 32)
+    let count = Desk.shortcut(2,[1u64,code,0,0x4c434150,0,1,up,0,0x4c434150,0],40)
+    if count == 1 { let _ = Desk.shortcut(1,[1u64,up,0,0x4c434150,0],40) }
+    count == 2
+}
+
+priv fn keyboard_menu(hwnd: u64,x: i32,y: i32,en: bool) -> u32 needs { Desk,Win } {
     let target = Desk.front()
     let thread = Desk.thread(target,0)
     let current = Desk.language(thread)
@@ -69,9 +80,11 @@ priv fn keyboard_menu(hwnd: u64,x: i32,y: i32) -> u32 needs { Desk,Win } {
         let _ = Win.append(menu,if ids[i] == current { 8 } else { 0 },i+100,wide("$title$hint"))
     }
     let _ = Win.append(menu,0x800,0,wide(""))
-    let _ = Win.append(menu,0,14,wide("Параметры языка"))
+    let _ = Win.append(menu,if (Win.key(20) & 1) != 0 { 0 } else { 1 },80,wide(tx(en,"Сброс Caps Lock","Reset Caps Lock")))
+    let _ = Win.append(menu,0,14,wide(tx(en,"Параметры языка","Language settings")))
     let _ = Win.focus(hwnd)
     let action = anchored_menu(menu,hwnd,x,y)
+    if action == 80 { return if reset_caps() { 0 } else { 80 } }
     if action == 14 { return 14 }
     if action >= 100 && action < 100+count.to_u32() && thread != 0 && Desk.thread(target,0) == thread {
         let _ = Win.post(target,0x50,0,ids[action.to_u64()-100])

@@ -217,16 +217,21 @@ pub fn repo(url: str) -> str {
     "$owner/$name"
 }
 
+priv fn from_browser(link: Link) -> bool {
+    if link.source == "Brave" || link.source == "Safari" { return true }
+    for ref in link.origins { if ref.kind == "brave" || ref.kind == "html" || ref.kind == "safari" { return true } }
+    false
+}
+
 pub fn matches(link: Link, filter: u64, query: str, group: str) -> bool {
-    if link.trashed != (filter == 4) { return false }
+    if !front_visible(link) != (filter == 4) { return false }
     if filter == 1 && !link.pinned { return false }
     if filter == 2 && repo(link.url).is_empty() { return false }
-    if filter == 3 && !link.candidate { return false }
+    if filter == 3 && !from_browser(link) { return false }
     if filter == 5 {
         let found = for ref in link.origins { if ref.kind == "records" { break true } } else { false }
         if !found { return false }
     }
-    if filter != 3 && filter != 4 && link.candidate { return false }
     if !group.is_empty() && link.group != group { return false }
     if !query.is_empty() {
         for src in link.sources { if std.text.lower(src).contains(query) { return true } }

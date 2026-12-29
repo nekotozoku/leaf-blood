@@ -82,7 +82,7 @@ priv fn record_list(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
     let title = if b.branch.is_empty() { tx(s.english,"Все записи","All records") } else { b.branch[0..b.branch.len()-1].clone() }
     shelf_title(mut v,s,title,count,b.start,heading,normal)
     // Keep the full scroll extent but build controls only near the viewport.
-    // The spacer heights include the same 3 pt gap as a real row.
+    let surface = list_surface(mut v,s,false)
     let width = std.num.max(80.0,workspace_width(v.width())-270.0)
     let key = v.scope_id().child("resultsList").bits
     let at = for p in s.panes { if p.key == key { break p.flow.at } } else { 0.0f32 }
@@ -92,13 +92,13 @@ priv fn record_list(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
     for j in b.start..last {
         let row = b.rows[b.results[j]]
         let h = fit_rows(mut v,row.card.title,width,title_font).len().to_f32()*20.0
-        if !s.data.compact {
-            if !row.card.summary.is_empty() && row.card.summary != row.card.title {
-                h += if row.card.summary.len() < 150 && v.measure_text(row.card.summary,title_font) <= std.num.min(520.0,width) { 22.0 } else { 42.0 }
-            }
-            h += 2.0+fit_rows(mut v,row.parent,width,path_font).len().to_f32()*18.0
+        let summary = record_summary(b,row,s.data.compact)
+        if !summary.is_empty() && summary != row.card.title {
+            if !b.filter.trim().is_empty() { h += 2.0+fit_first(mut v,summary,width,title_font,2).len().to_f32()*20.0 }
+            else { h += if summary.len() < 150 && v.measure_text(summary,title_font) <= std.num.min(520.0,width) { 22.0 } else { 42.0 } }
         }
-        let next = offsets[j-b.start]+std.num.max(36.0,h)+(if s.data.compact { 11.0 } else { 23.0 })
+        if !s.data.compact { h += 2.0+fit_rows(mut v,row.parent,width,path_font).len().to_f32()*18.0 }
+        let next = offsets[j-b.start]+std.num.max(36.0,h)+(if s.data.compact { 20.0 } else { 32.0 })
         offsets.push(next)
     }
     let total = offsets[last-b.start]
@@ -107,20 +107,20 @@ priv fn record_list(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
     let end = last
     while first < last && offsets[first-b.start+1] < offset-80.0 { first += 1 }
     while end > first && offsets[end-b.start-1] > offset+v.height()+300.0 { end -= 1 }
-    pane(mut v,"resultsList",ui.Box { h: .Fill,gap: 3.0 },|input| .Pane { input }) { mut v =>
+    pane(mut v,"resultsList",ui.Box { h: .Fill,gap: 12.0 },|input| .Pane { input }) { mut v =>
         if count == 0 { v.text("empty",tx(s.english,"Здесь пока нет совпадений","No results"),dim) }
-        if first > b.start { v.spacer("above",.Fill,.Fixed(offsets[first-b.start]-3.0)) }
+        if first > b.start { v.spacer("above",.Fill,.Fixed(offsets[first-b.start]-12.0)) }
         for j in first..end {
             let i = b.results[j]
             let row = b.rows[i]
-            let summary = if s.data.compact { "" } else { brief_text(mut v,row.card.summary,std.num.min(520.0,width),2) }
-            let height = offsets[j-b.start+1]-offsets[j-b.start]-3.0
-            v.row_ix(i,ui.Box { h: .Fixed(height),align: .Center,style: plain,pad: ui.Insets.xy(11.0,if s.data.compact { 4.0 } else { 10.0 }),gap: 8.0 }) { mut v =>
+            let summary = if !b.filter.trim().is_empty() { record_summary(b,row,s.data.compact) } else if s.data.compact { "" } else { brief_text(mut v,row.card.summary,std.num.min(520.0,width),2) }
+            let height = offsets[j-b.start+1]-offsets[j-b.start]-12.0
+            v.row_ix(i,ui.Box { h: .Fixed(height),align: .Center,style: surface,pad: ui.Insets.xy(11.0,if s.data.compact { 4.0 } else { 10.0 }),gap: 8.0 }) { mut v =>
                 shelf_entry(mut v,s,row.label,row.card.title,summary,row.parent,width,ink,.Book { what: .Read,index: i })
                 v.button_box("read",tx(s.english,"Открыть","Open"),.Fixed(80.0),.Fixed(36.0),plain,.Book { what: .Read,index: i })
             }
         }
-        if end < last { v.spacer("below",.Fill,.Fixed(total-offsets[end-b.start]-3.0)) }
+        if end < last { v.spacer("below",.Fill,.Fixed(total-offsets[end-b.start]-12.0)) }
     }
     page_numbers(mut v,s,b.start,count,50,normal,active)
 }
@@ -131,11 +131,21 @@ priv fn knowledge_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.Styl
         v.row("sourceHeader",ui.Box { gap: 8.0,align: .Center }) { mut v =>
             v.text_box("folder",b.rows[b.opened].parent,.Fill,.Fixed(32.0),dim)
             v.button_styled("cancel",tx(s.english,"Отменить","Cancel"),normal,.CancelSource)
-            v.button_styled("save",tx(s.english,"Сохранить","Save"),primary,.SaveNote)
+            let tone = tints(s.data.theme)
+            tone.english = s.english
+            let colors = icon_colors(mut v,use_motion(s),tone)
+            let grid = paper_dimensions(mut v,false,true)
+            let actions = State { english: s.english,page: .Knowledge,editing_entry: true,draft: Draft { preview: b.edit.draft.preview },polish: PolishJob { phase: s.polish.phase } }
+            diary_actions(mut v,actions,colors,normal,tone,grid)
         }
         let editor = State { page: .Knowledge,english: s.english,host: s.host,italic: s.italic,format_more: s.format_more,
             data: Library { theme: s.data.theme.clone(),motion: use_motion(s) },draft: b.edit.draft.clone(),note: b.edit.text.clone() }
-        note_body(mut v,editor,ink,dim,normal,active,card)
+        editor.read_page = b.edit.page
+        v.col("diary",ui.Box { w: .Fill,h: .Fill }) { mut v =>
+            v.col("editor",ui.Box { w: .Fill,h: .Fill,gap: 8.0 }) { mut v =>
+                note_body(mut v,editor,ink,dim,normal,active,card)
+            }
+        }
         if !s.status.is_empty() { v.text_box("sourceStatus",s.status,.Fill,.Fixed(32.0),dim) }
         return
     }
@@ -143,9 +153,6 @@ priv fn knowledge_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.Styl
     else if b.manage || b.opened < b.rows.len() {
         v.row("head",ui.Box { gap: 12.0,align: .Center }) { mut v =>
             v.button_styled("back",tx(s.english,"Назад","Back"),normal,.Book { what: .Back,index: 0 })
-            if !b.manage && b.stem.is_empty() && record_editable(b.rows[b.opened].path) {
-                v.button_styled("editSource",tx(s.english,"Изменить","Edit"),normal,.EditSource)
-            }
             let path = if b.manage { b.branch.clone() } else { b.rows[b.opened].parent.clone() }
             v.col("title",ui.Box { w: .Fill }) { mut v => site_lines(mut v,path,workspace_width(v.width())-184.0,dim,13.0) }
         }

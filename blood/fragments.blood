@@ -1,0 +1,100 @@
+namespace leaf
+
+priv fn list_surface(mut v: ui.View<Msg>,s: State,on: bool) -> ui.StyleId {
+    let t = tints(s.data.theme)
+    v.style(ui.Style {
+        bg: .Some(color_of(if on { t.selected } else { t.panel })),border_w: 1.0,
+        border: .Some(color_of(if on { t.focus } else { t.line })),hover_border: .Some(color_of(t.focus)),
+        hover_bg: .Some(color_of(t.hover)),radius: 12.0,transition: fast_transition(use_motion(s))
+    })
+}
+
+// The result of case folding may have a different UTF-8 byte length.
+// Use character boundaries in the original before cutting any excerpt.
+priv fn hit_offset(text: str,folded: str,pos: u64) -> u64 {
+    if text.len() == folded.len() && text.is_char_boundary(pos) { return pos }
+    let count = folded[0..pos].char_count()
+    let n: u64 = 0
+    for (i,_c) in text.char_indices() {
+        if n == count { return i }
+        n += 1
+    }
+    text.len()
+}
+
+priv fn match_window(raw: str,query: str) -> str {
+    let text = raw.replace("\r"," ").replace("\n"," ").replace("\t"," ").trim()
+    let folded = journal_terms(text)
+    let term = journal_terms(query.trim())
+    let at = folded.find(term) ?? folded.len()
+    if at == folded.len() {
+        for word in lexical_tokens(term,16) {
+            let i = folded.find(word) ?? folded.len()
+            if i < folded.len() { at = i; break }
+        }
+    }
+    if at >= folded.len() { return "" }
+    let pos = hit_offset(text,folded,at)
+    let start = pos-std.num.min(pos,24)
+    while start < pos && (!text.is_char_boundary(start) || (start > 0 && text.byte(start-1) != 32)) { start += 1 }
+    let end = std.text.floor_char_boundary(text,std.num.min(pos+300,text.len()))
+    text[start..end].trim()
+}
+
+priv fn fragment_lines(mut v: ui.View<Msg>,text: str,query: str,width: f32,t: Tints) {
+    let font = ui.Font.sized(14.0,17)
+    let rows = fit_first(mut v,text,width,font,2)
+    let terms = lexical_tokens(journal_terms(query),16)
+    if terms.is_empty() { terms.push(journal_terms(query.trim())) }
+    v.col("excerpt",ui.Box { w: .Fill,h: .Fixed(rows.len().to_f32()*20.0) }) { mut v =>
+        for k in 0..rows.len() {
+            let r = rows[k]
+            let line = text[r.start..r.end]
+            let folded = journal_terms(line)
+            let y = k.to_f32()*20.0
+            for term in terms {
+                if term.is_empty() { continue }
+                let i = folded.find(term) ?? folded.len()
+                if i < folded.len() {
+                    let a = hit_offset(line,folded,i)
+                    let b = hit_offset(line,folded,i+term.len())
+                    let x = painted_width(mut v,line,0,a,font)
+                    let size = painted_width(mut v,line,a,b,font)
+                    fill_mark(mut v,ui.Rect.new(x,y,size,19.0),blood_ink(0.35),3.0)
+                }
+            }
+            paint_word(mut v,line,ui.Rect.new(0.0,y,width,20.0),font,color_of(t.ink))
+        }
+    }
+}
+
+// Fetch indexed bodies one at a time for the visible page. Keep only the excerpts.
+priv fn indexed_fragments(path: str,b: BookUI,mut out: Map<u64,str>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    for k in b.start..std.num.min(b.start+50,b.results.len()) {
+        let row = b.rows[b.results[k]]
+        if (try read_reference(mut db,row.id)) is .Ok { value: pair } {
+            let (_title,article) = pair
+            let fragment = match_window(article,b.filter)
+            if !fragment.is_empty() { let _ = out.insert(row.id,move fragment) }
+        }
+    }
+}
+
+priv fn update_fragments(mut b: BookUI) needs { std.sys.Env,std.sys.Fs } {
+    let out = Map.new<u64,str>()
+    if !b.filter.trim().is_empty() {
+        let _read = try indexed_fragments(index_file(folder(),b.view.generation),b,mut out)
+    }
+    b.fragments = move out
+}
+
+priv fn record_summary(b: BookUI,row: RecordRow,compact: bool) -> str {
+    if !b.filter.trim().is_empty() {
+        let text = b.fragments.get(row.id) ?? ""
+        if !text.is_empty() { return text }
+        return match_window(row.card.summary,b.filter)
+    }
+    if compact { "" } else { row.card.summary.clone() }
+}

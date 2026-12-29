@@ -1,7 +1,7 @@
 namespace leaf
 
 // Use the 92 logical pixels immediately before the system group. The first
-// button starts an explicit capture. Only the second writes the clipboard.
+// button captures and copies an image. The second explicitly copies a link.
 priv fn camera_at(edge: u64,x: u64) -> u32 {
     if edge < 92 || x < edge-92 || x >= edge { return 0 }
     if x < edge-46 { 47 } else { 49 }
@@ -69,10 +69,10 @@ priv fn proof_shot() -> u8 needs { Win,Desk,std.sys.Env,std.sys.Fs,std.sys.Clock
     block(dc,18,24,204,112,bgr(Tints {}.accent))
     block(dc,20,26,200,108,0x191016)
     let area = Bounds { right: 640,bottom: 480 }
-    let r = pick_region(area,1,false)
+    let r = pick_region(area,1,false,false)
     if !equal_bounds(r,Bounds { left: 18,top: 24,right: 222,bottom: 136 }) { return 109 }
     for i in [2u32,3,4] {
-        let cancel = pick_region(area,i,false)
+        let cancel = pick_region(area,i,false,false)
         if !equal_bounds(cancel,Bounds {}) { return 110 }
     }
     if !encode_shot(dc,r,"$dir/.$name",false) || !finish_shot(dir,name) { return 104 }

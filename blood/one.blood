@@ -346,7 +346,7 @@ priv fn reveal_saved(mut s: State,id: u64) needs { std.sys.Fs,std.sys.Env,std.sy
     if version_stamp() != s.stamp { refresh(mut s) }
     if s.locked { return }
     navigate(mut s,.Library)
-    s.filter = if link.trashed { 4 } else if link.candidate { 3 } else { 0 }
+    s.filter = if front_visible(link) { 0 } else { 4 }
     s.query = link.url.clone()
     update_results(mut s)
     s.detail = full_index(s.data,id)

@@ -64,7 +64,8 @@ priv fn note_times(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } 
     for k in s.note_cursor..end {
         let day = s.data.notes[s.feed[s.feed.len()-k-1]]
         let date = day.date
-        let _ = s.excerpts.insert(date.clone(),clip(day_excerpt(day.body,s.diary_query),196))
+        let excerpt = if s.diary_query.trim().is_empty() { "" } else { match_window(diary_search_text(day),s.diary_query) }
+        let _ = s.excerpts.insert(date.clone(),if excerpt.is_empty() { clip(day_excerpt(day.body,""),196) } else { move excerpt })
         if base.is_empty() { continue }
         let info = std.sys.Fs.stat("$base/notes/$date.md") catch { std.sys.IoError { .. } => continue }
         if !(info.kind is .File) { continue }
@@ -204,7 +205,7 @@ priv fn day_excerpt(body: str,query: str) -> str {
 priv fn chronology(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.StyleId) {
     let t = tints(s.data.theme)
     let head = v.style(ui.Style { color: .Some(color_of(t.ink)),font: ui.Font.sized(14.0,17) })
-    let surface = v.style(ui.Style { bg: .Some(color_of(t.panel)),border_w: 1.0,border: .Some(color_of(t.line)),hover_border: .Some(color_of(t.focus)),hover_bg: .Some(color_of(t.hover)),radius: 12.0,transition: fast_transition(use_motion(s)) })
+    let surface = list_surface(mut v,s,false)
     let count = s.feed.len()
     let start = std.num.min(s.note_cursor,count)
     let end = std.num.min(count,start+s.feed_limit)
@@ -216,7 +217,7 @@ priv fn chronology(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.Style
             if j >= s.data.notes.len() { continue }
             let entry = s.data.notes[j]
             let date = entry.date
-            let text = brief_text(mut v,s.excerpts.get(date) ?? "",std.num.min(width,525.0),1)
+            let text = if s.diary_query.trim().is_empty() { brief_text(mut v,s.excerpts.get(date) ?? "",std.num.min(width,525.0),1) } else { s.excerpts.get(date) ?? "" }
             let rows = fit_rows(mut v,text,width,ui.Font.sized(15.0,17))
             let label = friendly_day(s.english,date)
             let year = date[0..4]
@@ -233,7 +234,8 @@ priv fn chronology(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.Style
                         let volume = s.activity.get(date) ?? 0
                         v.text("volume",tx(s.english,"$volume зн.","$volume chars"),dim)
                     }
-                    v.col("text",ui.Box { w: .Fill }) { mut v => feed_text(mut v,text,rows,t,s.italic) }
+                    if !s.diary_query.trim().is_empty() { fragment_lines(mut v,text,s.diary_query,width,t) }
+                    else { v.col("text",ui.Box { w: .Fill }) { mut v => feed_text(mut v,text,rows,t,s.italic) } }
                     v.spacer("gap",.Fixed(1.0),.Fixed(3.0))
                 }
             }

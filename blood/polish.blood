@@ -57,14 +57,20 @@ priv fn pump_polish(mut p: PolishJob,move active: Option<std.sys.IoChild>) -> Op
 }
 
 priv fn polish_action(mut s: State,step: u64,mut cmds: ui.Cmds<Msg>) {
-    if step == 0 || !(s.page is .Note) { s.polish = PolishJob {}; return }
+    let record = record_editor(s)
+    if step == 0 || (!record && !(s.page is .Note)) { s.polish = PolishJob {}; return }
     if step == 1 && s.polish.phase == 0 {
-        if s.note.trim().is_empty() { s.status = "Нет текста для форматирования"; return }
-        if s.note.len() > 32000 { s.status = "Заметка больше 32 КБ"; return }
-        s.polish = PolishJob { phase: 2,day: s.date.clone(),original: s.note.clone() }
+        let body = if record { s.books.edit.text.clone() } else { s.note.clone() }
+        if body.trim().is_empty() { s.status = tx(s.english,"Нет текста для форматирования","No text to format"); return }
+        if body.len() > 32000 { s.status = tx(s.english,"Текст больше 32 КБ","Text exceeds 32 KB"); return }
+        if record && record_private(body) { s.status = tx(s.english,"Защищённый текст не отправлен","Private text was not sent"); return }
+        s.status = ""
+        s.polish = PolishJob { phase: 2,day: if record { s.books.edit.path.clone() } else { s.date.clone() },original: move body }
     }
     if s.polish.phase == 0 { return }
-    if s.polish.day != s.date || s.polish.original != s.note {
+    let changed = if record { s.polish.day != s.books.edit.path || s.polish.original != s.books.edit.text }
+        else { s.polish.day != s.date || s.polish.original != s.note }
+    if changed {
         s.polish = PolishJob {}
         s.status = "Текст изменился. Повторите форматирование"
         return
@@ -75,7 +81,18 @@ priv fn polish_action(mut s: State,step: u64,mut cmds: ui.Cmds<Msg>) {
         return
     }
     if s.polish.phase == 3 {
-        let patch = replacing(Span { caret: s.note.len() },s.polish.result)
+        let patch = replacing(Span { caret: s.polish.original.len() },s.polish.result)
+        if record {
+            s.polish = PolishJob {}
+            if splice_draft(mut s.books.edit.draft,mut s.books.edit.text,move patch,0) {
+                s.books.edit.discard = false
+                s.books.edit.draft.preview = false
+                s.books.edit.page = 0
+                s.status = tx(s.english,"Готово. Сохраните изменения или отмените через Ctrl+Z","Ready. Save your changes or undo with Ctrl+Z")
+                cmds.focus(note_id())
+            }
+            return
+        }
         s.polish = PolishJob {}
         if splice_draft(mut s.draft,mut s.note,move patch,0) {
             s.draft.preview = false

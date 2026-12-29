@@ -36,8 +36,12 @@ priv fn shelf_entry(mut v: ui.View<Msg>,s: State,key: str,title: str,summary: st
         }
         v.col("label",ui.Box { w: .Fill,gap: 2.0 }) { mut v =>
             v.col("name",ui.Box {}) { mut v => site_lines(mut v,title,width,title_style,14.0) }
+            let searching = s.page is .Knowledge && !s.books.filter.trim().is_empty()
+            if !summary.is_empty() && summary != title {
+                if searching { fragment_lines(mut v,summary,s.books.filter,width,t) }
+                else if !s.data.compact { v.col("summary",ui.Box {}) { mut v => site_lines(mut v,summary,width,ink,14.0) } }
+            }
             if !s.data.compact {
-                if !summary.is_empty() && summary != title { v.col("summary",ui.Box {}) { mut v => site_lines(mut v,summary,width,ink,14.0) } }
                 v.col("status",ui.Box {}) { mut v => site_lines(mut v,meta,width,dim,12.0) }
             }
         }

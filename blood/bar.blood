@@ -724,7 +724,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
         }
         if e.message == 0x8069 {
             hover.recent_shot = !latest_shot().is_empty()
-            paint(strip,hwnd,width,pins,opts.scale,hover,if e.wp != 0 || !hover.recent_shot { "Не удалось сохранить PNG" } else { "Снимок сохранён  ·  PNG" })
+            paint(strip,hwnd,width,pins,opts.scale,hover,if e.wp == 2 { tx(hover.english,"PNG сохранён · буфер занят","PNG saved · clipboard busy") } else if e.wp != 0 || !hover.recent_shot { tx(hover.english,"Не удалось сохранить PNG","Could not save PNG") } else { tx(hover.english,"Снимок скопирован","Screenshot copied") })
             continue
         }
         let py = ((e.lp >> 16) & 65535)*100/opts.scale.to_u64()
@@ -1097,7 +1097,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
                 act = camera_menu(hwnd,e.x,e.y,!latest_shot().is_empty(),hover.english)
             }
             else if e.message == 0x204 && action == 7 && ready { act = volume_menu(hwnd,e.x,e.y) }
-            else if e.message == 0x204 && action == 9 { act = keyboard_menu(hwnd,e.x,e.y) }
+            else if e.message == 0x204 && action == 9 { act = keyboard_menu(hwnd,e.x,e.y,hover.english) }
             else if e.message == 0x204 && action == 10 { act = 13 }
             else if e.message == 0x204 && action == 6 { act = 34 }
             else {
@@ -1114,6 +1114,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
                 act = bar_menu(hover.english,hwnd,x,y,hit)
             }
             if act == 0 { continue }
+            if act == 80 { paint(strip,hwnd,width,pins,opts.scale,hover,tx(hover.english,"Не удалось сбросить Caps Lock","Caps Lock reset failed")); continue }
             if act == 61 { let _ = Win.post(hwnd,0x80b1,0,0); continue }
             if act == 55 || act == 56 {
                 if !hit || (act == 55 && pin == 0) || (act == 56 && pin+1 >= pins.len()) { continue }

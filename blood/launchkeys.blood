@@ -41,7 +41,7 @@ pub fn caps_keys(code: i32,msg: u64,data: u64) -> u64 {
     provide { std.Unsafe } { provide { Win,Desk } {
         if code == 0 && data != 0 {
             let k = std.ffi.Ptr.from_raw<u32>(data)
-            if k.read() == 20 {
+            if k.read() == 20 && !((k.read_at(2) & 16) != 0 && k.read_at(4) == 0x4c434150) {
                 let up = (k.read_at(2) & 128) != 0
                 let modified = Desk.drag_escape(16) < 0 || Desk.drag_escape(17) < 0 || Desk.drag_escape(18) < 0 ||
                     Desk.drag_escape(91) < 0 || Desk.drag_escape(92) < 0

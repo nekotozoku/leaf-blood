@@ -85,7 +85,7 @@ priv fn diary_actions(mut v: ui.View<Msg>,s: State,colors: NotePalette,normal: u
     }
     if editing || !s.note.is_empty() {
         let primary = action_style(mut v,use_motion(s),tone)
-        v.button_styled("save",if editing { tx(s.english,"Готово","Done") } else { tx(s.english,"Сохранить","Save") },primary,.SaveNote)
+        v.button_styled("save",if editing && s.page is .Note { tx(s.english,"Готово","Done") } else { tx(s.english,"Сохранить","Save") },primary,.SaveNote)
         v.describe_click_label(tx(s.english,"Сохранить    Ctrl+Enter","Save    Ctrl+Enter"))
     }
 }
@@ -197,7 +197,7 @@ priv fn note_body(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,n
     }
     for by in [ui.Mods { ctrl: true },ui.Mods { cmd: true }] {
         v.key(.Char { ch: 's' },by,.SaveNote)
-        if s.page is .Note {
+        if s.page is .Note || s.page is .Knowledge {
             v.key(.Enter,by,.SaveNote)
         }
         v.key(.Char { ch: ',' },by,.Go { page: .Settings })

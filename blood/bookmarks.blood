@@ -47,7 +47,7 @@ priv fn empty_library(mut v: ui.View<Msg>,s: State,heading: ui.StyleId,dim: ui.S
     let title = if search { tx(s.english,"Совпадений нет","No results") } else if history { tx(s.english,"Дневник пока пуст","Your diary is empty") }
         else if s.filter == 4 { tx(s.english,"Корзина пуста","Trash is empty") } else if !s.scope.is_empty() { tx(s.english,"Здесь пока нет закладок","No bookmarks yet") }
         else if fresh { tx(s.english,"Сохраните первый сайт","Save a site") } else if s.filter == 1 { tx(s.english,"Закрепите сайт на Leaf Bar","Pin a site") }
-        else if s.filter == 3 { tx(s.english,"Соберите ссылки из архива","Find links in your archive") } else if s.filter == 2 { tx(s.english,"Здесь будут проекты GitHub","GitHub projects") }
+        else if s.filter == 3 { tx(s.english,"Здесь будут закладки из браузеров","Imported browser bookmarks appear here") } else if s.filter == 2 { tx(s.english,"Здесь будут проекты GitHub","GitHub projects") }
         else { tx(s.english,"Нет новых закладок","No new bookmarks") }
     let lead = v.style(ui.Style { bg: .Some(color_of(t.panel)),border_w: 1.0,border: .Some(color_of(t.line)),radius: 16.0 })
     v.col("empty",ui.Box { gap: 12.0,align: .Center,pad: ui.Insets.xy(14.0,40.0),style: lead }) { mut v =>
