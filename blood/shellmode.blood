@@ -137,6 +137,12 @@ priv fn stalled_explorer(tray: u64,pid: u64) -> bool needs { Desk,Win,TrayApi } 
         explorer_windows_clear(pid,true)
 }
 
+priv fn start_leaf_tray(pause_services: bool) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(std.sys.Process.self_path() ?? "")
+    cmd.args = [if pause_services { "--shell-mode" } else { "--native-tray" }]
+    detached(cmd)
+}
+
 priv fn mode_action(mut s: State,click: bool) needs { Desk,Win,std.sys.Fs,std.sys.Env,std.sys.Process } {
     let owner = mode_owner()
     let busy = mode_lock("Local\\LeafBloodShellTrialV1")
@@ -154,9 +160,8 @@ priv fn mode_action(mut s: State,click: bool) needs { Desk,Win,std.sys.Fs,std.sy
     if !(std.sys.Fs.exists(rusty_path()) ?? false) { s.settings_bar.message = tx(en,"Не найден RustyFiles","RustyFiles is missing"); return }
     if !auto_restart_off() { s.settings_bar.message = tx(en,"Включён автоперезапуск Explorer","Explorer auto-restart is enabled"); return }
     if Desk.by_class(wide("CabinetWClass"),0) != 0 { s.settings_bar.message = tx(en,"Закройте окна Проводника","Close Explorer folders"); return }
-    let cmd = std.sys.command(std.sys.Process.self_path() ?? "")
-    cmd.args = ["--shell-mode"]
-    if !detached(cmd) { s.settings_bar.message = tx(en,"Не удалось запустить режим","Could not start the shell"); return }
+    if !start_leaf_tray(s.pause_services) { s.settings_bar.message = tx(en,"Не удалось запустить режим","Could not start the shell"); return }
+    s.pause_services = false
     s.settings_bar.message = ""
     s.shell_busy = true
 }

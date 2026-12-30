@@ -7,6 +7,7 @@ pub fn launch_message(hwnd: u64,msg: u32,wp: u64,lp: u64,_id: u64,_data: u64) ->
         // SS_BITMAP owns the full background. Never erase it with the
         // system brush during initial composition or a resize.
         if msg == 0x14 { return 1 }
+        if msg == 0x21 { return 1 } // MA_ACTIVATE: deliver the activating click.
         if msg == 16 { let _ = Win.post(hwnd,0x80b5,0,0); return 0 }
         if msg == 6 && (wp & 65535) == 0 { let _ = Win.post(hwnd,0x80b8,0,0) }
         if msg == 0x111 && wp >> 16 == 0x300 { let _ = Win.post(hwnd,0x80b6,0,0) }
@@ -56,6 +57,8 @@ priv fn app_tips(mut p: LaunchPanel) needs { Win,Desk,Ole,std.Unsafe } {
 }
 
 priv fn launch_hide(mut p: LaunchPanel,restore: bool) needs { Desk,Win,Ole } {
+    if p.pressed != std.u64.MAX { let _ = Desk.ungrab() }
+    p.pressed_target = ""
     clear_app_tips(mut p)
     if p.shell != 0 {
         let _ = Win.show(p.shell,0)
@@ -177,7 +180,8 @@ priv fn toggle_launch(mut p: LaunchPanel,owner: u64,opts: DeskOptions,en: bool,a
 }
 
 priv fn run_app(mut p: LaunchPanel,link: AppLink) needs { Win,Desk,Ole,std.sys.Env,std.sys.Fs } {
-    let path = link.target
+    // Keep the persisted pin intact when Explorer is replaced for this session.
+    let path = if standalone_mode() && explorer_link(link.target) { rusty_path() } else { link.target.clone() }
     if (!app_local(path) && !path.starts_with("shell:AppsFolder\\")) || (app_local(path) && Desk.attributes(wide(path)) == 0xffffffff) ||
         Win.shell(p.shell,0,wide(path),0,0,1) <= 32 {
         p.notice = tx(p.tone.english,"Не удалось открыть. Проверьте ярлык","Could not open. Check the shortcut")
@@ -211,9 +215,10 @@ priv fn launch_select(mut p: LaunchPanel,back: bool,reorder: bool) needs { std.s
 
 priv fn app_at(p: LaunchPanel,x: i32,y: i32) -> u64 {
     if y >= 18 && y < 70 && x >= 532 && x < 580 { return 30 }
-    if x < 16 || x >= 590 || y < 110 { return std.u64.MAX }
+    if x < 16 || x >= 590 || y < 108 { return std.u64.MAX }
     let start = app_header(p)+30
     if y < start {
+        if y < 110 { return std.u64.MAX }
         let i = ((y-110)/84*5+(x-16)/116).to_u64()
         if (x-16)%116 < 108 && (y-110)%84 < 76 && i < app_tiles(p) { return i }
     } else {
@@ -221,6 +226,11 @@ priv fn app_at(p: LaunchPanel,x: i32,y: i32) -> u64 {
         if i < launch_capacity(p) && p.top+i < p.hits.len() { return i+(if x >= 540 { 20u64 } else { 10u64 }) }
     }
     std.u64.MAX
+}
+
+priv fn launch_item(p: LaunchPanel,at: u64) -> Option<AppLink> {
+    if at >= 30 { return .None }
+    visible_app(p,if at >= 20 { at-10 } else { at })
 }
 
 priv fn launch_event(mut p: LaunchPanel,e: Event) needs { Win,Desk,Ole,std.Unsafe,std.sys.Fs,std.sys.Env } {
@@ -311,7 +321,7 @@ priv fn launch_event(mut p: LaunchPanel,e: Event) needs { Win,Desk,Ole,std.Unsaf
             return
         }
     }
-    if e.hwnd == p.shell && (e.message == 0x200 || e.message == 0x201 || e.message == 0x202 || e.message == 0x205) {
+    if e.hwnd == p.shell && (e.message == 0x200 || e.message == 0x201 || e.message == 0x203 || e.message == 0x202 || e.message == 0x205) {
         let x = (e.lp & 65535).to_i32()*100/p.scale.to_i32()
         let y = ((e.lp >> 16) & 65535).to_i32()*100/p.scale.to_i32()
         let at = app_at(p,x,y)
@@ -321,20 +331,29 @@ priv fn launch_event(mut p: LaunchPanel,e: Event) needs { Win,Desk,Ole,std.Unsaf
             if at == p.hover { return }
             p.hover = at
             if at >= 10 && at < 30 { p.tile = false; p.pos = p.top+at%10 }
-        } else if e.message == 0x201 {
+        } else if e.message == 0x201 || e.message == 0x203 {
+            // Keep the press and release on the same window even if the
+            // pointer crosses a tooltip or the edit control during a click.
             p.pressed = at
-            if at < 10 { let _ = Desk.capture(p.shell) }
+            p.pressed_target = ""
+            if launch_item(p,at) is .Some(link) {
+                p.pressed_target = link.target.clone()
+            }
+            if at <= 30 { let _ = Desk.capture(p.shell) }
             let _ = Win.hot(p.edit)
             return
         } else {
             let from = p.pressed
+            let target = p.pressed_target.clone()
             p.pressed = std.u64.MAX
-            if from < 10 { let _ = Desk.ungrab() }
+            p.pressed_target = ""
+            if from <= 30 { let _ = Desk.ungrab() }
             if e.message == 0x202 && at != from {
                 if at < 10 && from < 10 { arrange_apps(mut p,p.first+from,p.first+at) }
             } else if at == 30 { launch_hide(mut p,true); return }
             else if at < 30 {
-                let .Some(link) = visible_app(p,if at >= 20 { at-10 } else { at }) else { return }
+                let .Some(link) = launch_item(p,at) else { return }
+                if e.message == 0x202 && target != link.target { return }
                 if e.message == 0x205 || at >= 20 { pin_app(mut p,link) }
                 else { run_app(mut p,link); return }
             }
@@ -359,4 +378,22 @@ test "launcher retries transient activation only before the next user input" {
     assert !launch_retry(30,0,0,0)
     assert !launch_retry(40,12,12,2)
     assert !launch_retry(200,12,12,0)
+}
+
+test "launcher hit targets separate direct launch from the pin button" {
+    let p = LaunchPanel {}
+    let link = AppLink { title: "Demo",target: "demo" }
+    p.shelf.pins.push(link.clone())
+    p.data.push(app_entry(link))
+    p.hits.push(AppHit { id: 0,score: 1 })
+    assert app_at(p,60,145) == 0
+    for query in ["","demo"] {
+        p.query = query.clone()
+        let y = app_header(p)+50
+        assert app_at(p,120,y) == 10 && app_at(p,550,y) == 20
+        assert launch_item(p,10) is .Some(hit) && hit.target == "demo"
+        assert launch_item(p,20) is .Some(pin) && pin.target == "demo"
+    }
+    assert explorer_link("shell:AppsFolder\\Microsoft.Windows.Explorer")
+    assert !explorer_link("shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")
 }

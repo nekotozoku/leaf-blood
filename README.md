@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.17 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
+  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.18 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
 </p>
 
 <p align="center">
@@ -18,9 +18,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.17/Leaf-Blood-0.9.17-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.17/Leaf-Blood-0.9.17-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.17/Leaf-Blood-0.9.17-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.18/Leaf-Blood-0.9.18-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.18/Leaf-Blood-0.9.18-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.18/Leaf-Blood-0.9.18-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
   <a href="https://github.com/nekotozoku/leaf-blood/releases/latest">All releases</a>
   <br><sub>macOS version in development</sub>
 </p>
@@ -39,9 +39,10 @@ https://github.com/user-attachments/assets/7317b3e4-82f8-47f0-88de-5670d42adfbd
 
 ## First minute
 
-1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.17-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages share your local profile. Check the SHA-256 file before installing. The Windows builds have no Authenticode signature. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.17.en.md#upgrade)
+1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.18-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages share your local profile. Check the SHA-256 file before installing. The Windows builds have no Authenticode signature. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.18.en.md#upgrade)
 2. **Pin a site.** Drop a URL on the bar. Click the red leaf, find the saved site and click the bookmark icon on its row. Drag pins to reorder them. Unpinning keeps the bookmark.
 3. **Set up startup and the bar.** Press `F7` and open **General**. To launch Leaf at sign-in, enable **Start with Windows** and select **Apply**. Under **Leaf Bar**, choose your tools, visible tray icon count and Windows taskbar behavior.
+4. **Choose the tray.** In a regular Windows session, notification icons live on the Windows taskbar. Open **Settings → Leaf Bar → Leaf tray without Explorer** to switch. This replaces the shell for the current session and requires RustyFiles and `AutoRestartShell=0`. Press **Ctrl+Alt+F10** to restore Windows.
 
 **Updates.** Leaf Bar checks GitHub every 12 hours. After download, release signature and MSI checksum verification, **Update** appears beside your version at the bottom of the sidebar. Use **Settings → General** to check now, disable checks or allow installation with all Leaf windows closed. Portable ZIP updates are manual.
 
@@ -193,7 +194,7 @@ Leaf renders visible rows, loads document details on demand and reuses the bar b
 
 **The macOS version is in development.** Windows 11 x64 is available now. Safari and Dock integration still need validation on Apple Silicon.
 
-[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.17](docs/blood/RELEASE-0.9.17.en.md)
+[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.18](docs/blood/RELEASE-0.9.18.en.md)
 
 ## License
 

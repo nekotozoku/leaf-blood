@@ -85,6 +85,9 @@ priv fn command_list(menu: BarMenu,page: u32) -> Vec<CommandRow> needs { Desk,Wi
         if Desk.by_class(wide("LeafWallpaper"),0) != 0 {
             list.push(CommandRow { code: 43,caption: "RustyFiles",key: "Win+E",glyph: "" })
             list.push(CommandRow { code: 62,caption: tx(menu.english,"Вернуть Windows","Restore Windows"),key: "Ctrl+Alt+F10",glyph: "",divider: true })
+        } else {
+            let taskbar = if menu.autohide { tx(menu.english,"Показать панель Windows","Show Windows taskbar") } else { tx(menu.english,"Скрыть панель Windows","Hide Windows taskbar") }
+            list.push(CommandRow { code: 45,caption: taskbar,glyph: "",divider: true })
         }
     }
     list
@@ -106,7 +109,7 @@ priv fn menu_height(rows: Vec<CommandRow>) -> i32 {
 }
 
 priv fn menu_width(m: BarMenu) -> i32 {
-    if m.page != 100 || (!m.rows.is_empty() && m.rows[m.rows.len()-1].code == 62) { return 318 }
+    if m.page != 100 || (!m.rows.is_empty() && (m.rows[m.rows.len()-1].code == 62 || m.rows[m.rows.len()-1].code == 45)) { return 318 }
     238
 }
 

@@ -478,6 +478,8 @@ priv fn bar_menu(opts: DeskOptions,english: bool,hwnd: u64, x: i32, y: i32, pin:
         if Desk.by_class(wide("LeafWallpaper"),0) != 0 {
             let _ = Win.append(menu,0,43,wide("RustyFiles    Win+E"))
             let _ = Win.append(menu,0,62,wide(tx(english,"Вернуть Windows","Restore Windows")))
+        } else {
+            let _ = Win.append(menu,0,45,wide(tx(english,"Панель задач Windows","Toggle Windows taskbar")))
         }
     }
     let _ = Win.focus(hwnd)
@@ -566,7 +568,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
     let launcher = LaunchPanel {}
     if !probe { set_launch_keys(mut launcher.keys,hwnd,preferred.launcher,preferred.caps) }
     defer {
-        for id in [1u64,5,6,7,18,19,20,0x519] { let _ = Desk.stop_timer(hwnd,id) }
+        for id in [1u64,5,6,7,18,20,0x519] { let _ = Desk.stop_timer(hwnd,id) }
         if panel { let _ = Win.show(hwnd,0) }
     }
     let drop = if ready && panel && bookmarks { attach(hwnd) } else { 0 }
@@ -626,7 +628,6 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
     }
     let release_at = Desk.uptime_ms()+5000
     let queue_at = Desk.uptime_ms()+3000
-    let relay = TrayRelay {}
     let pressed = std.u64.MAX
     let press_twice = false
     let press_kind: u32 = 0
@@ -667,12 +668,6 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
             }
         }
         if e.hwnd == hwnd {
-            // UI Automation invokes a tray button once. A second invocation
-            // on WM_LBUTTONDBLCLK can immediately hide a toggle-style window.
-            if e.message == 0x203 && relay.started != 0 && !relay.right && Desk.uptime_ms()-relay.started < 550 {
-                let at = strip_hit(strip,rail_layout(strip,pins.len(),hover).camera.to_u64()-14,(e.lp & 65535)*100/opts.scale.to_u64())
-                if at >= 100 && at != std.u64.MAX && !strip.tray.is_empty() && strip.tray[(strip.tray_page+at-100)%strip.tray.len()].name == relay.name { continue }
-            }
             if e.message == 0x203 { e.message = 0x201 }
             if e.message == 0x206 { e.message = 0x204 }
             if e.message == 0x201 || e.message == 0x204 || e.message == 0x312 || e.message == 0x8062 ||
@@ -730,8 +725,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
             if overflow && picked > 0 {
                 let index = strip.tray_slots-1+(page-109).to_u64()*12+picked.to_u64()-1
                 if index < strip.tray.len() {
-                    end_relay(mut relay,hwnd)
-                    let feedback = tray_click(mut relay,strip,index,hwnd,anchor,e.y,right,false)
+                    let feedback = tray_click(strip,index,anchor,e.y,right,false)
                     paint(strip,hwnd,width,pins,opts.scale,hover,feedback)
                 }
                 continue
@@ -822,10 +816,6 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
         }
         if e.message == 0x113 && e.wp == 18 {
             if explorer && !hidden { sync_taskbar(mut taskbar) }
-            continue
-        }
-        if e.message == 0x113 && e.wp == 19 {
-            position_tray_menu(mut relay,hwnd)
             continue
         }
         if e.message == 0x8069 {
@@ -1184,7 +1174,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
                     if !open_menu(mut sheet,hwnd,center,109,false) { dismiss_menu(mut sheet) }
                     continue
                 }
-                let feedback = strip_action(mut strip,mut relay,hit_strip,hwnd,x,y,e.message == 0x205,press_twice)
+                let feedback = strip_action(mut strip,hit_strip,hwnd,x,y,e.message == 0x205,press_twice)
                 paint(strip,hwnd,width,pins,opts.scale,hover,feedback)
             }
             continue

@@ -9,7 +9,6 @@ priv struct Badge {
     pid: u64 = 0
     registration: Vec<u64> = []
     tray_label: str = ""
-    promoted: bool = false
 }
 priv struct Strip {
     native_slots: u64 = 0
@@ -24,7 +23,6 @@ priv struct Strip {
     tray_slots: u64 = 0
     hover: u64 = std.u64.MAX
 }
-priv struct Owner { name: str, hwnd: u64 }
 
 priv fn free_badges(items: Vec<Badge>) needs { Desk } {
     for entry in items { if entry.icon != 0 { let _ = Desk.destroy_icon(entry.icon) } }
@@ -79,89 +77,18 @@ priv fn reg_text(key: u64,field: str) -> str needs { Desk } {
     std.sys.utf16_slice_to_utf8(buf) ?? ""
 }
 
-priv fn registration_id(key: u64,name: str,owners: Vec<Owner>) -> Vec<u64> needs { Desk } {
-    let raw = reg_text(key,"IconGuid")
-    let rect = Bounds {}
-    if !raw.is_empty() {
-        let guid = Guid { a: 0 }
-        if Desk.parse_guid(wide(raw),mut guid) != 0 { return [] }
-        let id = Vec.filled<u64>(5,0)
-        id[0] = 40
-        id[2] = guid.a.to_u64() << 32
-        id[3] = guid.b.to_u64() | (guid.c << 32)
-        id[4] = guid.c >> 32
-        if Desk.icon_rect(id,mut rect) >= 0 { return move id }
-        return []
-    }
-    let size = Tick { value: 4 }
-    let uid = Tick {}
-    if Desk.reg_num(key,0,wide("UID"),16,0,mut uid,mut size) != 0 { return [] }
-    let low = std.text.lower(name)
-    for owner in owners {
-        if owner.name != low { continue }
-        let id: Vec<u64> = [40u64,owner.hwnd,uid.value,0,0]
-        if Desk.icon_rect(id,mut rect) >= 0 { return move id }
-    }
-    []
-}
-
-priv fn snapshot_icon(key: u64,mut bytes: Vec<u8>) -> u64 needs { Desk } {
-    let size = Tick { value: bytes.len() }
-    if Desk.reg_bytes(key,0,wide("IconSnapshot"),8,0,mut bytes.items.slice_mut(0,bytes.len()),mut size) != 0 { return 0 }
-    if size.value < 33 || size.value > bytes.len() || bytes[0] != 137 || bytes[1] != 80 || bytes[2] != 78 || bytes[3] != 71 { return 0 }
-    for i in [16u64,20] {
-        if bytes[i] != 0 || bytes[i+1] != 0 || bytes[i+2] > 1 { return 0 }
-    }
-    Desk.png_icon(bytes,size.value.to_u32(),1,0x30000,64,64,0)
-}
-
-priv fn scan_tray(owners: Vec<Owner>) -> Vec<Badge> needs { Desk } {
-    let out: Vec<Badge> = []
-    let root = Tick {}
-    if Desk.reg_open(0xffffffff80000001,wide("Control Panel\\NotifyIconSettings"),0,9,mut root) != 0 { return out }
-    defer { let _ = Desk.reg_close(root.value) }
-    let buf = Vec.filled<u16>(128,0)
-    let image = Vec.filled<u8>(131072,0)
-    for i in 0..2048 {
-        if Desk.reg_enum(root.value,i.to_u32(),mut buf.items.slice_mut(0,128),128) != 0 { break }
-        let key = Tick {}
-        if Desk.reg_open(root.value,buf,0,1,mut key) != 0 { continue }
-        let name = app_name(reg_text(key.value,"ExecutablePath"))
-        if !name.is_empty() && std.text.lower(name) != "leaf" {
-            let registration = registration_id(key.value,name,owners)
-            if registration.len() == 5 {
-                let duplicate = for item in out {
-                    if item.registration == registration { break true }
-                } else { false }
-                if !duplicate {
-                    let icon = snapshot_icon(key.value,mut image)
-                    let mark = Tick {}
-                    let size = Tick { value: 4 }
-                    let promoted = Desk.reg_num(key.value,0,wide("IsPromoted"),16,0,mut mark,mut size) == 0 && mark.value == 1
-                    out.push(Badge { name: name.clone(),icon,promoted,registration: move registration,tray_label: reg_text(key.value,"InitialTooltip").trim() })
-                }
-            }
-        }
-        let _ = Desk.reg_close(key.value)
-    }
-    out
-}
-
 priv fn refresh_strip(mut strip: Strip,opts: DeskOptions,icons: bool) needs { Desk, Win, std.Unsafe } {
-    let discover = icons && opts.tray_icons && strip.native_slots == 0
-    let owners: Vec<Owner> = []
     let tasks: Vec<Badge> = []
     let names: Map<u64,str> = Map.new<u64,str>()
     let seen: Set<u64> = Set.new<u64>()
-    let w = if opts.apps || discover { Desk.top_window(0) } else { 0u64 }
+    let w = if opts.apps { Desk.top_window(0) } else { 0u64 }
     while w != 0 && seen.len() < 4096 && seen.insert(w) {
         let current = w
         w = Desk.relative(current,2)
-        let task = opts.apps && task_window(current)
-        if !task && !discover { continue }
+        if !task_window(current) { continue }
         let pid = Tick {}
         if Desk.window_pid(current,mut pid) == 0 { continue }
-        if task && (!icons || strip.native_slots != 0) {
+        if !icons || strip.native_slots != 0 {
             let old = for i in 0..strip.tasks.len() {
                 if strip.tasks[i].window == current && strip.tasks[i].pid == pid.value && strip.tasks[i].icon != 0 { break i }
             } else { std.u64.MAX }
@@ -176,11 +103,10 @@ priv fn refresh_strip(mut strip: Strip,opts: DeskOptions,icons: bool) needs { De
         let name = app_name(path)
         // Protected windows may expose a title and an HICON but no process path.
         if name.is_empty() {
-            if task { tasks.push(Badge { name: "Окно",icon: task_icon(current,""),window: current,pid: pid.value }) }
+            tasks.push(Badge { name: "Окно",icon: task_icon(current,""),window: current,pid: pid.value })
             continue
         }
-        if discover { owners.push(Owner { name: std.text.lower(name),hwnd: current }) }
-        if task { tasks.push(Badge { name: name.clone(),icon: task_icon(current,path),window: current,pid: pid.value }) }
+        tasks.push(Badge { name: name.clone(),icon: task_icon(current,path),window: current,pid: pid.value })
     }
     // Enumerating in z-order is efficient, but letting it dictate layout would
     // move the clicked app under the pointer. Retain each surviving slot.
@@ -198,7 +124,7 @@ priv fn refresh_strip(mut strip: Strip,opts: DeskOptions,icons: bool) needs { De
     free_badges(strip.tasks)
     strip.tasks = move ordered
     if icons {
-        let fresh = if discover { scan_tray(owners) } else if opts.tray_icons { native_badges(strip.native_slots) } else { [] }
+        let fresh = if opts.tray_icons && strip.native_slots != 0 { native_badges(strip.native_slots) } else { [] }
         let stable: Vec<Badge> = []
         for prior in strip.tray {
             for i in 0..fresh.len() {

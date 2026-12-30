@@ -3,7 +3,7 @@ namespace leaf
 // Blood 0.0.25 groups timed Process.run descendants into a kill-on-close
 // job. The trial must never take applications launched by the user with it.
 // Hold only the experimental child's own handle, never reopen a PID.
-priv fn watch_shell(exe: str,seconds: u64,probe: bool,desktop: str) -> u8 needs { Desk,Win,Ole,std.Unsafe } {
+priv fn watch_shell(exe: str,seconds: u64,probe: bool,desktop: str,pause_services: bool) -> u8 needs { Desk,Win,Ole,std.Unsafe } {
     let isolated = !desktop.is_empty()
     let managed = seconds == 0 && !probe && !isolated
     let args = if probe { "--test-standalone-shell" } else { "--standalone-shell $seconds" }
@@ -40,7 +40,7 @@ priv fn watch_shell(exe: str,seconds: u64,probe: bool,desktop: str) -> u8 needs 
             if owns_shell(h,owner) && native_owner(bar,owner) && Desk.visible(h.wall) != 0 {
                 if !ready && Desk.visible(bar) != 0 && responds(bar) && responds(h.tray) {
                     ready = true
-                    if managed {
+                    if managed && pause_services {
                         let _ = Desk.terminal(0,wide("runas"),wide(exe),wide("--guard-shell-services $owner"),0,0)
                     }
                 }
@@ -81,7 +81,7 @@ priv fn isolated_shell() -> u8 needs { Win,Desk,Ole,std.Unsafe,std.sys.Env,std.s
     if old == 0 || Desk.set_desktop(desktop) == 0 { return 81 }
     defer { let _ = Desk.set_desktop(old) }
     if shell_busy() { return 82 }
-    let code = watch_shell(std.sys.Process.self_path() ?? "",seconds,false,name)
+    let code = watch_shell(std.sys.Process.self_path() ?? "",seconds,false,name,false)
     if code != 0 { return code }
     if shell_busy() || Desk.by_class(wide("LeafWallpaper"),0) != 0 { return 78 }
     0
@@ -106,7 +106,7 @@ priv fn explorer_ready(explorer: str) -> bool needs { Desk,Win } {
 // Run in a separate Blood process. Only this process requests
 // Explorer's exit. It stays alive while the experimental bar runs, including
 // its startup, and restores the previous shell even if the bar crashes.
-priv fn try_shell(managed: bool) -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Clock } {
+priv fn try_shell(managed: bool,pause_services: bool) -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Clock } {
     let seconds = if managed { 0u64 } else { std.num.parse_u64(std.sys.Env.arg(1) ?? "") ?? 0 }
     let root = std.sys.Env.var("SystemRoot") ?? ""
     let exe = std.sys.Process.self_path() ?? ""
@@ -152,7 +152,7 @@ priv fn try_shell(managed: bool) -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,s
         // Give Winlogon time to restart Explorer before claiming the tray.
         if waited == 0 {
             std.sys.Clock.sleep(std.time.millis(1800))
-            if !shell_busy() { result = watch_shell(exe,seconds,false,"") }
+            if !shell_busy() { result = watch_shell(exe,seconds,false,"",pause_services) }
         }
     }
     // Never launch a duplicate Explorer as long as the old process lives.

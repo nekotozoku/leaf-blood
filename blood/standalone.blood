@@ -172,6 +172,29 @@ priv fn test_wall_order(wall: u64,client: u64) -> bool needs { Win,Desk } {
     false
 }
 
+// A non-launchable fixture leaves an error notice only when run_app is reached.
+// Never dispatch a real shortcut or modify the user's launcher history.
+priv fn test_launch_click() -> bool needs { Desk,Win,Ole,std.Unsafe,std.sys.Fs,std.sys.Env } {
+    let window = Win.create(0,wide("STATIC"),wide("Leaf launcher test"),0x8000030e,0,0,606,510,0,0,0,0)
+    if window == 0 { return false }
+    let p = LaunchPanel { shell: window,scale: 125 }
+    defer launch_hide(mut p,false)
+    let link = AppLink { title: "Test",target: "invalid" }
+    p.shelf.pins.push(link.clone())
+    p.data.push(app_entry(link))
+    p.hits.push(AppHit { id: 0,score: 1 })
+    for y in [145u64,245,130] {
+        if y == 130 { p.query = "Test" }
+        let point = 80u64 | ((y*125/100)<<16)
+        p.notice = ""
+        launch_event(mut p,Event { hwnd: window,message: 0x201,wp: 1,lp: point })
+        if !p.notice.is_empty() { return false }
+        launch_event(mut p,Event { hwnd: window,message: 0x202,lp: point })
+        if p.notice.is_empty() || p.pressed != std.u64.MAX { return false }
+    }
+    true
+}
+
 // Create a non-input desktop. Never switch the user's display or send a
 // test icon to their real taskbar. Exercise shell32's actual wire layout.
 priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
@@ -193,6 +216,7 @@ priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.
     if hwnd == 0 { return 84 }
     defer { let _ = Win.close(hwnd) }
     if !test_wall_order(host.wall,hwnd) { return 111 }
+    if !test_launch_click() { return 112 }
     if !tray(hwnd,0) { return 85 }
     let strip = Strip { native_slots: host.slots }
     defer free_badges(strip.tray)
@@ -200,16 +224,22 @@ priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.
     if native_packet(host.slots,0,0) || native_packet(host.slots,host.slots,24) { return 101 }
     refresh_strip(mut strip,opts,true)
     if strip.tray.len() != 1 || !strip.tray[0].tray_label.starts_with("Leaf") { return 86 }
-    let relay = TrayRelay {}
     strip.tray_slots = 1
     native_layout(strip,-300,10,51,150)
     let box = Bounds {}
     if Desk.icon_rect([40u64,hwnd,1,0,0],mut box) != 0 || box.left != -210 || box.top != 31 ||
         box.right != -168 || box.bottom != 73 { return 107 }
-    if !tray_click(mut relay,strip,0,hwnd,0,0,false,false).is_empty() { return 87 }
+    if !tray_click(strip,0,0,0,false,false).is_empty() { return 87 }
     let e = Event {}
     for expected in [0x201u64,0x202] {
         if Desk.peek_event(mut e,hwnd,0x8062,0x8062,1) == 0 || e.lp != expected || e.wp != 1 { return 88 }
+    }
+    // Captions and executable names are display-only, even for legacy clients.
+    strip.tray[0].name = ""
+    strip.tray[0].tray_label = ""
+    if !tray_click(strip,0,0,0,true,false).is_empty() { return 113 }
+    for expected in [0x204u64,0x205] {
+        if Desk.peek_event(mut e,hwnd,0x8062,0x8062,1) == 0 || e.lp != expected || e.wp != 1 { return 114 }
     }
     if !native_click(host.slots,strip.tray[0],0,0,false,true) { return 108 }
     for expected in [0x203u64,0x202] {

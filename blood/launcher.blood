@@ -27,6 +27,7 @@ priv struct LaunchPanel {
     top: u64 = 0
     first: u64 = 0
     pressed: u64 = std.u64.MAX
+    pressed_target: str = ""
     hover: u64 = std.u64.MAX
     tile: bool = false
     opened: u64 = 0
@@ -49,6 +50,11 @@ priv fn app_entry(link: AppLink) -> AppEntry {
         if !part.is_empty() { initials.push(part[0..part.next_grapheme(0)]) }
     }
     AppEntry { link: link.clone(),name: move name,words: move words,initials: move initials }
+}
+
+priv fn explorer_link(target: str) -> bool {
+    let path = std.text.lower(target)
+    path == "shell:appsfolder\\microsoft.windows.explorer" || path.ends_with("\\explorer.exe")
 }
 
 priv fn app_weight(row: AppEntry,q: str,fuzzy: bool) -> u64 {
@@ -160,7 +166,7 @@ priv fn load_programs(mut p: LaunchPanel) needs { std.sys.Env,std.sys.Fs } {
     if standalone { data.push(app_entry(AppLink { title: "RustyFiles",target: rusty_path() })) }
     for row in index.rows {
         if standalone && (std.text.lower(row.title) == "rustyfiles" || std.text.lower(row.title) == "file explorer" ||
-            std.text.lower(row.title) == "проводник" || std.text.lower(row.target).ends_with("\\explorer.exe")) { continue }
+            std.text.lower(row.title) == "проводник" || explorer_link(row.target)) { continue }
         if app_local(row.target) || row.target.starts_with("shell:AppsFolder\\") { data.push(app_entry(row)) }
     }
     if saved.is_empty() && !data.is_empty() {
