@@ -27,6 +27,32 @@ priv fn position_wall(hwnd: u64) -> bool needs { Win,Desk } {
     Win.move_bar(hwnd,1,Desk.metric(76),Desk.metric(77),Desk.metric(78),Desk.metric(79),0x50) != 0
 }
 
+// Paint the packaged artwork directly, even when Explorer has never started.
+// Keep the composited window, but release the full-size bitmap after painting.
+priv fn paint_leaf_wall(hwnd: u64,dc: u64) -> bool needs { Win,Desk,std.sys.Process } {
+    let box = Bounds {}
+    if Win.client(hwnd,mut box) == 0 || box.right <= 0 || box.bottom <= 0 { return false }
+    let size = Tick {}
+    let art = decode_shot(leaf_wall_path().replace("/","\\"),mut size)
+    if art == 0 { return false }
+    defer { let _ = Win.delete(art) }
+    let src = Win.buffer(dc)
+    if src == 0 { return false }
+    defer { let _ = Win.free_dc(src) }
+    let old = Win.select(src,art)
+    if old == 0 { return false }
+    defer { let _ = Win.select(src,old) }
+    // Center crop to cover the virtual screen without distorting the image.
+    let w = box.right.to_u64()
+    let h = box.bottom.to_u64()
+    let iw = size.value & 0xffff
+    let ih = size.value >> 16
+    let sw = if iw*h > ih*w { (ih*w+h-1)/h } else { iw }
+    let sh = if iw*h > ih*w { ih } else { (iw*h+w-1)/w }
+    let _ = Desk.stretch_mode(dc,4)
+    Desk.resize_bitmap(dc,0,0,box.right,box.bottom,src,((iw-sw)/2).to_i32(),((ih-sh)/2).to_i32(),sw.to_i32(),sh.to_i32(),0xcc0020) != 0
+}
+
 @target(os: "windows")
 @c_fn("leaf_ShellEvents")
 pub fn shell_events(hwnd: u64,msg: u32,wp: u64,lp: u64,id: u64,data: u64) -> u64 {
@@ -39,14 +65,19 @@ pub fn shell_events(hwnd: u64,msg: u32,wp: u64,lp: u64,id: u64,data: u64) -> u64
             return 1
         }
         if id == 2 {
-            if msg == 0x7e { let _moved = position_wall(hwnd) }
-            if msg == 0x1a || msg == 0x7e { let _ = Desk.redraw(hwnd,0,0,1) }
+            if msg == 0x7e {
+                let _moved = position_wall(hwnd)
+                let _ = Desk.redraw(hwnd,0,0,1)
+            }
             if msg == 0x14 { return 1 }
             if msg == 15 {
                 let paint = Vec.filled<u64>(10,0)
                 let dc = Desk.begin_wall(hwnd,mut paint.items.slice_mut(0,10))
                 if dc != 0 {
-                    if Desk.paint_wall(dc) == 0 {
+                    let painted = provide { std.sys.Host } { paint_leaf_wall(hwnd,dc) }
+                    if painted {
+                        let _ = Win.set_request(hwnd,wide("LeafWallpaperPainted"),1)
+                    } else if Desk.paint_wall(dc) == 0 {
                         let box = Bounds {}
                         let _ = Win.client(hwnd,mut box)
                         let _ = Win.fill(dc,box,Desk.stock(4))
@@ -126,7 +157,8 @@ priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.
     defer stop_shell(host)
     if !start_shell(mut host) { return 82 }
     if !shell_busy() || Desk.visible(host.wall) == 0 || Desk.by_class(wide("Shell_TrayWnd"),0) != host.tray { return 83 }
-    let _ = Desk.redraw(host.wall,0,0,0x101)
+    let _ = Win.take_request(host.wall,wide("LeafWallpaperPainted"))
+    if Desk.redraw(host.wall,0,0,0x101) == 0 || Win.take_request(host.wall,wide("LeafWallpaperPainted")) != 1 { return 106 }
     let hwnd = Win.create(0,wide("STATIC"),wide("Leaf Test Client"),0x80000000,0,0,1,1,0,0,0,0)
     if hwnd == 0 { return 84 }
     defer { let _ = Win.close(hwnd) }
