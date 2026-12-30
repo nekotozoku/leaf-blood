@@ -270,6 +270,23 @@ priv fn test_bar_tray() -> bool needs { Desk,Win,Ole,std.Unsafe } {
     true
 }
 
+// Exercise the real class lookup and visibility flags on the test desktop.
+priv fn test_shell_blockers(pid: u64) -> bool needs { Desk,Win,Ole,TrayApi,std.Unsafe } {
+    if !register_shell_class("OperationStatusWindow") { return false }
+    let progress = Win.create(0x08000080,wide("OperationStatusWindow"),wide("Test progress"),0x80000000,0,0,120,80,0,0,Win.module(0),0)
+    if progress == 0 { return false }
+    defer { let _ = Win.close(progress) }
+    if shell_blocker(pid,false) != 0 || shell_blocker(pid,true) != 83 { return false }
+    let _ = Win.show(progress,4)
+    if shell_blocker(pid,false) != 83 { return false }
+    let _ = Win.show(progress,0)
+    if shell_blocker(pid,false) != 0 { return false }
+    let editor = Win.create(0,wide("STATIC"),wide("Bookmark · Leaf"),0x80000000,0,0,1,1,0,0,0,0)
+    if editor == 0 { return false }
+    defer { let _ = Win.close(editor) }
+    shell_blocker(pid,false) == 80
+}
+
 // Create a non-input desktop. Never switch the user's display or send a
 // test icon to their real taskbar. Exercise shell32's actual wire layout.
 priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
@@ -283,6 +300,7 @@ priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.
     defer { let _ = Desk.set_desktop(old) }
     let host = ShellHost {}
     defer stop_shell(host)
+    if !test_shell_blockers(pid.to_u64()) { return 116 }
     if !test_bar_tray() { return 115 }
     if !start_shell(mut host) { return 82 }
     if !shell_busy() || Desk.visible(host.wall) == 0 || Desk.by_class(wide("Shell_TrayWnd"),0) != host.tray { return 83 }

@@ -109,24 +109,36 @@ priv fn empty_island(cls: str,r: Bounds) -> bool {
     cls == "XamlExplorerHostIslandWindow_WASDK" && (r.left == r.right || r.top == r.bottom)
 }
 
-priv fn explorer_windows_clear(pid: u64,exiting: bool) -> bool needs { Desk,Win,TrayApi } {
-    if Desk.by_class(wide("CabinetWClass"),0) != 0 { return false }
+// Explorer can keep its progress host hidden after the last transfer.
+// Ignore that host only when asking Explorer to exit normally. Its presence
+// still vetoes forced termination, even if the window has become hidden.
+priv fn explorer_window_blocker(cls: str,visible: bool,exiting: bool) -> u8 {
+    if cls == "#32770" { return 82 }
+    if cls == "OperationStatusWindow" && (visible || exiting) { return 83 }
+    0
+}
+
+priv fn shell_blocker(pid: u64,exiting: bool) -> u8 needs { Desk,Win,TrayApi } {
+    if Win.find(0,wide("Bookmark · Leaf")) != 0 { return 80 }
+    if Desk.by_class(wide("CabinetWClass"),0) != 0 { return 81 }
     let w = Desk.top_window(0)
     for _n in 0..4096 {
-        if w == 0 { return true }
+        if w == 0 { return 0 }
         if native_owner(w,pid) {
             let buf = Vec.filled<u16>(128,0)
-            if TrayApi.popup_class(w,mut buf.items.slice_mut(0,128),128) == 0 { return false }
+            if TrayApi.popup_class(w,mut buf.items.slice_mut(0,128),128) == 0 { return 84 }
             let cls = std.sys.utf16_slice_to_utf8(buf) ?? ""
-            if cls == "#32770" || cls == "OperationStatusWindow" { return false }
-            if exiting && Desk.visible(w) != 0 && !(cls == "Xaml_WindowedPopupClass" && Desk.hung(w) != 0) {
+            let visible = Desk.visible(w) != 0
+            let reason = explorer_window_blocker(cls,visible,exiting)
+            if reason != 0 { return reason }
+            if exiting && visible && !(cls == "Xaml_WindowedPopupClass" && Desk.hung(w) != 0) {
                 let bounds = Bounds {}
-                if Desk.rect(w,mut bounds) == 0 || !empty_island(cls,bounds) { return false }
+                if Desk.rect(w,mut bounds) == 0 || !empty_island(cls,bounds) { return 84 }
             }
         }
         w = Desk.relative(w,2)
     }
-    false
+    84
 }
 
 // Windows 11 can leave a hidden, hung Shell_TrayWnd after Progman has
@@ -134,7 +146,7 @@ priv fn explorer_windows_clear(pid: u64,exiting: bool) -> bool needs { Desk,Win,
 priv fn stalled_explorer(tray: u64,pid: u64) -> bool needs { Desk,Win,TrayApi } {
     auto_restart_off() && native_owner(tray,pid) && Desk.hung(tray) != 0 && Desk.visible(tray) == 0 &&
         Desk.by_class(wide("Shell_TrayWnd"),0) == tray && Desk.by_class(wide("Progman"),0) == 0 &&
-        explorer_windows_clear(pid,true)
+        shell_blocker(pid,true) == 0
 }
 
 priv fn mode_action(mut s: State,click: bool) needs { Desk,Win,std.sys.Fs,std.sys.Env,std.sys.Process } {
@@ -159,6 +171,16 @@ priv fn mode_action(mut s: State,click: bool) needs { Desk,Win,std.sys.Fs,std.sy
     if !detached(cmd) { s.settings_bar.message = tx(en,"Не удалось запустить режим","Could not start the shell"); return }
     s.settings_bar.message = ""
     s.shell_busy = true
+}
+
+test "hidden progress only permits a graceful Explorer exit" {
+    assert explorer_window_blocker("OperationStatusWindow",false,false) == 0
+    assert explorer_window_blocker("OperationStatusWindow",false,true) == 83
+    for exiting in [false,true] {
+        assert explorer_window_blocker("OperationStatusWindow",true,exiting) == 83
+        assert explorer_window_blocker("#32770",false,exiting) == 82
+        assert explorer_window_blocker("#32770",true,exiting) == 82
+    }
 }
 
 test "only a zero-area XAML island is safe to ignore on Explorer shutdown" {

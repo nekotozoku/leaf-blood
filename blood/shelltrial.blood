@@ -103,10 +103,13 @@ priv fn explorer_ready(explorer: str) -> bool needs { Desk,Win } {
         responds(tray) && responds(desktop)
 }
 
+priv enum ShellRequest { Timed,Managed,Check }
+
 // Run in a separate Blood process. Only this process requests
 // Explorer's exit. It stays alive while the experimental bar runs, including
 // its startup, and restores the previous shell even if the bar crashes.
-priv fn try_shell(managed: bool) -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Clock } {
+priv fn try_shell(request: ShellRequest) -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Clock } {
+    let managed = !(request is .Timed)
     let seconds = if managed { 0u64 } else { std.num.parse_u64(std.sys.Env.arg(1) ?? "") ?? 0 }
     let root = std.sys.Env.var("SystemRoot") ?? ""
     let exe = std.sys.Process.self_path() ?? ""
@@ -131,13 +134,15 @@ priv fn try_shell(managed: bool) -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,s
         previous = process_path(panel.value.to_u32()).replace("\\","/")
         if std.text.lower(previous) != std.text.lower(exe.replace("\\","/")) && std.text.lower(previous) != std.text.lower(installed_leaf()) { return 67 }
     }
-    if (!managed && (bar != update_window("Leaf Blood Bar") || Win.find(0,wide("Leaf Bar · Blood")) != 0)) ||
-        Win.find(0,wide("Bookmark · Leaf")) != 0 || !explorer_windows_clear(pid.value,false) { return 67 }
+    if !managed && (bar != update_window("Leaf Blood Bar") || Win.find(0,wide("Leaf Bar · Blood")) != 0) { return 67 }
+    let blocker = shell_blocker(pid.value,false)
+    if blocker != 0 || request is .Check { return blocker }
     if !close_for_release(bar) { return 68 }
-    // Always ask Explorer to save its state before leaving the desktop.
-    let result: u8 = 69
-    if native_owner(tray,pid.value) && Desk.by_class(wide("CabinetWClass"),0) == 0 &&
-        Win.post(tray,0x5b4,0,0) != 0 {
+    // A folder or transfer may have opened while the bar was closing.
+    // Fall through to recovery so the regular bar comes back in that case.
+    let result = shell_blocker(pid.value,false)
+    if result == 0 && native_owner(tray,pid.value) && Win.post(tray,0x5b4,0,0) != 0 {
+        result = 69
         let waited = Desk.wait_event(process,if managed { 15000 } else { 150000 })
         if managed && waited == 258 {
             for _i in 0..15 {
@@ -154,7 +159,7 @@ priv fn try_shell(managed: bool) -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,s
             std.sys.Clock.sleep(std.time.millis(1800))
             if !shell_busy() { result = watch_shell(exe,seconds,false,"") }
         }
-    }
+    } else if result == 0 { result = 69 }
     // Never launch a duplicate Explorer as long as the old process lives.
     // If Windows has already restarted it, wait for the new shell to respond.
     let recovery = Desk.uptime_ms()

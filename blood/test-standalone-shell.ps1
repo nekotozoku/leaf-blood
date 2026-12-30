@@ -141,7 +141,7 @@ if ($trial.ExitCode) {
     $reason = switch ($trial.ExitCode) {
         65 { 'Another trial is running.' }
         66 { 'Explorer is unavailable.' }
-        67 { 'Close Leaf workspace windows and Explorer folders first.' }
+        67 { 'Close Leaf workspace windows and verify the running bar is the installed copy.' }
         68 { 'The installed bar could not close cleanly.' }
         69 { 'Explorer did not exit cleanly or restarted.' }
         70 { 'The trial process failed or exceeded its deadline.' }
@@ -149,6 +149,11 @@ if ($trial.ExitCode) {
         75 { 'The original Leaf bar could not restart.' }
         76 { 'Shell ownership changed. The trial ended early.' }
         77 { 'The test panel did not reach a responsive state.' }
+        80 { 'Finish adding the bookmark in Leaf.' }
+        81 { 'Close Explorer folder windows.' }
+        82 { 'Close the Explorer dialog.' }
+        83 { 'Wait for the Explorer file operation to finish.' }
+        84 { 'Could not inspect Explorer windows. Try again.' }
         default { 'Trial failed.' }
     }
     throw "$reason ($($trial.ExitCode))"

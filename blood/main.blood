@@ -1557,13 +1557,19 @@ pub fn main() -> u8 {
         if mode == "--audit" { return audit_file(std.sys.Env.arg(1) ?? "") }
         if std.os.target() is .Windows {
             provide { std.Unsafe } { provide { Win, Ole, Desk, TrayApi } {
-                if mode == "--try-standalone-shell" { return try_shell(false) }
+                if mode == "--try-standalone-shell" { return try_shell(.Timed) }
+                if mode == "--check-shell-mode" { return try_shell(.Check) }
                 if mode == "--guard-shell-services" { return guard_services() }
                 if mode == "--shell-mode" {
                     let _ = Win.env(wide("LEAF_STANDALONE"),wide(""))
-                    let result = try_shell(true)
+                    let result = try_shell(.Managed)
                     if result == 71 { shell_notice("Explorer не отвечает. Откройте Диспетчер задач (Ctrl+Shift+Esc) и перезапустите Проводник.") }
-                    else if result == 67 { shell_notice("Закройте окна Проводника и добавления закладок, затем повторите попытку.") }
+                    else if result == 67 { shell_notice("Не удалось проверить запущенную панель Leaf. Перезапустите её из установленной версии.") }
+                    else if result == 80 { shell_notice("Завершите добавление закладки в Leaf и повторите попытку.") }
+                    else if result == 81 { shell_notice("Закройте окна папок Проводника и повторите попытку.") }
+                    else if result == 82 { shell_notice("Закройте диалоговое окно Проводника и повторите попытку.") }
+                    else if result == 83 { shell_notice("Дождитесь завершения файловой операции в Проводнике и повторите попытку.") }
+                    else if result == 84 { shell_notice("Не удалось проверить окна Проводника. Повторите попытку.") }
                     else if result != 0 && result != 65 && result != 76 { shell_notice("Не удалось переключить оболочку. Код $result") }
                     return result
                 }
