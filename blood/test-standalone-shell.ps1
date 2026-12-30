@@ -1,11 +1,12 @@
 # Without -Live only a non-input desktop is used. No changes to login,
-# startup tasks, services or policies. Run from a non-elevated session.
+# startup tasks or policies. Only -Minimal requests a timed service trial.
 [CmdletBinding()]
 param(
     [switch]$Live,
     [switch]$Isolated,
     [ValidateRange(15,1800)][int]$Seconds = 120,
     [switch]$Trim,
+    [switch]$Minimal,
     [switch]$Build
 )
 $ErrorActionPreference = 'Stop'
@@ -13,6 +14,7 @@ $folder = Join-Path $PSScriptRoot 'dist\standalone'
 $exe = Join-Path $folder 'Leaf.exe'
 if ($Isolated -and $Live) { throw 'Choose either -Isolated or -Live.' }
 if ($Trim -and !$Live) { throw '-Trim requires -Live.' }
+if ($Minimal -and (!$Live -or $Seconds -lt 90)) { throw '-Minimal requires -Live and at least 90 seconds.' }
 if ($Build) {
     Push-Location $PSScriptRoot
     try {
@@ -129,6 +131,10 @@ if ($bar) {
         }
     }
     Write-Output "Leaf PID $($bar.Id). Win opens the launcher. Win+E opens RustyFiles."
+    if ($Minimal -and !$bar.HasExited -and !$trial.HasExited) {
+        try { & "$PSScriptRoot\test-minimal-windows.ps1" -Live | Format-List }
+        catch { Write-Warning "Service trial failed. $_"; $trial.WaitForExit(); throw }
+    }
 }
 $trial.WaitForExit()
 if ($trial.ExitCode) {
