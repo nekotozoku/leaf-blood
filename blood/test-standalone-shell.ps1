@@ -34,7 +34,7 @@ if (!$test.WaitForExit(15000)) {
     throw 'Isolated shell test timed out.'
 }
 if ($test.ExitCode) { throw "Isolated shell test failed ($($test.ExitCode))." }
-Write-Output 'PASS  Isolated desktop, wallpaper, tray, legacy and v4 callbacks, panel shutdown.'
+Write-Output 'PASS  Isolated desktop, wallpaper clicks and stacking, tray, legacy and v4 callbacks, panel shutdown.'
 if (!$Live -and !$Isolated) { return }
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()

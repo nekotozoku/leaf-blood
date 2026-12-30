@@ -296,9 +296,8 @@ priv fn full_cover(box: Bounds, screen: Bounds) -> bool {
     box.left <= screen.left && box.top <= screen.top && box.right >= screen.right && box.bottom >= screen.bottom
 }
 
-priv fn fullscreen(screen: Screen) -> bool needs { Desk, Win } {
-    let app = Desk.front()
-    if app == 0 || app == Desk.by_class(wide("Progman"),0) || app == Desk.by_class(wide("WorkerW"),0) { return false }
+priv fn fullscreen_window(screen: Screen,app: u64,wall: u64) -> bool needs { Desk, Win } {
+    if app == 0 || app == wall || app == Desk.by_class(wide("Progman"),0) || app == Desk.by_class(wide("WorkerW"),0) { return false }
     if Win.get_attr(app,-16) & 0x00c00000 != 0 { return false }
     let b = Bounds {}
     Desk.rect(app,mut b) != 0 && full_cover(b,screen.bounds)

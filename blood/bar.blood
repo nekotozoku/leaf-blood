@@ -716,7 +716,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
                 app_tips(mut launcher)
                 continue
             }
-            if e.hwnd == hwnd && (e.message == 0x201 || e.message == 0x204 || e.message == 0x312) { launch_hide(mut launcher,false) }
+            if (e.hwnd == hwnd || (standalone && e.hwnd == host.wall)) && (e.message == 0x201 || e.message == 0x204 || e.message == 0x312) { launch_hide(mut launcher,false) }
         }
         let picked: u32 = 0
         let target_id: u64 = 0
@@ -1093,7 +1093,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
                 preferred = fresh
             }
             opts = options_at(preferred,location.value,screen)
-            let hide = !probe && opts.auto_hide && fullscreen(screen)
+            let hide = !probe && opts.auto_hide && fullscreen_window(screen,Desk.front(),host.wall)
             if hide != covered {
                 hide_rail_tip(hwnd,mut tip)
                 covered = hide

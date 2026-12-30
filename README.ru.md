@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.16 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
+  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.17 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
 </p>
 
 <p align="center">
@@ -18,9 +18,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.16/Leaf-Blood-0.9.16-win-x64.msi"><strong>Установщик Windows</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.16/Leaf-Blood-0.9.16-win-x64.zip">Архив ZIP</a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.16/Leaf-Blood-0.9.16-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.17/Leaf-Blood-0.9.17-win-x64.msi"><strong>Установщик Windows</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.17/Leaf-Blood-0.9.17-win-x64.zip">Архив ZIP</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.17/Leaf-Blood-0.9.17-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
   <a href="https://github.com/nekotozoku/leaf-blood/releases/latest">Все релизы</a>
   <br><sub>Версия для macOS в разработке</sub>
 </p>
@@ -39,7 +39,7 @@ https://github.com/user-attachments/assets/7317b3e4-82f8-47f0-88de-5670d42adfbd
 
 ## Первая минута
 
-1. **Запустите Leaf.** Установите `Leaf-Blood-0.9.16-win-x64.msi` для своей учётной записи или полностью распакуйте ZIP и откройте `Leaf.exe`. Сборки используют общий профиль. Перед установкой сверьте SHA-256. У сборок пока нет подписи Windows Authenticode. [Сборка из исходников](docs/blood/BUILD.md) · [Обновление](docs/blood/RELEASE-0.9.16.en.md#upgrade)
+1. **Запустите Leaf.** Установите `Leaf-Blood-0.9.17-win-x64.msi` для своей учётной записи или полностью распакуйте ZIP и откройте `Leaf.exe`. Сборки используют общий профиль. Перед установкой сверьте SHA-256. У сборок пока нет подписи Windows Authenticode. [Сборка из исходников](docs/blood/BUILD.md) · [Обновление](docs/blood/RELEASE-0.9.17.en.md#upgrade)
 2. **Закрепите сайт.** Перетащите адрес на панель. Откройте библиотеку по значку Leaf и нажмите на значок закладки в строке сайта. Перетаскивайте значки, чтобы менять их порядок. Если снять сайт с панели, он останется в библиотеке.
 3. **Настройте запуск.** Нажмите `F7` и откройте «Общие». Чтобы запускать Leaf при входе, включите «Автозагрузка с Windows» и нажмите «Применить». В разделе **Leaf Bar** выберите инструменты, число видимых значков трея и режим панели задач Windows.
 
@@ -193,7 +193,7 @@ Leaf отрисовывает видимые строки и загружает 
 
 **Версия для macOS в разработке.** Сейчас доступна сборка для Windows 11 x64. Интеграции с Safari и Dock на Apple Silicon ещё требуют проверки на Mac.
 
-[Сборка](docs/blood/BUILD.md) · [Что нового в 0.9.16](docs/blood/RELEASE-0.9.16.en.md)
+[Сборка](docs/blood/BUILD.md) · [Что нового в 0.9.17](docs/blood/RELEASE-0.9.17.en.md)
 
 ## Лицензия
 

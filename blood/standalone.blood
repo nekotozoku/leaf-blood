@@ -67,6 +67,13 @@ pub fn shell_events(hwnd: u64,msg: u32,wp: u64,lp: u64,id: u64,data: u64) -> u64
             return 1
         }
         if id == 2 {
+            // Keep mouse clicks available for dismissing Leaf menus, but never
+            // activate the wallpaper or raise it above application windows.
+            if msg == 0x21 { return 3 } // WM_MOUSEACTIVATE -> MA_NOACTIVATE
+            if msg == 0x46 && lp != 0 && word(lp,0) == hwnd {
+                // WM_WINDOWPOSCHANGING: WINDOWPOS.hwndInsertAfter (Win64).
+                put(lp,1,1) // HWND_BOTTOM, ignored with SWP_NOZORDER
+            }
             if msg == 0x7e {
                 let _moved = position_wall(hwnd)
                 let _ = Desk.redraw(hwnd,0,0,1)
@@ -145,6 +152,26 @@ priv fn open_files(hwnd: u64,dir: str) -> bool needs { Win,std.sys.Env,std.sys.P
     detached(cmd)
 }
 
+priv fn test_wall_order(wall: u64,client: u64) -> bool needs { Win,Desk } {
+    let _ = Win.show(client,4)
+    defer { let _ = Win.show(client,0) }
+    for button in [0x201u64,0x204,0x207] {
+        if Win.signal(wall,0x21,wall,(button << 16) | 1) != 3 { return false }
+        let _ = Win.signal(wall,button.to_u32(),0,0x200020)
+        let _ = Win.signal(wall,(button+1).to_u32(),0,0x200020)
+    }
+    // Explicitly try to raise the background above a normal application.
+    if Win.move_bar(wall,0,0,0,0,0,0x13) == 0 { return false }
+    if fullscreen_window(screen_at(0),wall,wall) { return false }
+    let w = Desk.relative(client,2)
+    for _i in 0..256 {
+        if w == wall { return true }
+        if w == 0 { return false }
+        w = Desk.relative(w,2)
+    }
+    false
+}
+
 // Create a non-input desktop. Never switch the user's display or send a
 // test icon to their real taskbar. Exercise shell32's actual wire layout.
 priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
@@ -165,6 +192,7 @@ priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.
     let hwnd = Win.create(0,wide("STATIC"),wide("Leaf Test Client"),0x80000000,0,0,1,1,0,0,0,0)
     if hwnd == 0 { return 84 }
     defer { let _ = Win.close(hwnd) }
+    if !test_wall_order(host.wall,hwnd) { return 111 }
     if !tray(hwnd,0) { return 85 }
     let strip = Strip { native_slots: host.slots }
     defer free_badges(strip.tray)
