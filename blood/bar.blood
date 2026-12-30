@@ -225,7 +225,7 @@ priv fn rail_frame(hwnd: u64,strip: Strip,alerts: u32) -> RailFrame needs { Win,
     move frame
 }
 
-priv fn paint(strip: Strip,hwnd: u64, width: i32, pins: Vec<Link>, scale: u32, hover: Hover, note: str) needs { Win, Desk, std.sys.Clock } {
+priv fn paint(strip: Strip,hwnd: u64, width: i32, pins: Vec<Link>, scale: u32, hover: Hover, note: str) needs { Win, Desk, std.sys.Clock,std.Unsafe } {
     let desktop = Win.get_dc(0)
     let dc = Win.buffer(desktop)
     // Rasterize the entire strip at double resolution, including HICON
@@ -288,6 +288,13 @@ priv fn paint(strip: Strip,hwnd: u64, width: i32, pins: Vec<Link>, scale: u32, h
     if copied == 0 { let _ = Win.delete(img); return }
     let old = Win.signal(hwnd, 0x172, 0, img)
     if old != 0 { let _ = Win.delete(old) }
+    if strip.native_slots != 0 && !strip.tray.is_empty() {
+        let bar = Bounds {}
+        if Desk.rect(hwnd,mut bar) != 0 {
+            let grid = rail_layout(strip,pins.len(),hover)
+            native_layout(strip,bar.left,bar.top,grid.tray,scale)
+        }
+    }
 }
 
 priv fn rail_content(dc: u64,face: u64,strip: Strip,width: i32,pins: Vec<Link>,hover: Hover,note: str) needs { Win,Desk,std.sys.Clock } {
@@ -621,6 +628,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
     let queue_at = Desk.uptime_ms()+3000
     let relay = TrayRelay {}
     let pressed = std.u64.MAX
+    let press_twice = false
     let press_kind: u32 = 0
     let binding: i32 = 0
     let bound = probe || !keys || !diary || bind_shortcut(hwnd,mut binding,opts)
@@ -648,6 +656,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
     defer hide_rail_tip(hwnd,mut tip)
     let e = Event {}
     while Win.exists(hwnd) != 0 && Win.get(mut e, 0, 0, 0) > 0 {
+        let double_button = e.message == 0x203 || e.message == 0x206
         if standalone && e.hwnd == hwnd {
             if e.message == 0x312 && e.wp == 0x518 { shell_task(43); continue }
             if e.message == 0x312 && e.wp == 0x519 { let _ = Win.shell(hwnd,0,wide("ms-settings:"),0,0,1); continue }
@@ -722,7 +731,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
                 let index = strip.tray_slots-1+(page-109).to_u64()*12+picked.to_u64()-1
                 if index < strip.tray.len() {
                     end_relay(mut relay,hwnd)
-                    let feedback = tray_click(mut relay,strip,index,hwnd,anchor,e.y,right)
+                    let feedback = tray_click(mut relay,strip,index,hwnd,anchor,e.y,right,false)
                     paint(strip,hwnd,width,pins,opts.scale,hover,feedback)
                 }
                 continue
@@ -1147,6 +1156,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
         // press fall through to Leaf's own context menu.
         if (e.message == 0x201 || e.message == 0x204) && hit_strip != std.u64.MAX {
             pressed = hit_strip
+            press_twice = double_button
             press_kind = e.message
             let _ = Desk.capture(hwnd)
             continue
@@ -1168,7 +1178,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
                     if !open_menu(mut sheet,hwnd,center,109,false) { dismiss_menu(mut sheet) }
                     continue
                 }
-                let feedback = strip_action(mut strip,mut relay,hit_strip,hwnd,x,y,e.message == 0x205)
+                let feedback = strip_action(mut strip,mut relay,hit_strip,hwnd,x,y,e.message == 0x205,press_twice)
                 paint(strip,hwnd,width,pins,opts.scale,hover,feedback)
             }
             continue

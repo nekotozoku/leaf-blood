@@ -3,7 +3,7 @@ namespace leaf
 // Only the dock thread touches these registrations. Win32 synchronously
 // delivers WM_COPYDATA, so retain neither the packet nor the caller's icon.
 // Each fixed slot holds 10 u64s and 128 UTF-16 code units. HWND zero is free.
-// HWND, ID, PID, callback, owned HICON, version, hidden, GUID lo/hi, reserved.
+// HWND, ID, PID, callback, owned HICON, version, hidden, GUID lo/hi, XYWH.
 priv fn native_slot(base: u64,i: u64) -> u64 { base+i*336 }
 
 priv fn clear_native_slot(slot: u64) needs { Desk,std.Unsafe } {
@@ -107,29 +107,74 @@ priv fn native_badges(base: u64) -> Vec<Badge> needs { Desk,Win,std.Unsafe } {
         }
         let tip = std.sys.utf16_slice_to_utf8(chars) ?? ""
         let name = app_name(process_path(pid.to_u32()))
-        items.push(Badge { name,icon,window: hwnd,pid,tray_label: tip,registration: [0u64,hwnd,word(s,1),word(s,7),word(s,8)] })
+        items.push(Badge { name,icon,window: hwnd,pid,tray_label: tip,registration: [i,hwnd,word(s,1),word(s,7),word(s,8)] })
     }
     move items
 }
 
 // Revalidate the live registration at click time. A popup can outlive
 // an icon and a subsequent application can reuse its window handle.
-priv fn native_click(base: u64,item: Badge,x: i32,y: i32,right: bool) -> bool needs { Desk,Win,std.Unsafe } {
-    if !native_owner(item.window,item.pid) { return false }
+priv fn registered_slot(base: u64,item: Badge) -> u64 needs { std.Unsafe } {
+    if base == 0 || item.registration.len() != 5 || item.registration[0] >= 256 { return 0 }
+    let s = native_slot(base,item.registration[0])
+    if word(s,0) != item.window || word(s,2) != item.pid || word(s,6) != 0 ||
+        word(s,1) != item.registration[2] || word(s,7) != item.registration[3] || word(s,8) != item.registration[4] { return 0 }
+    s
+}
+
+priv fn tray_pair(x: i32,y: i32) -> u64 {
+    let pt = desktop_point(x,y)
+    (pt & 65535) | (((pt >> 32) & 65535) << 16)
+}
+
+// Use screen pixels and the same grid as badge_group. Folded icons share
+// the overflow button as their anchor after the flyout has closed.
+priv fn native_layout(strip: Strip,left: i32,top: i32,start: i32,scale: u32) needs { std.Unsafe } {
+    let size = pixels(28,scale)
+    for i in 0..strip.tray.len() {
+        let slot = registered_slot(strip.native_slots,strip.tray[(strip.tray_page+i)%strip.tray.len()])
+        if slot == 0 { continue }
+        if strip.tray_slots == 0 { put(slot,9,0); continue }
+        let at = std.num.min(i,strip.tray_slots-1)
+        let x = left+pixels(start+46*at.to_i32()+9,scale)
+        let y = top+pixels(14,scale)
+        put(slot,9,tray_pair(x,y) | (tray_pair(size,size)<<32))
+    }
+}
+
+// Shell_NotifyIconGetRect sends two WM_COPYDATA requests. Some clients
+// discard the entire mouse callback if either query fails.
+priv fn native_rect(base: u64,packet: u64,size: u64) -> u64 needs { Desk,std.Unsafe } {
+    if packet == 0 || size != 40 { return 0 }
+    let raw = std.ffi.Ptr.from_raw<u32>(packet)
+    let op = raw.read_at(1)
+    if raw.read() != 0x34753423 || (op != 1 && op != 2) { return 0 }
+    let hwnd = raw.read_at(4).to_u64()
+    let uid = raw.read_at(5).to_u64()
+    let a = word(packet,3)
+    let b = word(packet,4)
     for i in 0..256 {
         let s = native_slot(base,i)
-        if word(s,0) != item.window || word(s,2) != item.pid || word(s,6) != 0 || word(s,3) == 0 { continue }
-        let uid = word(s,1)
-        if uid != item.registration[2] || word(s,7) != item.registration[3] || word(s,8) != item.registration[4] { continue }
-        let v = word(s,5)
-        let pt = desktop_point(x,y)
-        let wp = if v == 4 { (pt & 65535) | (((pt >> 32) & 65535) << 16) } else { uid }
-        let tag = if v == 4 { (uid & 65535) << 16 } else { 0u64 }
-        let msg = word(s,3).to_u32()
-        let down = if right { 0x204u64 } else { 0x201u64 }
-        if Win.post(item.window,msg,wp,tag | down) == 0 || Win.post(item.window,msg,wp,tag | (down+1)) == 0 { return false }
-        if v >= 3 { return Win.post(item.window,msg,wp,tag | (if right { 0x7b } else { 0x400 })) != 0 }
-        return true
+        if word(s,0) == 0 || word(s,6) != 0 || word(s,7) != a || word(s,8) != b { continue }
+        if a == 0 && b == 0 && (word(s,0) != hwnd || word(s,1) != uid) { continue }
+        if !native_owner(word(s,0),word(s,2)) { return 0 }
+        return if op == 1 { word(s,9) & 0xffffffff } else { word(s,9) >> 32 }
     }
-    false
+    0
+}
+
+priv fn native_click(base: u64,item: Badge,x: i32,y: i32,right: bool,twice: bool) -> bool needs { Desk,Win,std.Unsafe } {
+    let s = registered_slot(base,item)
+    if s == 0 || word(s,3) == 0 || !native_owner(item.window,item.pid) { return false }
+    let uid = word(s,1)
+    let v = word(s,5)
+    let wp = if v == 4 { tray_pair(x,y) } else { uid }
+    let tag = if v == 4 { (uid & 65535) << 16 } else { 0u64 }
+    let msg = word(s,3).to_u32()
+    let down = if right { 0x204u64 } else { 0x201u64 }
+    let press = if twice { down+2 } else { down }
+    let _ = Desk.allow_foreground(item.pid.to_u32())
+    if Win.post(item.window,msg,wp,tag | press) == 0 || Win.post(item.window,msg,wp,tag | (down+1)) == 0 { return false }
+    if v >= 3 { return Win.post(item.window,msg,wp,tag | (if right { 0x7b } else { 0x400 })) != 0 }
+    true
 }

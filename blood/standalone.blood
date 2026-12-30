@@ -59,7 +59,9 @@ pub fn shell_events(hwnd: u64,msg: u32,wp: u64,lp: u64,id: u64,data: u64) -> u64
     provide { std.Unsafe } { provide { Win,Desk } {
         if msg == 16 { return 0 }
         if id == 1 && msg == 0x4a {
-            if lp == 0 || word(lp,0) != 1 { return 0 }
+            if lp == 0 { return 0 }
+            if word(lp,0) == 3 { return native_rect(data,word(lp,2),word(lp,1) & 0xffffffff) }
+            if word(lp,0) != 1 { return 0 }
             if !native_packet(data,word(lp,2),word(lp,1) & 0xffffffff) { return 0 }
             put(data,256*42,1)
             return 1
@@ -170,10 +172,19 @@ priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.
     refresh_strip(mut strip,opts,true)
     if strip.tray.len() != 1 || !strip.tray[0].tray_label.starts_with("Leaf") { return 86 }
     let relay = TrayRelay {}
-    if !tray_click(mut relay,strip,0,hwnd,0,0,false).is_empty() { return 87 }
+    strip.tray_slots = 1
+    native_layout(strip,-300,10,51,150)
+    let box = Bounds {}
+    if Desk.icon_rect([40u64,hwnd,1,0,0],mut box) != 0 || box.left != -210 || box.top != 31 ||
+        box.right != -168 || box.bottom != 73 { return 107 }
+    if !tray_click(mut relay,strip,0,hwnd,0,0,false,false).is_empty() { return 87 }
     let e = Event {}
     for expected in [0x201u64,0x202] {
         if Desk.peek_event(mut e,hwnd,0x8062,0x8062,1) == 0 || e.lp != expected || e.wp != 1 { return 88 }
+    }
+    if !native_click(host.slots,strip.tray[0],0,0,false,true) { return 108 }
+    for expected in [0x203u64,0x202] {
+        if Desk.peek_event(mut e,hwnd,0x8062,0x8062,1) == 0 || e.lp != expected || e.wp != 1 { return 109 }
     }
     let p = Ole.alloc(64,976)
     if p == 0 { return 89 }
@@ -182,7 +193,7 @@ priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.
     put(p,1,hwnd)
     put(p,2,1)
     put(p,102,4)
-    if Desk.notify(4,p) == 0 || !native_click(host.slots,strip.tray[0],-2,50,true) { return 90 }
+    if Desk.notify(4,p) == 0 || !native_click(host.slots,strip.tray[0],-2,50,true,false) { return 90 }
     for expected in [0x204u64,0x205,0x7b] {
         if Desk.peek_event(mut e,hwnd,0x8062,0x8062,1) == 0 || e.lp != (65536 | expected) || e.wp != 0x32fffe { return 91 }
     }
@@ -195,7 +206,8 @@ priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.
     if Desk.notify(1,p) == 0 { return 94 }
     refresh_strip(mut strip,opts,true)
     if strip.tray.len() != 1 || !tray(hwnd,2) { return 95 }
-    if native_click(host.slots,strip.tray[0],0,0,false) { return 96 }
+    if native_click(host.slots,strip.tray[0],0,0,false,false) { return 96 }
+    if Desk.icon_rect([40u64,hwnd,1,0,0],mut box) == 0 { return 110 }
     refresh_strip(mut strip,opts,true)
     if !strip.tray.is_empty() { return 97 }
     let bar = Win.create(0x08000088,wide("STATIC"),wide("Leaf test bar"),0x8000010e,0,0,638,56,0,0,0,0)

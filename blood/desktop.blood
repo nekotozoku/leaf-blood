@@ -227,6 +227,7 @@ pub extern service Desk {
     fn stock(id: i32) -> u64 = "GetStockObject"
     fn rounded(dc: u64,x: i32,y: i32,r: i32,b: i32,w: i32,h: i32) -> i32 = "RoundRect"
     fn notify(op: u32, data: u64) -> i32 = "Shell_NotifyIconW"
+    fn allow_foreground(pid: u32) -> i32 = "AllowSetForegroundWindow"
     fn cursor(mut pos: Tick) -> i32 = "GetCursorPos"
     fn on_display(hwnd: u64, fallback: u32) -> u64 = "MonitorFromWindow"
     fn monitor(pt: u64, fallback: u32) -> u64 = "MonitorFromPoint"

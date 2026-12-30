@@ -232,12 +232,12 @@ priv fn end_relay(mut p: TrayRelay,hwnd: u64) needs { Desk } {
 
 // A matched down/up pair has already committed the click. Dispatch it
 // directly, even if the pointer leaves the icon while Explorer responds.
-priv fn tray_click(mut p: TrayRelay,s: Strip,index: u64,hwnd: u64,x: i32,y: i32,right: bool) -> str needs { Desk,Win,Ole,TrayApi,std.Unsafe } {
+priv fn tray_click(mut p: TrayRelay,s: Strip,index: u64,hwnd: u64,x: i32,y: i32,right: bool,twice: bool) -> str needs { Desk,Win,Ole,TrayApi,std.Unsafe } {
     if index >= s.tray.len() { return "Нет ответа" }
     let item = s.tray[index]
     if item.registration.len() != 5 { return "Нет ответа" }
     if s.native_slots != 0 {
-        return if native_click(s.native_slots,item,x,y,right) { "" } else { "Нет ответа" }
+        return if native_click(s.native_slots,item,x,y,right,twice) { "" } else { "Нет ответа" }
     }
     let pid = Tick {}
     if item.registration[1] != 0 { let _ = Desk.window_pid(item.registration[1],mut pid) }
@@ -297,7 +297,7 @@ priv fn pick_badge(items: Vec<Badge>,page: u64,first: u64,hwnd: u64,x: i32,y: i3
     if choice == 0 || choice > items.len() { std.u64.MAX } else { choice-1 }
 }
 
-priv fn strip_action(mut s: Strip,mut relay: TrayRelay,hit: u64,hwnd: u64,x: i32,y: i32,right: bool) -> str needs { Win,Desk,TrayApi,Ole,std.Unsafe } {
+priv fn strip_action(mut s: Strip,mut relay: TrayRelay,hit: u64,hwnd: u64,x: i32,y: i32,right: bool,twice: bool) -> str needs { Win,Desk,TrayApi,Ole,std.Unsafe } {
     end_relay(mut relay,hwnd)
     if hit == std.u64.MAX { return "" }
     let tray = hit >= 100
@@ -314,7 +314,7 @@ priv fn strip_action(mut s: Strip,mut relay: TrayRelay,hit: u64,hwnd: u64,x: i32
     }
     let px = tray_axis(point.value)
     let py = tray_axis(point.value>>32)
-    if tray { return tray_click(mut relay,s,index,hwnd,px,py,right) }
+    if tray { return tray_click(mut relay,s,index,hwnd,px,py,right,twice) }
     task_action(s.tasks[index],hwnd,px,py,right)
 }
 
