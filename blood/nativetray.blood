@@ -1,0 +1,135 @@
+namespace leaf
+
+// Only the dock thread touches these registrations. Win32 synchronously
+// delivers WM_COPYDATA, so retain neither the packet nor the caller's icon.
+// Each fixed slot holds 10 u64s and 128 UTF-16 code units. HWND zero is free.
+// HWND, ID, PID, callback, owned HICON, version, hidden, GUID lo/hi, reserved.
+priv fn native_slot(base: u64,i: u64) -> u64 { base+i*336 }
+
+priv fn clear_native_slot(slot: u64) needs { Desk,std.Unsafe } {
+    if word(slot,4) != 0 { let _ = Desk.destroy_icon(word(slot,4)) }
+    for i in 0..42 { put(slot,i,0) }
+}
+
+priv fn native_owner(hwnd: u64,pid: u64) -> bool needs { Desk } {
+    let actual = Tick {}
+    hwnd != 0 && Desk.window_pid(hwnd,mut actual) != 0 && actual.value == pid
+}
+
+// Shell32 sends a packed 32-bit TRAYNOTIFYDATAW, even on Win64.
+// Offsets below are relative to its embedded NOTIFYICONDATAW.
+priv fn native_packet(base: u64,packet: u64,size: u64) -> bool needs { Desk,std.Unsafe } {
+    if packet == 0 || size < 960 || size > 4096 { return false }
+    let raw = std.ffi.Ptr.from_raw<u32>(packet)
+    if raw.read() != 0x34753423 { return false }
+    let op = raw.read_at(1)
+    let n = std.ffi.Ptr.from_raw<u32>(packet+8)
+    let hwnd = n.read_at(1).to_u64()
+    let uid = n.read_at(2).to_u64()
+    let flags = n.read_at(3)
+    let pid = Tick {}
+    if op > 4 || hwnd == 0 || Desk.window_pid(hwnd,mut pid) == 0 || pid.value == 0 { return false }
+    let a = if flags & 32 != 0 { word(packet+944,0) } else { 0u64 }
+    let b = if flags & 32 != 0 { word(packet+944,1) } else { 0u64 }
+    let empty: u64 = 0
+    let slot: u64 = 0
+    for i in 0..256 {
+        let s = native_slot(base,i)
+        if word(s,0) == 0 { if empty == 0 { empty = s }; continue }
+        if word(s,7) != a || word(s,8) != b { continue }
+        if a == 0 && b == 0 && (word(s,0) != hwnd || word(s,1) != uid) { continue }
+        if !native_owner(word(s,0),word(s,2)) {
+            clear_native_slot(s)
+            empty = s
+            break
+        }
+        if word(s,2) != pid.value { return false }
+        slot = s
+        break
+    }
+    if slot == 0 {
+        if op != 0 || empty == 0 { return false }
+        slot = empty
+    }
+    if op == 2 { clear_native_slot(slot); return true }
+    if op == 3 { return true }
+    if op == 4 {
+        let version = n.read_at(200)
+        if version > 4 { return false }
+        put(slot,5,version.to_u64())
+        return true
+    }
+    let callback = n.read_at(4)
+    if flags & 1 != 0 && (callback < 0x400 || callback > 0xffff) { return false }
+    if flags & 2 != 0 {
+        let src = n.read_at(5).to_u64()
+        let icon = if src == 0 { 0u64 } else { Desk.duplicate_icon(src) }
+        if src != 0 && icon == 0 { return false }
+        if word(slot,4) != 0 { let _ = Desk.destroy_icon(word(slot,4)) }
+        put(slot,4,icon)
+    }
+    put(slot,0,hwnd)
+    put(slot,1,uid)
+    put(slot,2,pid.value)
+    put(slot,7,a)
+    put(slot,8,b)
+    if flags & 1 != 0 { put(slot,3,callback.to_u64()) }
+    if flags & 8 != 0 && n.read_at(71) & 1 != 0 { put(slot,6,(n.read_at(70) & 1).to_u64()) }
+    if flags & 4 != 0 {
+        let text = std.ffi.Ptr.from_raw<u16>(packet+32)
+        let tip = std.ffi.MutPtr.from_raw<u16>(slot+80)
+        for i in 0..127 {
+            let c = text.read_at(i)
+            tip.write_at(i,c)
+            if c == 0 { break }
+        }
+    }
+    true
+}
+
+priv fn native_badges(base: u64) -> Vec<Badge> needs { Desk,Win,std.Unsafe } {
+    let items: Vec<Badge> = []
+    for i in 0..256 {
+        let s = native_slot(base,i)
+        let hwnd = word(s,0)
+        if hwnd == 0 { continue }
+        let pid = word(s,2)
+        if !native_owner(hwnd,pid) { clear_native_slot(s); continue }
+        if word(s,6) != 0 || word(s,4) == 0 { continue }
+        let icon = Desk.duplicate_icon(word(s,4))
+        if icon == 0 { continue }
+        let text = std.ffi.Ptr.from_raw<u16>(s+80)
+        let chars: Vec<u16> = []
+        for j in 0..127 {
+            let c = text.read_at(j)
+            if c == 0 { break }
+            chars.push(c)
+        }
+        let tip = std.sys.utf16_slice_to_utf8(chars) ?? ""
+        let name = app_name(process_path(pid.to_u32()))
+        items.push(Badge { name,icon,window: hwnd,pid,tray_label: tip,registration: [0u64,hwnd,word(s,1),word(s,7),word(s,8)] })
+    }
+    move items
+}
+
+// Revalidate the live registration at click time. A popup can outlive
+// an icon and a subsequent application can reuse its window handle.
+priv fn native_click(base: u64,item: Badge,x: i32,y: i32,right: bool) -> bool needs { Desk,Win,std.Unsafe } {
+    if !native_owner(item.window,item.pid) { return false }
+    for i in 0..256 {
+        let s = native_slot(base,i)
+        if word(s,0) != item.window || word(s,2) != item.pid || word(s,6) != 0 || word(s,3) == 0 { continue }
+        let uid = word(s,1)
+        if uid != item.registration[2] || word(s,7) != item.registration[3] || word(s,8) != item.registration[4] { continue }
+        let v = word(s,5)
+        let pt = desktop_point(x,y)
+        let wp = if v == 4 { (pt & 65535) | (((pt >> 32) & 65535) << 16) } else { uid }
+        let tag = if v == 4 { (uid & 65535) << 16 } else { 0u64 }
+        let msg = word(s,3).to_u32()
+        let down = if right { 0x204u64 } else { 0x201u64 }
+        if Win.post(item.window,msg,wp,tag | down) == 0 || Win.post(item.window,msg,wp,tag | (down+1)) == 0 { return false }
+        if v >= 3 { return Win.post(item.window,msg,wp,tag | (if right { 0x7b } else { 0x400 })) != 0 }
+        return true
+    }
+    false
+}

@@ -31,7 +31,7 @@ priv fn camera_action(hwnd: u64,action: u32,mut hover: Hover) -> str needs { Win
     let dir = shot_dir()
     if dir.is_empty() { return "Нет папки снимков" }
     if action == 53 {
-        if (try std.sys.Fs.make_dir_all(dir)).is_err() || Win.shell(hwnd,0,wide(dir.replace("/","\\")),0,0,1) <= 32 { return "Не удалось открыть папку" }
+        if (try std.sys.Fs.make_dir_all(dir)).is_err() || !open_files(hwnd,dir) { return "Не удалось открыть папку" }
         return ""
     }
     let path = latest_shot()

@@ -5,6 +5,7 @@ priv fn folder() -> str needs { std.sys.Env } {
     if std.os.target() is .Windows {
         let .Some(base) = std.sys.Env.var("LOCALAPPDATA") else { return "" }
         if base.is_empty() { return "" }
+        if standalone_mode() { return "$base/LeafBlood-ShellTest" }
         return "$base/LeafBlood"
     }
     let .Some(home) = std.sys.Env.var("HOME") else { return "" }

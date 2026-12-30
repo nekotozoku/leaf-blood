@@ -82,6 +82,10 @@ priv fn command_list(menu: BarMenu,page: u32) -> Vec<CommandRow> needs { Desk,Wi
         list.push(CommandRow { code: 5,caption: tx(menu.english,"Настройки","Settings"),glyph: "" })
         list.push(CommandRow { code: 60,caption: tx(menu.english,"Панель управления","Control Panel"),glyph: "",divider: true })
         list.push(CommandRow { code: 17,caption: tx(menu.english,"Диспетчер задач","Task Manager"),glyph: "" })
+        if Desk.by_class(wide("LeafWallpaper"),0) != 0 {
+            list.push(CommandRow { code: 43,caption: "RustyFiles",key: "Win+E",glyph: "" })
+            list.push(CommandRow { code: 62,caption: tx(menu.english,"Завершить тест","End trial"),key: "Ctrl+Alt+F10",glyph: "",divider: true })
+        }
     }
     list
 }

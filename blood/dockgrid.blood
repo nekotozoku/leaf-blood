@@ -132,7 +132,7 @@ priv fn hide_rail_tip(owner: u64,mut tip: Tick) needs { Win,Desk } {
 
 priv fn badge_tip(item: Badge) -> str needs { Win } {
     let name = item.name.split("?")[0].split("#")[0].trim()
-    if item.window == 0 {
+    if item.window == 0 || !item.registration.is_empty() {
         let tip = item.tray_label.split("\n")[0].trim()
         if !tip.is_empty() && clean(tip) && !tip.contains("://") && lower(name) != lower(tip) { return tip }
         return name

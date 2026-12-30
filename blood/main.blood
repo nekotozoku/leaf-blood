@@ -581,7 +581,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
                 if !enabled(modules,10) || s.settings_section != 10 { return }
                 if item == 953 {
                     let dir = shot_dir()
-                    if dir.is_empty() || (try std.sys.Fs.make_dir_all(dir)).is_err() || Win.shell(0,0,wide(dir.replace("/","\\")),0,0,1) <= 32 {
+                    if dir.is_empty() || (try std.sys.Fs.make_dir_all(dir)).is_err() || !open_files(0,dir) {
                         s.settings_bar.message = tx(s.english,"Папка недоступна","Folder unavailable")
                     }
                 } else if item == 947 || item == 948 {
@@ -1550,6 +1550,13 @@ pub fn main() -> u8 {
         if mode == "--audit" { return audit_file(std.sys.Env.arg(1) ?? "") }
         if std.os.target() is .Windows {
             provide { std.Unsafe } { provide { Win, Ole, Desk, TrayApi } {
+                if mode == "--try-standalone-shell" { return try_shell() }
+                if mode == "--test-shell-watch" { return watch_shell(std.sys.Process.self_path() ?? "",0,true) }
+                if mode == "--test-standalone-shell" { return test_standalone() }
+                if mode == "--standalone-shell" {
+                    if shell_busy() || !(std.sys.Fs.exists(rusty_path()) ?? false) { return 72 }
+                    if Win.env(wide("LEAF_STANDALONE"),wide("1")) == 0 { return 73 }
+                }
                 desktop_faces()
                 if mode == "--test-display" { return check_display() }
                 if mode == "--test-camera" { return proof_shot() }
@@ -1572,7 +1579,7 @@ pub fn main() -> u8 {
                 if mode == "--test-strip" { return test_strip() }
                 if mode == "--test-shell" { return check_utilities() }
                 if mode == "--test-drop" { return verify_drop() }
-                if mode.is_empty() || mode == "--soak-panel" { return dock(mode == "--soak-panel") }
+                if mode.is_empty() || mode == "--soak-panel" || mode == "--standalone-shell" { return dock(mode == "--soak-panel") }
                 if mode != "--panel" && focus_workspace(mode) { return 0 }
                 let _ = Win.env(wide("BLOOD_UI_CLEARTYPE"), wide("0"))
                 state.bar_watching = leaf_window("Leaf Blood Bar",false) != 0

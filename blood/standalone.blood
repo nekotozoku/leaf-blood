@@ -1,0 +1,173 @@
+namespace leaf
+
+@derive(Copy)
+priv struct ShellHost { tray: u64 = 0,wall: u64 = 0,slots: u64 = 0,deadline: u64 = 0 }
+
+@target(os: "windows")
+@c_fn("leaf_ShellWindow")
+pub fn shell_default(hwnd: u64,msg: u32,wp: u64,lp: u64) -> u64 {
+    provide { std.Unsafe } { provide { Desk } {
+        Desk.default_window(hwnd,msg,wp,lp)
+    } }
+}
+
+priv fn register_shell_class(name: str) -> bool needs { Desk,Win,Ole,std.Unsafe } {
+    let chars = wide(name)
+    let ptr = Ole.alloc(64,chars.len()*2)
+    if ptr == 0 { return false }
+    defer { let _ = Ole.free(ptr) }
+    let out = std.ffi.MutPtr.from_raw<u16>(ptr)
+    for i in 0..chars.len() { out.write_at(i,chars[i]) }
+    let fields = [0u64,Desk.shell_window_proc().raw(),0,Win.module(0),0,Desk.load_cursor(0,32512),0,0,ptr]
+    Desk.window_class(fields) != 0 || Win.error() == 1410
+}
+
+priv fn position_wall(hwnd: u64) -> bool needs { Win,Desk } {
+    // Virtual screen, including monitors left of or above the primary.
+    Win.move_bar(hwnd,1,Desk.metric(76),Desk.metric(77),Desk.metric(78),Desk.metric(79),0x50) != 0
+}
+
+@target(os: "windows")
+@c_fn("leaf_ShellEvents")
+pub fn shell_events(hwnd: u64,msg: u32,wp: u64,lp: u64,id: u64,data: u64) -> u64 {
+    provide { std.Unsafe } { provide { Win,Desk } {
+        if msg == 16 { return 0 }
+        if id == 1 && msg == 0x4a {
+            if lp == 0 || word(lp,0) != 1 { return 0 }
+            if !native_packet(data,word(lp,2),word(lp,1) & 0xffffffff) { return 0 }
+            put(data,256*42,1)
+            return 1
+        }
+        if id == 2 {
+            if msg == 0x7e { let _moved = position_wall(hwnd) }
+            if msg == 0x1a || msg == 0x7e { let _ = Desk.redraw(hwnd,0,0,1) }
+            if msg == 0x14 { return 1 }
+            if msg == 15 {
+                let paint = Vec.filled<u64>(10,0)
+                let dc = Desk.begin_wall(hwnd,mut paint.items.slice_mut(0,10))
+                if dc != 0 {
+                    if Desk.paint_wall(dc) == 0 {
+                        let box = Bounds {}
+                        let _ = Win.client(hwnd,mut box)
+                        let _ = Win.fill(dc,box,Desk.stock(4))
+                    }
+                    let _ = Desk.finish_wall(hwnd,paint)
+                }
+                return 0
+            }
+        }
+        Desk.next_proc(hwnd,msg,wp,lp)
+    } }
+}
+
+priv fn stop_shell(h: ShellHost) needs { Win,Desk,Ole,std.Unsafe } {
+    if h.tray != 0 { let _ = Win.close(h.tray) }
+    if h.wall != 0 { let _ = Win.close(h.wall) }
+    if h.slots != 0 {
+        for i in 0..256 { clear_native_slot(native_slot(h.slots,i)) }
+        let _ = Ole.free(h.slots)
+    }
+}
+
+priv fn shell_busy() -> bool needs { Desk } {
+    Desk.by_class(wide("Shell_TrayWnd"),0) != 0 || Desk.by_class(wide("Progman"),0) != 0
+}
+
+priv fn start_shell(mut h: ShellHost) -> bool needs { Win,Desk,Ole,std.Unsafe } {
+    if shell_busy() || !register_shell_class("Shell_TrayWnd") || !register_shell_class("TrayNotifyWnd") ||
+        !register_shell_class("LeafWallpaper") { return false }
+    h.slots = Ole.alloc(64,256*336+8)
+    if h.slots == 0 || shell_busy() { return false }
+    let instance = Win.module(0)
+    h.tray = Win.create(0x08000080,wide("Shell_TrayWnd"),wide("Leaf Tray"),0x80000000,0,0,1,1,0,0,instance,0)
+    let cb = Desk.shell_events_proc().raw()
+    if h.tray == 0 || Desk.subclass(h.tray,cb,1,h.slots) == 0 { return false }
+    if Win.create(0,wide("TrayNotifyWnd"),wide(""),0x40000000,0,0,1,1,h.tray,0,instance,0) == 0 { return false }
+    h.wall = Win.create(0x08000080,wide("LeafWallpaper"),wide("Leaf Wallpaper"),0x80000000,0,0,1,1,0,0,instance,0)
+    if h.wall == 0 || Desk.subclass(h.wall,cb,2,0) == 0 || !position_wall(h.wall) { return false }
+    let created = Desk.message_id(wide("TaskbarCreated"))
+    created != 0 && Win.post(0xffff,created,0,0) != 0
+}
+
+priv fn standalone_mode() -> bool needs { std.sys.Env } {
+    std.os.target() is .Windows && ((std.sys.Env.arg(0) ?? "") == "--standalone-shell" || (std.sys.Env.arg(0) ?? "") == "--test-standalone-shell" || (std.sys.Env.var("LEAF_STANDALONE") ?? "") == "1")
+}
+
+priv fn rusty_path() -> str needs { std.sys.Env } {
+    let root = std.sys.Env.var("LOCALAPPDATA") ?? ""
+    if root.is_empty() { return "" }
+    "$root\\rustyfiles\\current\\rustyfiles.exe"
+}
+
+priv fn open_files(hwnd: u64,dir: str) -> bool needs { Win,std.sys.Env,std.sys.Process } {
+    if !standalone_mode() { return Win.shell(hwnd,0,wide(dir.replace("/","\\")),0,0,1) > 32 }
+    let cmd = std.sys.command(rusty_path())
+    if !dir.is_empty() { cmd.args = [dir.replace("/","\\")] }
+    detached(cmd)
+}
+
+// Create a non-input desktop. Never switch the user's display or send a
+// test icon to their real taskbar. Exercise shell32's actual wire layout.
+priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
+    let old = Desk.thread_desktop(Win.own_thread())
+    let pid = Desk.current_pid()
+    let tick = Desk.uptime_ms()
+    let desktop = Desk.new_desktop(wide("LeafShellTest-$pid-$tick"),0,0,0,0x1ff,0)
+    if desktop == 0 { return 80 }
+    defer { let _ = Desk.free_desktop(desktop) }
+    if old == 0 || Desk.set_desktop(desktop) == 0 { return 81 }
+    defer { let _ = Desk.set_desktop(old) }
+    let host = ShellHost {}
+    defer stop_shell(host)
+    if !start_shell(mut host) { return 82 }
+    if !shell_busy() || Desk.visible(host.wall) == 0 || Desk.by_class(wide("Shell_TrayWnd"),0) != host.tray { return 83 }
+    let _ = Desk.redraw(host.wall,0,0,0x101)
+    let hwnd = Win.create(0,wide("STATIC"),wide("Leaf Test Client"),0x80000000,0,0,1,1,0,0,0,0)
+    if hwnd == 0 { return 84 }
+    defer { let _ = Win.close(hwnd) }
+    if !tray(hwnd,0) { return 85 }
+    let strip = Strip { native_slots: host.slots }
+    defer free_badges(strip.tray)
+    let opts = DeskOptions { apps: false }
+    if native_packet(host.slots,0,0) || native_packet(host.slots,host.slots,24) { return 101 }
+    refresh_strip(mut strip,opts,true)
+    if strip.tray.len() != 1 || !strip.tray[0].tray_label.starts_with("Leaf") { return 86 }
+    let relay = TrayRelay {}
+    if !tray_click(mut relay,strip,0,hwnd,0,0,false).is_empty() { return 87 }
+    let e = Event {}
+    for expected in [0x201u64,0x202] {
+        if Desk.peek_event(mut e,hwnd,0x8062,0x8062,1) == 0 || e.lp != expected || e.wp != 1 { return 88 }
+    }
+    let p = Ole.alloc(64,976)
+    if p == 0 { return 89 }
+    defer { let _ = Ole.free(p) }
+    put(p,0,976)
+    put(p,1,hwnd)
+    put(p,2,1)
+    put(p,102,4)
+    if Desk.notify(4,p) == 0 || !native_click(host.slots,strip.tray[0],-2,50,true) { return 90 }
+    for expected in [0x204u64,0x205,0x7b] {
+        if Desk.peek_event(mut e,hwnd,0x8062,0x8062,1) == 0 || e.lp != (65536 | expected) || e.wp != 0x32fffe { return 91 }
+    }
+    put(p,2,1 | (8u64 << 32))
+    put(p,37,1 | (1u64 << 32))
+    if Desk.notify(1,p) == 0 { return 92 }
+    refresh_strip(mut strip,opts,true)
+    if !strip.tray.is_empty() { return 93 }
+    put(p,37,1u64 << 32)
+    if Desk.notify(1,p) == 0 { return 94 }
+    refresh_strip(mut strip,opts,true)
+    if strip.tray.len() != 1 || !tray(hwnd,2) { return 95 }
+    if native_click(host.slots,strip.tray[0],0,0,false) { return 96 }
+    refresh_strip(mut strip,opts,true)
+    if !strip.tray.is_empty() { return 97 }
+    let bar = Win.create(0x08000088,wide("STATIC"),wide("Leaf test bar"),0x8000010e,0,0,638,56,0,0,0,0)
+    if bar == 0 { return 98 }
+    defer { let _ = Win.close(bar) }
+    if !tray(hwnd,0) { return 99 }
+    host.deadline = Desk.uptime_ms()+2300
+    let reload = false
+    session(bar,true,host,mut reload)
+    if reload || Desk.uptime_ms() < host.deadline || !tray(hwnd,2) { return 100 }
+    0
+}

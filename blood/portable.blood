@@ -124,7 +124,7 @@ priv fn reveal_copies() -> bool needs { std.sys.Fs,std.sys.Env,std.sys.Process }
     let base = folder()
     if base.is_empty() || !(std.sys.Fs.exists("$base/export") ?? false) { return false }
     let win = std.os.target() is .Windows
-    let exe = if win {
+    let exe = if standalone_mode() { rusty_path() } else if win {
         let root = std.sys.Env.var("SystemRoot") ?? ""
         if root.is_empty() { return false }
         "$root/explorer.exe"

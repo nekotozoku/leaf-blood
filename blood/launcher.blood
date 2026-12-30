@@ -156,11 +156,15 @@ priv fn load_programs(mut p: LaunchPanel) needs { std.sys.Env,std.sys.Fs } {
     let saved = std.sys.Fs.read_text("$dir/launcher.json") ?? ""
     p.shelf = std.json.decode<AppShelf>(saved) ?? AppShelf {}
     let data: Vec<AppEntry> = []
+    let standalone = standalone_mode()
+    if standalone { data.push(app_entry(AppLink { title: "RustyFiles",target: rusty_path() })) }
     for row in index.rows {
+        if standalone && (std.text.lower(row.title) == "rustyfiles" || std.text.lower(row.title) == "file explorer" ||
+            std.text.lower(row.title) == "проводник" || std.text.lower(row.target).ends_with("\\explorer.exe")) { continue }
         if app_local(row.target) || row.target.starts_with("shell:AppsFolder\\") { data.push(app_entry(row)) }
     }
     if saved.is_empty() && !data.is_empty() {
-        for term in ["brave","visual studio code","obsidian","telegram","терминал","file explorer","проводник","notepad","блокнот","калькулятор"] {
+        for term in [if standalone { "rustyfiles" } else { "brave" },"visual studio code","obsidian","telegram","терминал","file explorer","проводник","notepad","блокнот","калькулятор"] {
             if p.shelf.pins.len() >= 5 { break }
             for a in data {
                 if a.name == term || a.name.starts_with("$term ") { p.shelf.pins.push(a.link.clone()); break }

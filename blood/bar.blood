@@ -468,6 +468,10 @@ priv fn bar_menu(opts: DeskOptions,english: bool,hwnd: u64, x: i32, y: i32, pin:
         let _ = Win.append(menu,0x800,0,wide(""))
         let _ = Win.append(menu,0,60,wide(tx(english,"Панель управления","Control Panel")))
         let _ = Win.append(menu,0,17,wide(tx(english,"Диспетчер задач","Task Manager")))
+        if Desk.by_class(wide("LeafWallpaper"),0) != 0 {
+            let _ = Win.append(menu,0,43,wide("RustyFiles    Win+E"))
+            let _ = Win.append(menu,0,62,wide(tx(english,"Завершить тест","End trial")))
+        }
     }
     let _ = Win.focus(hwnd)
     let choice = anchored_menu(menu,hwnd,x,y)
@@ -475,7 +479,11 @@ priv fn bar_menu(opts: DeskOptions,english: bool,hwnd: u64, x: i32, y: i32, pin:
     choice
 }
 
-priv fn shell_task(choice: u32) needs { Win, std.sys.Env } {
+priv fn shell_task(choice: u32) needs { Win, std.sys.Env,std.sys.Process } {
+    if standalone_mode() && (choice == 10 || choice == 43) {
+        let _opened = open_files(0,if choice == 43 { std.sys.Env.var("USERPROFILE") ?? "" } else { "" })
+        return
+    }
     let target = match choice {
         55 | 56 => {
             let root = std.sys.Env.var("SystemRoot") ?? ""
@@ -533,12 +541,15 @@ priv fn available(area: Bounds,opts: DeskOptions,mut hover: Hover) -> u64 {
 }
 
 
-priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool) needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let ready = Ole.init(0) >= 0
     let reset = Desk.message_id(wide("TaskbarCreated"))
     let _ = Desk.subclass(hwnd,Desk.panel_proc().raw(),1,reset.to_u64())
     let preferred = runtime_options(desk_options())
-    let panel = probe || enabled(preferred,5)
+    let standalone = host.slots != 0
+    let explorer = !probe && !standalone
+    if standalone { preferred.launcher = true }
+    let panel = probe || standalone || enabled(preferred,5)
     let bookmarks = enabled(preferred,3)
     let diary = enabled(preferred,8)
     let apps = enabled(preferred,7)
@@ -560,23 +571,23 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
     defer stop_watching(mut watch)
     let taskbar = TaskbarSession {}
     defer end_taskbar(mut taskbar)
-    if panel && !probe { start_taskbar(mut taskbar) }
+    if panel && explorer { start_taskbar(mut taskbar) }
     let location = Tick { value: display_point() }
     let screen = screen_at(location.value)
     let opts = options_at(preferred,location.value,screen)
     let reserved = Reservation {}
     defer release_space(hwnd,mut reserved)
-    let strip = Strip {}
+    let strip = Strip { native_slots: host.slots }
     if panel && tool_width(8,opts.hidden_tools) > 0 { sample_bar(mut strip.meter) }
     if panel { refresh_strip(mut strip,opts,true) }
     defer { free_badges(strip.tasks); free_badges(strip.tray) }
     let last_frame = RailFrame {}
     let ticks: u64 = 0
     let hover = Hover { marks: opts.marks,english: english_ui(),recent_shot: panel && enabled(opts,10) && !latest_shot().is_empty(),motion: animations(),alerts: if panel { notification_total() ?? 0 } else { 0 } }
-    let area = if panel { place_panel(hwnd,mut reserved,screen,opts,!probe) } else { screen.bounds }
+    let area = if panel { place_panel(hwnd,mut reserved,screen,opts,explorer) } else { screen.bounds }
     let slots = available(area,opts,mut hover)
     let shell = Desk.by_class(wide("Shell_TrayWnd"),0)
-    let has_tray = panel && !probe && tray(hwnd,0)
+    let has_tray = panel && explorer && tray(hwnd,0)
     let hidden = false
     let covered = false
     if panel && keys && !probe { let _ = Win.hotkey(hwnd,2,0x4003,66) }
@@ -593,7 +604,19 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
     let stamp = if panel && bookmarks { version_stamp() } else { 0 }
     let width = if panel { bar_size(mut strip,hwnd,pins.len()+(if hover.extra > 0 { 1 } else { 0 }), area, opts) } else { 0 }
     let _ = Win.timer(hwnd, 1, 1500, 0)
-    if panel && !probe { let _ = Win.timer(hwnd,18,350,0) }
+    if panel && explorer { let _ = Win.timer(hwnd,18,350,0) }
+    if standalone && !probe {
+        let _ = Win.hotkey(hwnd,0x518,0x4008,69)
+        let _ = Win.hotkey(hwnd,0x519,0x4008,73)
+        let _ = Win.hotkey(hwnd,0x51a,0x4003,0x79)
+    }
+    defer {
+        if standalone && !probe {
+            let _ = Win.offkey(hwnd,0x518)
+            let _ = Win.offkey(hwnd,0x519)
+            let _ = Win.offkey(hwnd,0x51a)
+        }
+    }
     let release_at = Desk.uptime_ms()+5000
     let queue_at = Desk.uptime_ms()+3000
     let relay = TrayRelay {}
@@ -602,7 +625,7 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
     let binding: i32 = 0
     let bound = probe || !keys || !diary || bind_shortcut(hwnd,mut binding,opts)
     if panel { paint(strip,hwnd,width,pins,opts.scale,hover, if bookmarks && drop == 0 { "Нет доступа" } else if !bound { "Сочетание занято" } else if reserved.failed { "Нет места для панели" } else { "" }) }
-    if panel && !probe { let _ = Win.show(hwnd,4) }
+    if panel && (!probe || standalone) { let _ = Win.show(hwnd,4) }
     let q = FastNote {}
     let next_index: u64 = 0
     if !probe && apps {
@@ -625,6 +648,15 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
     defer hide_rail_tip(hwnd,mut tip)
     let e = Event {}
     while Win.exists(hwnd) != 0 && Win.get(mut e, 0, 0, 0) > 0 {
+        if standalone && e.hwnd == hwnd {
+            if e.message == 0x312 && e.wp == 0x518 { shell_task(43); continue }
+            if e.message == 0x312 && e.wp == 0x519 { let _ = Win.shell(hwnd,0,wide("ms-settings:"),0,0,1); continue }
+            if e.message == 0x312 && e.wp == 0x51a { e.message = 16 }
+            if e.message == 0x113 && e.wp == 1 && ((host.deadline != 0 && Desk.uptime_ms() >= host.deadline) || Desk.by_class(wide("Progman"),0) != 0 ||
+                Desk.by_class(wide("Shell_TrayWnd"),0) != host.tray || Desk.next_class(0,host.tray,wide("Shell_TrayWnd"),0) != 0) {
+                e.message = 16
+            }
+        }
         if e.hwnd == hwnd {
             // UI Automation invokes a tray button once. A second invocation
             // on WM_LBUTTONDBLCLK can immediately hide a toggle-style window.
@@ -780,7 +812,7 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
             continue
         }
         if e.message == 0x113 && e.wp == 18 {
-            if !probe && !hidden { sync_taskbar(mut taskbar) }
+            if explorer && !hidden { sync_taskbar(mut taskbar) }
             continue
         }
         if e.message == 0x113 && e.wp == 19 {
@@ -1003,17 +1035,17 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
         }
         if e.message == 0x113 || e.message == 0x8063 || e.message == 0x8065 || e.message == 0x8067 || (e.message == 0x312 && e.wp == 2) {
             let restart = Desk.by_class(wide("Shell_TrayWnd"),0)
-            if !probe && !hidden { sync_taskbar(mut taskbar) }
-            if e.message == 0x8067 && !probe { reserved = Reservation {}; has_tray = false }
-            if !probe && (restart != shell || !has_tray) {
+            if explorer && !hidden { sync_taskbar(mut taskbar) }
+            if e.message == 0x8067 && explorer { reserved = Reservation {}; has_tray = false }
+            if explorer && (restart != shell || !has_tray) {
                 if restart != shell { release_space(hwnd,mut reserved) }
                 shell = restart
                 has_tray = tray(hwnd,0) || tray(hwnd,1)
-                if !has_tray && hidden { hidden = false; if !probe && taskbar.stop == 0 { start_taskbar(mut taskbar) }; let _ = Win.show(hwnd,4) }
+                if !has_tray && hidden { hidden = false; if explorer && taskbar.stop == 0 { start_taskbar(mut taskbar) }; let _ = Win.show(hwnd,4) }
             }
             if e.message == 0x312 {
                 location.value = display_point()
-                hidden = false; if !probe && taskbar.stop == 0 { start_taskbar(mut taskbar) }
+                hidden = false; if explorer && taskbar.stop == 0 { start_taskbar(mut taskbar) }
                 let _ = Win.show(hwnd,4)
             }
             if e.message == 0x8065 { location.value = display_point() }
@@ -1023,10 +1055,11 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
             if e.message == 0x8063 {
                 hover.english = english_ui()
                 let hide = taskbar_preference()
-                if hide != taskbar.requested {
+                if explorer && hide != taskbar.requested {
                     if hide { start_taskbar(mut taskbar) } else { end_taskbar(mut taskbar) }
                 }
                 let fresh = runtime_options(desk_options())
+                if standalone { fresh.launcher = true }
                 if keys && diary && (binding == 0 || preferred.key != fresh.key || preferred.mods != fresh.mods) {
                     if !bind_shortcut(hwnd,mut binding,fresh) {
                         fresh.key = preferred.key
@@ -1053,7 +1086,7 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
                 if !hidden { let _ = Win.show(hwnd,if hide { 0 } else { 4 }) }
             }
             let now = if bookmarks { version_stamp() } else { 0 }
-            let next = place_panel(hwnd,mut reserved,screen,opts,!probe && !covered && !hidden)
+            let next = place_panel(hwnd,mut reserved,screen,opts,explorer && !covered && !hidden)
             if reserved.failed { warning = "Нет места для панели" }
             let dir = folder()
             let icons_changed = !pins.is_empty() && (std.sys.Fs.read_text("$dir/sites/updated") ?? "") != hover.icon_stamp
@@ -1088,7 +1121,8 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
                 hover.alerts = if tool_width(10,opts.hidden_tools) > 0 { notification_total() ?? 0 } else { 0 }
                 let before = strip.tasks.len()
                 let old_tray = strip.tray.len()
-                let reload = ticks%4 == 0 || previous.tray_icons != opts.tray_icons
+                let reload = (standalone && word(host.slots,256*42) != 0) || ticks%4 == 0 || previous.tray_icons != opts.tray_icons
+                if standalone && reload { put(host.slots,256*42,0) }
                 refresh_strip(mut strip,opts,reload)
                 if before != strip.tasks.len() || old_tray != strip.tray.len() {
                     hide_rail_tip(hwnd,mut tip)
@@ -1105,7 +1139,7 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
         }
         if e.message == 0x312 && binding != 0 && e.wp == binding.to_u64() { act = 3 }
         if e.message == 0x8062 && e.lp == 0x202 {
-            hidden = false; if !probe && taskbar.stop == 0 { start_taskbar(mut taskbar) }
+            hidden = false; if explorer && taskbar.stop == 0 { start_taskbar(mut taskbar) }
             let _ = Win.show(hwnd,4)
             act = 2
         }
@@ -1166,6 +1200,7 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
             }
             if act == 0 { continue }
             if act == 80 { paint(strip,hwnd,width,pins,opts.scale,hover,tx(hover.english,"Не удалось сбросить Caps Lock","Caps Lock reset failed")); continue }
+            if standalone && act == 62 { let _ = Win.post(hwnd,16,0,0); continue }
             if act == 61 { let _ = Win.post(hwnd,0x80b1,0,0); continue }
             if act == 55 || act == 56 {
                 if !hit || (act == 55 && pin == 0) || (act == 56 && pin+1 >= pins.len()) { continue }
@@ -1189,6 +1224,7 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
             }
             if act == 59 { let _opened = show_page("--note"); continue }
             if act == 58 { let _opened = show_page("--records"); continue }
+            if standalone && (act == 45 || act == 25) { continue }
             if act == 45 {
                 let note = toggle_taskbar(hwnd,mut taskbar)
                 paint(strip,hwnd,width,pins,opts.scale,hover,note)
@@ -1330,6 +1366,8 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
             if !windows_panel(true) { paint(strip,hwnd,width,pins,opts.scale,hover,"Нажмите Win+N") }
             continue
         }
+        if standalone && act == 18 { let _ = Win.post(hwnd,0x80b1,0,0); continue }
+        if standalone && act == 15 { paint(strip,hwnd,width,pins,opts.scale,hover,"Корзина требует Explorer"); continue }
         if act >= 10 && act != 54 { shell_task(act); continue }
         if act == 3 {
             if !diary { let _opened = show_page("--settings"); continue }
@@ -1364,12 +1402,13 @@ priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Des
 
 pub fn dock(probe: bool) -> u8 needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let pid = Desk.current_pid()
+    let standalone = (std.sys.Env.arg(0) ?? "") == "--standalone-shell"
     let lock = Win.mutex(0, 0, wide(if probe { "Local\\LeafBloodSoak-$pid" } else { "Local\\LeafBloodBarV1" }))
     let already = Win.error()
     if lock == 0 { return 1 }
     defer { let _ = Win.release(lock) }
     if already == 183 {
-        if probe { return 1 }
+        if probe || standalone { return 1 }
         let bar = Win.find(0,wide("Leaf Blood Bar"))
         if bar != 0 { let _ = Win.post(bar,0x8062,1,0x202); return 0 }
         return 1
@@ -1383,8 +1422,15 @@ pub fn dock(probe: bool) -> u8 needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.
     let hwnd = Win.create(0x08000088, wide("STATIC"), wide(if probe { "Leaf Bar endurance probe" } else { "Leaf Blood Bar" }), 0x8000010e, x, area.bottom-130, width, 56, 0, 0, 0, 0)
     if hwnd == 0 { return 3 }
     brand(hwnd)
+    defer { let _ = Win.close(hwnd) }
+    let host = ShellHost {}
+    defer stop_shell(host)
+    if standalone {
+        if !start_shell(mut host) { return 74 }
+        let seconds = std.num.parse_u64(std.sys.Env.arg(1) ?? "") ?? 0
+        if seconds >= 15 && seconds <= 1800 { host.deadline = Desk.uptime_ms()+seconds*1000 }
+    }
     let reload_session = true
-    while reload_session && Win.exists(hwnd) != 0 { reload_session = false; session(hwnd,probe,mut reload_session) }
-    let _ = Win.close(hwnd)
+    while reload_session && Win.exists(hwnd) != 0 { reload_session = false; session(hwnd,probe,host,mut reload_session) }
     0
 }

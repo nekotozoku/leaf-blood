@@ -167,13 +167,14 @@ test "Screenshot links use local UTF-8 file URLs, never a network share or web b
     assert address(shot_uri("/tmp/test.png")).is_empty()
 }
 
-priv fn picture_feedback(action: u32,window: u64) -> str needs { ui.WindowHost,std.sys.Fs,std.sys.Env,std.sys.Process } {
+priv fn picture_feedback(action: u32,window: u64) -> str needs { Win,ui.WindowHost,std.sys.Fs,std.sys.Env,std.sys.Process } {
     if action == 47 || action == 48 {
         return if run_shot(action == 48) { "" } else { "Захват недоступен" }
     }
     let file = latest_shot()
     if file.is_empty() { return "Снимков пока нет" }
     if action == 52 {
+        if standalone_mode() { return if Win.shell(window,0,wide(file),0,0,1) > 32 { "" } else { "Не удалось открыть снимок" } }
         let cmd = std.sys.command(if std.os.target() is .MacOs { "/usr/bin/open" } else { "explorer.exe" })
         cmd.args = [file.clone()]
         return if detached(cmd) { "" } else { "Не удалось открыть PNG" }

@@ -236,6 +236,9 @@ priv fn tray_click(mut p: TrayRelay,s: Strip,index: u64,hwnd: u64,x: i32,y: i32,
     if index >= s.tray.len() { return "Нет ответа" }
     let item = s.tray[index]
     if item.registration.len() != 5 { return "Нет ответа" }
+    if s.native_slots != 0 {
+        return if native_click(s.native_slots,item,x,y,right) { "" } else { "Нет ответа" }
+    }
     let pid = Tick {}
     if item.registration[1] != 0 { let _ = Desk.window_pid(item.registration[1],mut pid) }
     let before = popup_windows()

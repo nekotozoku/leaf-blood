@@ -12,6 +12,7 @@ priv struct Badge {
     promoted: bool = false
 }
 priv struct Strip {
+    native_slots: u64 = 0
     tasks: Vec<Badge> = []
     tray: Vec<Badge> = []
     page: u64 = 0
@@ -146,20 +147,21 @@ priv fn scan_tray(owners: Vec<Owner>) -> Vec<Badge> needs { Desk } {
     out
 }
 
-priv fn refresh_strip(mut strip: Strip,opts: DeskOptions,icons: bool) needs { Desk, Win } {
+priv fn refresh_strip(mut strip: Strip,opts: DeskOptions,icons: bool) needs { Desk, Win, std.Unsafe } {
+    let discover = icons && opts.tray_icons && strip.native_slots == 0
     let owners: Vec<Owner> = []
     let tasks: Vec<Badge> = []
     let names: Map<u64,str> = Map.new<u64,str>()
     let seen: Set<u64> = Set.new<u64>()
-    let w = if opts.apps || (icons && opts.tray_icons) { Desk.top_window(0) } else { 0u64 }
+    let w = if opts.apps || discover { Desk.top_window(0) } else { 0u64 }
     while w != 0 && seen.len() < 4096 && seen.insert(w) {
         let current = w
         w = Desk.relative(current,2)
         let task = opts.apps && task_window(current)
-        if !task && !(icons && opts.tray_icons) { continue }
+        if !task && !discover { continue }
         let pid = Tick {}
         if Desk.window_pid(current,mut pid) == 0 { continue }
-        if task && !icons {
+        if task && (!icons || strip.native_slots != 0) {
             let old = for i in 0..strip.tasks.len() {
                 if strip.tasks[i].window == current && strip.tasks[i].pid == pid.value && strip.tasks[i].icon != 0 { break i }
             } else { std.u64.MAX }
@@ -177,7 +179,7 @@ priv fn refresh_strip(mut strip: Strip,opts: DeskOptions,icons: bool) needs { De
             if task { tasks.push(Badge { name: "Окно",icon: task_icon(current,""),window: current,pid: pid.value }) }
             continue
         }
-        if icons && opts.tray_icons { owners.push(Owner { name: std.text.lower(name),hwnd: current }) }
+        if discover { owners.push(Owner { name: std.text.lower(name),hwnd: current }) }
         if task { tasks.push(Badge { name: name.clone(),icon: task_icon(current,path),window: current,pid: pid.value }) }
     }
     // Enumerating in z-order is efficient, but letting it dictate layout would
@@ -196,7 +198,7 @@ priv fn refresh_strip(mut strip: Strip,opts: DeskOptions,icons: bool) needs { De
     free_badges(strip.tasks)
     strip.tasks = move ordered
     if icons {
-        let fresh = if opts.tray_icons { scan_tray(owners) } else { [] }
+        let fresh = if discover { scan_tray(owners) } else if opts.tray_icons { native_badges(strip.native_slots) } else { [] }
         let stable: Vec<Badge> = []
         for prior in strip.tray {
             for i in 0..fresh.len() {
@@ -291,7 +293,7 @@ test "shell groups stay inside available space and hit targets never overlap pin
     assert app_name("C:\\Apps\\Demo.exe") == "Demo"
 }
 
-priv fn test_strip() -> u8 needs { Win,Desk,std.sys.Env,std.sys.Fs,std.sys.Stdio } {
+priv fn test_strip() -> u8 needs { Win,Desk,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Stdio } {
     let strip = Strip {}
     defer { free_badges(strip.tasks); free_badges(strip.tray) }
     let opts = DeskOptions {}

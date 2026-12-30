@@ -171,7 +171,7 @@ priv fn app_aliases(label: str) -> str {
         "telegram" | "telegram desktop" => "тг телеграм tg"
         "obsidian" => "обсидиан заметки"
         "калькулятор" | "calculator" => "calc калькулятор calculator"
-        "проводник" | "file explorer" => "explorer файлы мой компьютер проводник"
+        "rustyfiles" | "проводник" | "file explorer" => "explorer файлы мой компьютер проводник"
         "диспетчер задач" | "task manager" => "taskmgr процессы task manager диспетчер задач"
         "блокнот" | "notepad" => "блокнот notepad текст"
         "командная строка" | "command prompt" => "cmd консоль командная строка"
