@@ -32,11 +32,11 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}button.full{flex:1 
     css.replace("RED_CHANNELS","$r,$g,$b")
 }
 
-priv fn web_nav(mode: str,books: bool,en: bool) -> str {
+priv fn web_nav(mode: str,books: bool,en: bool,options: DeskOptions) -> str {
     let nav = "<nav>"
     for label in ["Закладки","Дневник","Записи"] {
         let page = match label { "Дневник" => "journal","Записи" => "books",_ => "" }
-        if !books && page == "books" { continue }
+        if (!books && page == "books") || (page == "journal" && !enabled(options,8)) || (page.is_empty() && !enabled(options,3)) { continue }
         let css = if mode == page || (mode == "bar" && page.is_empty()) { "on" } else { "" }
         let path = if page.is_empty() { "/" } else { "/$page" }
         let caption = match page { "journal" => tx(en,label,"Diary"),"books" => tx(en,label,"Records"),_ => tx(en,label,"Bookmarks") }
@@ -163,7 +163,7 @@ priv fn web_links(page: PhonePage) -> str {
     body
 }
 
-priv fn web_books(base: str,query: str,key: str,en: bool) -> str needs { std.sys.Fs } {
+priv fn web_books(base: str,query: str,key: str,en: bool,diary: bool) -> str needs { std.sys.Fs } {
     let view = reference_index(base)
     let q = html_escape(query)
     let body = tx(en,"<h2>Поиск в записях и документах</h2><form method=post action=/books><input name=q value=\"$q\" placeholder=Запрос required><button>Найти</button></form>","<h2>Search records and documents</h2><form method=post action=/books><input name=q value=\"$q\" placeholder=Search required><button>Find</button></form>")
@@ -180,7 +180,7 @@ priv fn web_books(base: str,query: str,key: str,en: bool) -> str needs { std.sys
         return body
     }
     if query.trim().is_empty() { return body }
-    let result = search_references(base,view.generation,query.trim())
+    let result = search_references(base,view.generation,query.trim(),diary)
     if !result.ok || result.hits.is_empty() { body.push(html_escape(notice(en,result.message))); return body }
     for hit in result.hits {
         let title = html_escape(phone_title(hit.label))
@@ -254,10 +254,14 @@ priv fn phone_revision(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Er
     vault_header(mut db)?.meta.revision
 }
 
-priv fn mobile_web(path: str,input: str,post: bool,books: bool) -> str needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
+priv fn mobile_web(path: str,input: str,post: bool,access_books: bool) -> str needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
     let en = english_ui()
     let base = folder()
     if base.is_empty() { return response("503 Unavailable",tx(en,"Ошибка чтения","Read error"),"") }
+    let options = desk_options()
+    let disabled = response("404 Not Found",tx(en,"Раздел выключен","Module disabled"),"")
+    let books = access_books && enabled(options,9)
+    if post && ((path == "/note" && !enabled(options,8)) || ((path == "/add" || path == "/pin") && !enabled(options,3))) { return disabled }
     if post && (path == "/pin" || path == "/add" || path == "/note") { return web_change(base,path,input,en) }
     let day = today()
     let page = PhonePage { date: day.clone(),english: en }
@@ -276,8 +280,10 @@ priv fn mobile_web(path: str,input: str,post: bool,books: bool) -> str needs { s
         if path.len() > 13 && valid_day(path[13..path.len()]) { page.date = path[13..path.len()].clone() }
     } else if !post && path == "/bar" { page.mode = "bar" }
     else if post || path != "/" { return response("404 Not Found",tx(en,"Нет страницы","Page not found"),"") }
-    let body = web_nav(page.mode,books,en)
-    if page.mode == "books" { body.push(web_books(base,page.q,form_field(input,"key"),en)) }
+    if page.mode.is_empty() && !enabled(options,3) && path == "/" { page.mode = if enabled(options,8) { "journal" } else if books { "books" } else { "" } }
+    if (page.mode == "journal" && !enabled(options,8)) || ((page.mode.is_empty() || page.mode == "bar") && !enabled(options,3)) { return disabled }
+    let body = web_nav(page.mode,books,en,options)
+    if page.mode == "books" { body.push(web_books(base,page.q,form_field(input,"key"),en,enabled(options,8))) }
     else {
         if !web_page_data(base,mut page) { return response("503 Unavailable",tx(en,"Библиотека занята. Повторите открытие.","Library busy. Try again."),"") }
         body.push(if page.mode == "journal" { web_journal(page) } else { web_links(page) })

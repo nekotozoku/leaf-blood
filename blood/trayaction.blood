@@ -90,13 +90,32 @@ priv fn tray_property(button: u64,id: i32) -> str needs { Ole,TrayApi,std.Unsafe
     std.text.lower(com_string(value.value).trim())
 }
 
-// Query only the notification buttons in Explorer's own content bridge.
-// A hidden top-level HWND has no UIA descendants on recent Windows 11.
 priv fn tray_identity(value: str) -> str {
     let name = std.text.lower(value.trim()).replace("-","").replace("_","").replace(" ","").replace(".","")
-    // Companion executables often append this suffix to the product name.
+    // Localized notification labels need not match the executable stem.
+    if name == "пачка" { return "pachca" }
+    for suffix in ["trayicon","trayapp","systray","tray","helper","home"] {
+        if name.ends_with(suffix) && name.len() >= suffix.len()+4 && name.is_char_boundary(name.len()-suffix.len()) {
+            return name[0..name.len()-suffix.len()].clone()
+        }
+    }
+    if name.ends_with("applauncher") && name.len() > 14 { return name[0..name.len()-11].clone() }
     if name.ends_with("ipn") && name.len() > 7 { return name[0..name.len()-3].clone() }
     name
+}
+
+// Match whole words only. Versions, newlines, localized counters and
+// punctuation often follow a multiword product name in the shell.
+priv fn tray_caption(identity: str,label: str) -> bool {
+    if identity.len() < 4 { return false }
+    let words = ""
+    for part in label.replace("\n"," ").replace(":"," ").split(" ") {
+        if part.is_empty() { continue }
+        words.push(part)
+        if tray_identity(words) == identity { return true }
+        if words.len() > identity.len()+12 { break }
+    }
+    false
 }
 
 @derive(Copy)
@@ -142,15 +161,17 @@ priv fn tray_peer(item: Badge,flyout: u64,point: u64,mut choice: TrayChoice) nee
         if tray_property(button,30011) != "notifyitemicon" { continue }
         let label = tray_property(button,30005)
         let rect = Bounds {}
-        let exact = point != 0 && TrayApi.bounds(word(word(button,0),43),button,mut rect) >= 0 && tray_point(rect) == point
-        let text: u64 = if !hint.is_empty() && label == hint { 8 } else if label == name { 6 }
+        let exact = point != 0 && TrayApi.bounds(word(word(button,0),43),button,mut rect) >= 0 && tray_point(rect) != 0 &&
+            tray_axis(point) >= rect.left && tray_axis(point) < rect.right && tray_axis(point>>32) >= rect.top && tray_axis(point>>32) < rect.bottom
+        let text: u64 = if exact && primary == flyout && item.promoted { 10 } else if !hint.is_empty() && label == hint { 8 } else if label == name { 6 }
             else if first.len() >= 3 && first == label.split("\n")[0].trim() { 5 }
             else if name.len() >= 3 && (label.starts_with("$name ") || label.starts_with("$name\n") || label.starts_with("$name:") || label.starts_with("$name -")) { 4 }
-            else if identity.len() >= 5 && tray_identity(label).starts_with(identity) { 3 }
-            else if exact && name == "explorer" && item.promoted { 2 }
+            else if identity.len() >= 4 && identity == tray_identity(label) { 5 }
+            else if tray_caption(identity,label) { 3 }
+            else if !hint.is_empty() && tray_property(button,30013) == hint { 4 }
             else { 0 }
         // Explorer reports a shared placeholder rectangle for collapsed
-        // icons. Geometry may only break ties between matching identities.
+        // icons. Only a promoted button inside the primary tray can use geometry alone.
         let rank = if text == 0 { 0u64 } else { text*2+(if exact { 1u64 } else { 0u64 }) }
         if rank == 0 || rank < choice.rank { continue }
         if rank == choice.rank { choice.ambiguous = true; continue }
@@ -164,18 +185,41 @@ priv fn tray_peer(item: Badge,flyout: u64,point: u64,mut choice: TrayChoice) nee
     }
 }
 
-priv fn tray_invoke(item: Badge,over: u64,primary: u64,point: u64,right: bool) -> bool needs { Desk,TrayApi,Ole,std.Unsafe } {
+// Explorer can report the same placeholder for multiple hidden registrations.
+priv fn unique_point(items: Vec<Badge>,index: u64) -> u64 needs { Desk } {
+    let rect = Bounds {}
+    if index >= items.len() || items[index].registration.len() != 5 || Desk.icon_rect(items[index].registration,mut rect) < 0 { return 0 }
+    let point = tray_point(rect)
+    if point == 0 { return 0 }
+    for i in 0..items.len() {
+        if i != index && items[i].registration.len() == 5 && Desk.icon_rect(items[i].registration,mut rect) >= 0 && tray_point(rect) == point { return 0 }
+    }
+    point
+}
+
+priv fn match_peer(items: Vec<Badge>,index: u64) -> TrayChoice needs { Desk,TrayApi,Ole,std.Unsafe } {
+    let item = items[index]
+    let point = unique_point(items,index)
+    let primary = Desk.by_class(wide("Shell_TrayWnd"),0)
+    let over = Desk.by_class(wide("TopLevelWindowForOverflowXamlIsland"),0)
     let choice = TrayChoice {}
     tray_peer(item,primary,point,mut choice)
     tray_peer(item,over,point,mut choice)
+    choice
+}
+
+priv fn tray_pattern(button: u64,right: bool) -> u64 needs { Ole,std.Unsafe } {
+    if right { audio_cast(button,Guid { a: 0x8471df34,b: 0x4a01aee0,c: 0x96c212afb97ddea7 }) }
+    else { audio_object(button,16,10000) }
+}
+
+priv fn tray_invoke(choice: TrayChoice,right: bool) -> bool needs { TrayApi,Ole,std.Unsafe } {
     let button = choice.button
     if button == 0 { return false }
     defer com_free(button)
     if choice.ambiguous { return false }
     // IUIAutomationElement3::ShowContextMenu or InvokePattern::Invoke.
-    let action = if right {
-        audio_cast(button,Guid { a: 0x8471df34,b: 0x4a01aee0,c: 0x96c212afb97ddea7 })
-    } else { audio_object(button,16,10000) }
+    let action = tray_pattern(button,right)
     if action == 0 { return false }
     defer com_free(action)
     TrayApi.invoke(word(word(action,0),if right { 91 } else { 3 }),action) == 0
@@ -188,17 +232,30 @@ priv fn end_relay(mut p: TrayRelay,hwnd: u64) needs { Desk } {
 
 // A matched down/up pair has already committed the click. Dispatch it
 // directly, even if the pointer leaves the icon while Explorer responds.
-priv fn tray_click(mut p: TrayRelay,item: Badge,hwnd: u64,x: i32,y: i32,right: bool) -> str needs { Desk,Win,Ole,TrayApi,std.Unsafe } {
-    if item.registration.len() != 5 { return "Значок недоступен" }
-    let rect = Bounds {}
-    let point = if Desk.icon_rect(item.registration,mut rect) >= 0 { tray_point(rect) } else { 0 }
+priv fn tray_click(mut p: TrayRelay,s: Strip,index: u64,hwnd: u64,x: i32,y: i32,right: bool) -> str needs { Desk,Win,Ole,TrayApi,std.Unsafe } {
+    if index >= s.tray.len() { return "Нет ответа" }
+    let item = s.tray[index]
+    if item.registration.len() != 5 { return "Нет ответа" }
     let pid = Tick {}
     if item.registration[1] != 0 { let _ = Desk.window_pid(item.registration[1],mut pid) }
     let before = popup_windows()
-    let primary = Desk.by_class(wide("Shell_TrayWnd"),0)
-    let over = Desk.by_class(wide("TopLevelWindowForOverflowXamlIsland"),0)
-    if !tray_invoke(item,over,primary,point,right) {
-        return "Приложение не открыло меню трея"
+    let choice = match_peer(s.tray,index)
+    if !tray_invoke(choice,right) {
+        // A single existing window belonging to the registration owner is a
+        // safe left-click fallback. Never substitute another menu on right-click.
+        if !right && pid.value != 0 && !choice.ambiguous {
+            let target = s.tasks.len()
+            for i in 0..s.tasks.len() {
+                if s.tasks[i].pid != pid.value || !window_alive(s.tasks[i]) { continue }
+                if target < s.tasks.len() { return "Нет ответа" }
+                target = i
+            }
+            if target < s.tasks.len() {
+                if Desk.front() == s.tasks[target].window { return "" }
+                return task_action(s.tasks[target],hwnd,x,y,false)
+            }
+        }
+        return if right { "Нет меню" } else { "Нет ответа" }
     }
     // Only positioning a menu created by another process is asynchronous.
     if Win.timer(hwnd,19,16,0) != 0 {
@@ -254,7 +311,7 @@ priv fn strip_action(mut s: Strip,mut relay: TrayRelay,hit: u64,hwnd: u64,x: i32
     }
     let px = tray_axis(point.value)
     let py = tray_axis(point.value>>32)
-    if tray { return tray_click(mut relay,s.tray[index],hwnd,px,py,right) }
+    if tray { return tray_click(mut relay,s,index,hwnd,px,py,right) }
     task_action(s.tasks[index],hwnd,px,py,right)
 }
 
@@ -280,7 +337,7 @@ priv fn tray_target(p: TrayRelay,w: u64) -> bool needs { Desk,Win,TrayApi } {
     let pid = Tick {}
     if Desk.window_pid(w,mut pid) == 0 || pid.value == 0 { return false }
     if p.pid != 0 && pid.value != p.pid { return false }
-    if p.pid == 0 && std.text.lower(app_name(process_path(pid.value.to_u32()))) != std.text.lower(p.name) { return false }
+    if p.pid == 0 && tray_identity(app_name(process_path(pid.value.to_u32()))) != tray_identity(p.name) { return false }
     let buf = Vec.filled<u16>(160,0)
     if TrayApi.popup_class(w,mut buf.items.slice_mut(0,160),160) == 0 { return false }
     let cls = std.text.lower(std.sys.utf16_slice_to_utf8(buf) ?? "")
@@ -323,4 +380,46 @@ priv fn position_tray_menu(mut p: TrayRelay,hwnd: u64) needs { Desk,Win,TrayApi 
         if p.moved == 0 { p.moved = now }
         return
     }
+}
+
+test "notification launcher identity matches its branded UIA button" {
+    assert tray_identity("GeminiAppLauncher") == tray_identity("Gemini")
+    assert tray_identity("Pachca") == tray_identity(" Пачка")
+    assert tray_identity("Sample-TrayIcon") == tray_identity("Sample")
+    assert tray_caption(tray_identity("FanControl"),"Fan Control V210")
+    assert tray_caption(tray_identity("clash-verge"),"Clash Verge 3")
+    assert tray_caption(tray_identity("iCloudHome"),"iCloud")
+    assert !tray_caption("appname","AppNamePro status")
+    assert tray_identity("GeminiConnector") != tray_identity("Gemini")
+}
+
+// Read-only diagnostics. Never invoke a button or log captions or paths.
+priv fn test_peers() -> u8 needs { Win,Desk,Ole,TrayApi,std.Unsafe,std.sys.Stdio } {
+    if Ole.init(0) < 0 { return 1 }
+    defer Ole.end()
+    let _ = Desk.dpi_mode(std.u64.MAX-3)
+    let s = Strip {}
+    defer { free_badges(s.tasks); free_badges(s.tray) }
+    refresh_strip(mut s,DeskOptions {},true)
+    let total = s.tray.len()
+    let matches: u64 = 0
+    let left: u64 = 0
+    let right: u64 = 0
+    let ties: u64 = 0
+    for i in 0..total {
+        let choice = match_peer(s.tray,i)
+        if choice.button == 0 { continue }
+        defer com_free(choice.button)
+        if choice.ambiguous { ties += 1; continue }
+        matches += 1
+        for menu in [true,false] {
+            let ptr = tray_pattern(choice.button,menu)
+            if ptr != 0 {
+                if menu { right += 1 } else { left += 1 }
+                com_free(ptr)
+            }
+        }
+    }
+    if (try std.sys.Stdio.write_out("icons=$total matched=$matches ambiguous=$ties invoke=$left context=$right\n")).is_err() { return 66 }
+    0
 }

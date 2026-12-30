@@ -164,6 +164,8 @@ pub struct State {
     fallback: str = ""
     initial: bool = true
     positioned: bool = false
+    shot_path: str = ""
+    shots: ShotOptions = ShotOptions {}
     picker: LocalPicker = LocalPicker {}
     pin_new: bool = false
     detail: u64 = std.u64.MAX
@@ -444,10 +446,15 @@ priv fn begin_edit(mut s: State,index: u64) {
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,Desk,ui.WindowHost,std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    let modules = s.settings_bar.values
+    if msg is .Go { page } && !allowed_page(modules,page) { return }
+    if !enabled(modules,8) && (msg is .QuickNote || msg is .DayCheck || msg is .DiaryTab { .. } || msg is .Date { .. }) { return }
+    if !enabled(modules,9) && (msg is .Book { .. } || msg is .RecordSource { .. }) { return }
+    if !enabled(modules,3) && (msg is .FindElsewhere || msg is .RestartChecks || msg is .Export || msg is .SiteAuto || msg is .SiteCheck || msg is .SiteOptions || msg is .SiteTranslate || msg is .Filter { .. } || msg is .ShowLink { .. } || msg is .Search || msg is .SiteQueue || msg is .SiteTick || msg is .CheckProgress || msg is .ImportFrom { .. } || msg is .FullLibrary || msg is .Capture) { return }
     if msg is .Go { .. } || msg is .DiaryTab { .. } || msg is .Date { .. } || msg is .Text { .. } || msg is .Book { what: .Read,.. } { s.removing = Removal {} }
     if !(msg is .EmptyTrash { .. }) && (msg is .Text { .. } || msg is .ClearSearch || msg is .Select { .. } || msg is .Turn { .. }) { s.purge = std.u64.MAX }
     if record_editor(s) {
-        let folder_change = msg is .Book { what: .Open,.. } || msg is .Book { what: .Branch,.. } || msg is .Book { what: .Manage,.. }
+        let folder_change = msg is .Book { what: .Open,.. } || msg is .Book { what: .Branch,.. }
         if msg is .ShowLink { .. } || msg is .Text { slot: 21,.. } || (msg is .Book { .. } && !folder_change) || msg is .Browse { .. } || msg is .RecordSource { .. } { return }
         if folder_change || msg is .Go { .. } || msg is .Closing || msg is .Exit || msg is .QuickNote || msg is .Search || msg is .Backups {
             if s.books.edit.original != s.books.edit.text {
@@ -550,6 +557,46 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
         .SavedReview => read_analysis(mut s,mut cmds)
         .BarCombo { value } => { s.settings_bar.hotkey = move value; s.settings_bar.message = "" }
         .SetBar { item } => {
+            if item >= 1000 {
+                change_module(mut s,(item-1000).to_u64())
+                if item == 1009 && enabled(s.settings_bar.values,9) { load_folder_preferences(mut s) }
+                return
+            }
+            if item == 10 || (item >= 300 && item <= 318) || (item >= 900 && item <= 902) {
+                if !enabled(modules,7) || s.settings_section != 7 { return }
+                if item < 900 { change_launcher(mut s.settings_bar,item,s.english); return }
+                if item == 901 {
+                    s.settings_bar.message = if clear_launch_history() { tx(s.english,"История запусков очищена","Launch history cleared") } else { tx(s.english,"Не удалось очистить историю","Could not clear history") }
+                    return
+                }
+                if item == 902 {
+                    s.settings_bar.message = if reindex_apps() { tx(s.english,"Обновляем список программ","Refreshing the app list") } else { tx(s.english,"Не удалось начать обновление","Could not start refresh") }
+                    return
+                }
+                let host = Win.find(0,wide("Leaf Blood Bar"))
+                if host == 0 || Win.post(host,0x80b1,0,0) == 0 { s.settings_bar.message = tx(s.english,"Служба Leaf недоступна","Leaf host unavailable") }
+                return
+            }
+            if item >= 910 && item < 1000 {
+                if !enabled(modules,10) || s.settings_section != 10 { return }
+                if item == 953 {
+                    let dir = shot_dir()
+                    if dir.is_empty() || (try std.sys.Fs.make_dir_all(dir)).is_err() || Win.shell(0,0,wide(dir.replace("/","\\")),0,0,1) <= 32 {
+                        s.settings_bar.message = tx(s.english,"Папка недоступна","Folder unavailable")
+                    }
+                } else if item == 947 || item == 948 {
+                    if !run_shot(item == 948) { s.settings_bar.message = tx(s.english,"Не удалось запустить захват","Capture failed to start") }
+                } else {
+                    let next = s.shots.clone()
+                    if item == 910 || item == 911 { next.jpeg = item == 911 }
+                    else if item >= 920 && item <= 923 { next.clip = item-920 }
+                    else if item == 930 { next.motion = !next.motion }
+                    else if item == 931 { next.directory = "" }
+                    else { return }
+                    save_capture(mut s,move next)
+                }
+                return
+            }
             if item == 0 { s.settings_bar = bar_preferences() }
             else { changed_preference(mut s.settings_bar,item) }
         }
@@ -654,6 +701,9 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
             if page is .Phone { actual_phone(mut s) }
             if page is .Note { cmds.focus(note_id()) }
             if page is .Knowledge { refresh_references(mut s) }
+            if page is .Settings && s.settings_section == 3 && enabled(modules,9) { load_folder_preferences(mut s) }
+            if page is .Settings && s.settings_section == 10 { s.shots = shot_options(); s.shot_path = shot_location(s.shots).replace("/","\\") }
+            if page is .Settings && s.settings_section == 4 { actual_phone(mut s) }
             if page is .GoSettings || (page is .Settings && s.settings_section == 6) { ai_action(mut s,.Setup) }
             if page is .Library { check_progress(mut s); cmds.focus(ui.Id.root().child("viewport").child("leaf").child("workspace").child("tools").child("search").child("query")) }
         }
@@ -827,11 +877,16 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
             }
         }
         .Pref { section } => {
+            if !(s.page is .Settings) { s.settings_section = section; cmds.send(.Go { page: .Settings }); return }
+            s.picker = LocalPicker {}
+            s.books.confirm = false
+            if section == 3 && enabled(modules,9) { load_folder_preferences(mut s) }
+            if section == 10 { s.shots = shot_options(); s.shot_path = shot_location(s.shots).replace("/","\\") }
             s.flow = Flow {}
             if device_settings(s) && section != 4 { s.pairing = ""; release_remote(mut s) }
             if section == 4 { actual_phone(mut s) }
             if section == 6 { ai_action(mut s,.Setup) }
-            if section == 5 && !s.settings_bar.changed_login && !s.settings_bar.changed_taskbar && s.settings_bar.original == s.settings_bar.values && s.settings_bar.hotkey == shortcut_caption(s.settings_bar.original) { s.settings_bar = bar_preferences() }
+            if module_section(section) && !s.settings_bar.changed_login && !s.settings_bar.changed_taskbar && s.settings_bar.original == s.settings_bar.values && s.settings_bar.hotkey == shortcut_caption(s.settings_bar.original) { s.settings_bar = bar_preferences() }
             s.settings_section = section
             s.status = ""
         }
@@ -857,7 +912,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
         }
         .ConfirmImport => s.ask_import = !s.ask_import
         .Refresh => {
-            refresh_sites(mut s)
+            if enabled(modules,3) { refresh_sites(mut s) }
             sync_library(mut s)
             if s.page is .Knowledge && !record_editor(s) { external_records(mut s) }
         }
@@ -905,7 +960,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
         }
         .Auto { seq } => {
             if s.dirty && s.seq == seq {
-                if s.quick_day && s.page is .Note {
+                if enabled(s.settings_bar.values,3) && s.quick_day && s.page is .Note {
                     let input = quick_input(s.quick_base,daily(s.data,s.date),s.note)
                     if url_prefix(input) || !capture_site(input).is_empty() || (input.is_empty() && s.note.starts_with(s.quick_base)) { return }
                 }
@@ -1210,7 +1265,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         sidebar(mut v,s,ink,dim,normal)
         v.col("workspace",ui.Box { w: .Fill,h: .Fill,gap: if v.height() < 500.0 { 7.0 } else { 13.0 },pad: ui.Insets.xy(if workspace_width(v.width()) < 540.0 { 10.0 } else { 23.0 },if v.height() < 500.0 { 9.0 } else { 18.0 }) }) { mut v =>
         let list = s.page is .History || s.page is .Library || s.page is .Pins
-        let records = s.page is .Knowledge && s.books.ready && !s.books.manage && s.books.opened >= s.books.rows.len()
+        let records = s.page is .Knowledge && s.books.ready && s.books.opened >= s.books.rows.len()
         if s.section.open && (s.page is .Library || s.page is .Pins) {
             section_editor(mut v,s,normal,primary,ink)
         } else if !s.atlas.open && !s.picker.opened && (records || !(s.page is .Add || s.page is .Note || s.page is .Knowledge || s.page is .Settings || s.page is .Import || remote_editor(s))) {
@@ -1458,6 +1513,11 @@ pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let state = State { english: english_ui() }
         let mode = std.sys.Env.arg(0) ?? ""
+        state.settings_bar.values = desk_options()
+        if !allowed_mode(state.settings_bar.values,mode) {
+            if mode == "--search" || mode == "--library" { mode = "--settings" }
+            else { return 0 }
+        }
         if std.os.target() is .MacOs && mode == "--test-apple" {
             provide { std.Unsafe } { provide { Cocoa } { return verify_apple() } }
         }
@@ -1508,6 +1568,7 @@ pub fn main() -> u8 {
                 if mode == "--test-rich" { return proof_rich() }
                 if mode == "--test-guard" { return test_taskbar_guard() }
                 if mode == "--taskbar-guard" || mode == "--guard-dry" { return guard_taskbar(mode == "--guard-dry") }
+                if mode == "--test-tray" { return test_peers() }
                 if mode == "--test-strip" { return test_strip() }
                 if mode == "--test-shell" { return check_utilities() }
                 if mode == "--test-drop" { return verify_drop() }
@@ -1547,8 +1608,8 @@ pub fn main() -> u8 {
             let base = std.sys.Env.var("LOCALAPPDATA") ?? ""
             "$base/BraveSoftware/Brave-Browser/User Data/Default/Bookmarks"
         } else { "" }
-        navigate(mut state, match mode { "--remote" => .Remote, "--phone" => .Phone, "--backups" => .Backups, "--calendar" => .Calendar, "--records" => .Knowledge, "--history" => .Note, "--add" => .Add, "--note" => .Note, "--import" => .Import, "--settings" | "--panel-options" => .Settings, "--library" => .Library, "--pins" => .Pins, _ => .Library })
-        if mode == "--records" { refresh_references(mut state) }
+        navigate(mut state, match mode { "--remote" => .Remote, "--phone" => .Phone, "--backups" => .Backups, "--calendar" => .Calendar, "--records" => .Knowledge, "--history" => .Note, "--add" => .Add, "--note" => .Note, "--import" => .Import, "--settings" | "--panel-options" => .Settings, "--library" => .Library, "--pins" => .Pins, _ => landing(state.settings_bar.values) })
+        if state.page is .Knowledge { refresh_references(mut state) }
         if mode == "--backups" { state.restore = recoveries(state.data.revision) }
         if mode.starts_with("--edit-stable=") {
             let id = std.num.parse_u64(mode.split("=")[1]) ?? 0
@@ -1584,7 +1645,7 @@ pub fn main() -> u8 {
         note_times(mut state)
         update_results(mut state)
         let profile = folder()
-        if !profile.is_empty() { state.grid = (std.sys.Fs.read_text("$profile/bookmark-view.txt") ?? "") == "grid"; state.sites.automatic = checks_enabled(profile); state.sites.translate = translate_enabled(profile) }
+        if enabled(state.settings_bar.values,3) && !profile.is_empty() { state.grid = (std.sys.Fs.read_text("$profile/bookmark-view.txt") ?? "") == "grid"; state.sites.automatic = checks_enabled(profile); state.sites.translate = translate_enabled(profile) }
         visible_sites(mut state)
         let panel_lock: Option<std.os.Fd> = if std.os.target() is .MacOs && state.floating {
             let root = folder()
@@ -1799,16 +1860,16 @@ pub fn main() -> u8 {
 pub enum Surface { Bar, Workspace, Capture, Popover, Hint }
 
 priv fn shell(s: State, mut sh: ui.app.Shell<Surface,Msg>) {
-    if s.page is .Library || s.page is .Pins || (s.page is .Settings && s.settings_section == 3) { sh.at("initialCheck",0,.CheckProgress); sh.every("checkProgress",std.time.millis(2000),.CheckProgress) }
+    if enabled(s.settings_bar.values,3) && (s.page is .Library || s.page is .Pins || (s.page is .Settings && s.settings_section == 3)) { sh.at("initialCheck",0,.CheckProgress); sh.every("checkProgress",std.time.millis(2000),.CheckProgress) }
     if s.visible && !s.capture && (s.page is .Library || s.page is .Pins) && s.catalog.active && s.tally.revision != s.data.revision {
         sh.every("counts",std.time.millis(if s.count_ticks < 40 { 100 } else { 1000 }),.CountTick)
     }
-    if !s.capture { sh.every("siteQueue",std.time.millis(60000),.SiteQueue) }
-    if !s.sites.waiting.is_empty() { sh.every("site",std.time.millis(380),.SiteTick) }
+    if enabled(s.settings_bar.values,3) && !s.capture { sh.every("siteQueue",std.time.millis(60000),.SiteQueue) }
+    if enabled(s.settings_bar.values,3) && !s.sites.waiting.is_empty() { sh.every("site",std.time.millis(380),.SiteTick) }
     if s.flow.at != s.flow.target || panes_moving(s.panes) { sh.every("flow",std.time.millis(15),.FlowTick) }
     if s.floating { rail_shell(s,mut sh) }
-    if !s.books.stem.is_empty() && !record_editor(s) { sh.every("books",std.time.millis(170),.Book { what: .Poll,index: 0 }) }
-    else if (s.visible && s.page is .Knowledge) || (s.floating && std.os.target() is .MacOs) {
+    if enabled(s.settings_bar.values,9) && !s.books.stem.is_empty() && !record_editor(s) { sh.every("books",std.time.millis(170),.Book { what: .Poll,index: 0 }) }
+    else if enabled(s.settings_bar.values,9) && ((s.visible && s.page is .Knowledge) || (s.floating && std.os.target() is .MacOs)) {
         sh.every("refreshRecords",std.time.millis(60000),.Book { what: .Auto,index: 0 })
     }
     if !s.copying.stem.is_empty() { sh.every("export",std.time.millis(230),.ExportTick) }

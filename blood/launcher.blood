@@ -5,6 +5,7 @@ priv struct AppEntry { link: AppLink,name: str,words: str,initials: str }
 priv struct AppHit { id: u64,score: u64 }
 priv struct AppImage { target: str,icon: u64 }
 priv struct LaunchPanel {
+    options: DeskOptions = DeskOptions {}
     data: Vec<AppEntry> = []
     shelf: AppShelf = AppShelf {}
     hits: Vec<AppHit> = []
@@ -29,6 +30,9 @@ priv struct LaunchPanel {
     hover: u64 = std.u64.MAX
     tile: bool = false
     opened: u64 = 0
+    focus_start: u64 = 0
+    input_stamp: u64 = 0
+    retries: u32 = 0
     scroll_ms: u64 = 0
     scroll_up: bool = false
     stride: u64 = 1
@@ -47,7 +51,7 @@ priv fn app_entry(link: AppLink) -> AppEntry {
     AppEntry { link: link.clone(),name: move name,words: move words,initials: move initials }
 }
 
-priv fn app_weight(row: AppEntry,q: str) -> u64 {
+priv fn app_weight(row: AppEntry,q: str,fuzzy: bool) -> u64 {
     if q.is_empty() { return 0 }
     if row.name == q { return 100 }
     if row.name.starts_with(q) { return 90 }
@@ -55,6 +59,7 @@ priv fn app_weight(row: AppEntry,q: str) -> u64 {
     if row.initials.starts_with(q) { return 81 }
     if row.name.contains(q) { return 76 }
     if row.words.contains(q) { return 68 }
+    if !fuzzy { return 0 }
     let i: u64 = 0
     let n: u64 = 0
     for ch in row.name.chars() {
@@ -86,7 +91,7 @@ priv fn app_header(p: LaunchPanel) -> i32 {
 }
 
 priv fn launch_capacity(p: LaunchPanel) -> u64 {
-    if !p.query.is_empty() { 6 } else if app_header(p) == 278 { 3 } else { 4 }
+    if !p.query.is_empty() { p.options.launch_rows.to_u64() } else if app_header(p) == 278 { 3 } else { 4 }
 }
 
 priv fn app_height(p: LaunchPanel) -> i32 { app_header(p)+32+launch_capacity(p).to_i32()*50+51 }
@@ -99,9 +104,9 @@ priv fn app_search(mut p: LaunchPanel) {
     p.notice = ""
     p.hits = []
     let q = std.text.lower(p.query.trim())
-    let other = app_layout(q).trim().clone()
+    let other = if p.options.launch_layout { app_layout(q).trim().clone() } else { "" }
     p.recent = false
-    if q.is_empty() {
+    if q.is_empty() && p.options.launch_history {
         for target in p.shelf.recent {
             if app_pin(p.shelf,target) != std.u64.MAX { continue }
             for i in 0..p.data.len() {
@@ -113,9 +118,9 @@ priv fn app_search(mut p: LaunchPanel) {
     }
     for i in 0..p.data.len() {
         let row = p.data[i]
-        let score = if q.is_empty() { 1u64 } else { app_weight(row,q) }
+        let score = if q.is_empty() { 1u64 } else { app_weight(row,q,p.options.launch_fuzzy) }
         if !other.is_empty() && other != q && score < 97 {
-            let alt = app_weight(row,other)
+            let alt = app_weight(row,other,p.options.launch_fuzzy)
             if alt > 3 { score = std.num.max(score,alt-3) }
         }
         if score == 0 { continue }
@@ -128,8 +133,10 @@ priv fn app_search(mut p: LaunchPanel) {
             if row.words.contains("notepad") { score = 7 }
         }
         let rank = score*100+(if pinned { 40u64 } else { 0 })
-        for j in 0..p.shelf.recent.len() {
-            if p.shelf.recent[j] == row.link.target { rank += 20-std.num.min(20u64,j); break }
+        if p.options.launch_history {
+            for j in 0..p.shelf.recent.len() {
+                if p.shelf.recent[j] == row.link.target { rank += 20-std.num.min(20u64,j); break }
+            }
         }
         p.hits.push(AppHit { id: i,score: rank })
     }
@@ -198,4 +205,41 @@ priv fn arrange_apps(mut p: LaunchPanel,from: u64,to: u64) needs { std.sys.Fs,st
         i = next
     }
     store_shelf(mut p)
+}
+
+test "launcher respects layout, partial matches, row count and history" {
+    let p = LaunchPanel {}
+    p.data.push(app_entry(AppLink { title: "Notepad",target: "demo" }))
+    p.shelf.recent.push("demo")
+    app_search(mut p)
+    assert p.recent
+    p.options.launch_history = false
+    app_search(mut p)
+    assert !p.recent && p.shelf.recent.len() == 1
+    p.query = "тщеузфв"
+    app_search(mut p)
+    assert p.hits.len() == 1
+    p.options.launch_layout = false
+    app_search(mut p)
+    assert p.hits.is_empty()
+    p.query = "ntp"
+    app_search(mut p)
+    assert p.hits.len() == 1
+    p.options.launch_fuzzy = false
+    app_search(mut p)
+    assert p.hits.is_empty()
+    p.query = "note"
+    app_search(mut p)
+    assert p.hits.len() == 1
+    for n in [4u32,6,8] {
+        launcher_option(mut p.options,310+n)
+        assert launch_capacity(p) == n.to_u64() && app_height(p) == 161+50*n.to_i32()
+    }
+}
+
+test "library shares one settings page with separate switches" {
+    assert pref_names(true).len() == pref_ids().len() && pref_names(false).len() == pref_ids().len()
+    let o = DeskOptions { disabled: 1u32 << 3 }
+    assert !enabled(o,3) && enabled(o,8) && enabled(o,9)
+    for id in [3u64,8,9] { assert module_group(id) == 3 }
 }

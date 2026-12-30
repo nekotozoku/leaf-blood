@@ -125,6 +125,7 @@ priv fn stage_references(base: str,id: u64,request: BookRequest) -> BookReply ne
     }
     let cards = records_summary(rows,request.settings)
     let updated = ReferenceIndex { edition: 2,folders: move cards,generation: id,settings: request.settings.clone(),stats: plan.stats }
+    if !enabled(desk_options(),9) { return BookReply { message: "Обновление отменено" } }
     if !record_sync(rows,input) { return BookReply { message: "Закладки заняты. Повторите обновление папки." } }
     if (try replace_text("$base/knowledge.json",std.json.encode(updated))).is_err() { return BookReply { message: "Не удалось сохранить список папок" } }
     published = true
@@ -136,7 +137,7 @@ priv fn stage_references(base: str,id: u64,request: BookRequest) -> BookReply ne
     BookReply { ok: true,message: "Документов $count   ·   обработано $new   ·   без изменений $old_count" }
 }
 
-priv fn search_references(base: str,generation: u64,query: str) -> BookReply needs { std.sys.Fs } {
+priv fn search_references(base: str,generation: u64,query: str,diary: bool) -> BookReply needs { std.sys.Fs } {
     let hits: Vec<ReferenceHit> = []
     let index = reference_index(base)
     if index.generation != generation || query.len() > 2000 { return BookReply { message: "Повторите поиск" } }
@@ -146,12 +147,14 @@ priv fn search_references(base: str,generation: u64,query: str) -> BookReply nee
             return BookReply { message: "Не удалось открыть индекс. Пересоберите его в разделе «Записи»." }
         }
     }
-    let lib = Library {}
-    if std.sys.Fs.exists("$base/library.db") ?? true {
-        let parsed = try read_search_days("$base/library.db",mut lib)
-        if parsed.is_err() { return BookReply { message: "Дневник занят. Повторите поиск." } }
-    } else if legacy(base) is .Some(data) { lib.notes = data.notes.clone() }
-    daily_hits(lib,query,mut hits)
+    if diary {
+        let lib = Library {}
+        if std.sys.Fs.exists("$base/library.db") ?? true {
+            let parsed = try read_search_days("$base/library.db",mut lib)
+            if parsed.is_err() { return BookReply { message: "Дневник занят. Повторите поиск." } }
+        } else if legacy(base) is .Some(data) { lib.notes = data.notes.clone() }
+        daily_hits(lib,query,mut hits)
+    }
     let _ranked = ranked_context(mut hits)
     BookReply { ok: true,message: if hits.is_empty() { "Нет совпадений" } else { "" },hits: move hits }
 }
@@ -163,6 +166,7 @@ priv fn read_search_days(path: str,mut data: Library) needs { std.sys.Fs } fails
 }
 
 priv fn reference_worker(number: str) -> u8 needs { std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Process } {
+    if !enabled(desk_options(),9) { return 0 }
     let id = scan_number(number)
     let base = folder()
     let stem = book_stem(base,id)

@@ -1,7 +1,7 @@
 namespace leaf
 
 @derive(Copy)
-pub enum BookAction { Folders,Append,Remove,Update,Rebuild,Cancel,Poll,Back,Read,Toggle,Page,Auto,Open,Link,Wiki,Manage,More,Branch,Sort }
+pub enum BookAction { Folders,Append,Remove,Update,Rebuild,Cancel,Poll,Back,Read,Toggle,Page,Auto,Open,Link,Wiki,More,Branch,Sort }
 
 priv struct BookUI {
     edit: RecordEdit = RecordEdit {}
@@ -23,7 +23,7 @@ priv struct BookUI {
     filter: str = ""
     fragments: Map<u64,str> = Map.new<u64,str>()
     start: u64 = 0
-    manage: bool = false
+    pending_root: u64 = std.u64.MAX
     quiet: bool = false
     reindex_after: bool = false
     opened: u64 = std.u64.MAX
@@ -150,7 +150,6 @@ priv fn reset_records(mut b: BookUI) {
     b.trail = []
     b.doc = RecordCard {}
     b.article = ""
-    b.manage = false
     b.start = 0
     b.confirm = false
 }
@@ -241,7 +240,6 @@ priv fn show_branch(mut s: State,index: u64,move path: str) needs { std.sys.Fs,s
     s.books.tree = index
     s.books.branch = move path
     s.books.opened = std.u64.MAX
-    s.books.manage = false
     s.books.confirm = false
     s.books.trail = []
     s.books.doc = RecordCard {}
@@ -333,6 +331,7 @@ priv fn record_url(mut s: State,index: u64) needs { std.sys.Fs,std.sys.Env,std.s
 priv fn book_action(mut s: State,what: BookAction,index: u64) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
     if !s.books.stem.is_empty() && !(what is .Poll || what is .Cancel || what is .Back || what is .More || what is .Branch || what is .Sort || what is .Open || what is .Wiki || what is .Read || what is .Link) { return }
     if !(what is .Poll || what is .Auto) { s.status = ""; s.books.warning = ""; s.books.quiet = false }
+    if !(what is .Poll || what is .Remove) { s.books.confirm = false }
     match what {
         .Poll => poll_book(mut s)
         .Cancel => {
@@ -343,8 +342,7 @@ priv fn book_action(mut s: State,what: BookAction,index: u64) needs { std.sys.Fs
         }
         .Folders => { refresh_references(mut s); s.page = .Knowledge }
         .Back => {
-            if s.books.manage { s.books.manage = false; s.books.confirm = false }
-            else if s.books.opened < s.books.rows.len() && !s.books.trail.is_empty() {
+            if s.books.opened < s.books.rows.len() && !s.books.trail.is_empty() {
                 let previous = s.books.trail.pop() ?? std.u64.MAX
                 read_record(mut s,previous)
             }
@@ -378,20 +376,19 @@ priv fn book_action(mut s: State,what: BookAction,index: u64) needs { std.sys.Fs
         }
         .Wiki => open_wiki(mut s,index)
         .Link => record_url(mut s,index)
-        .Manage => { s.books.manage = true; s.books.confirm = false }
         .Append => {
             let input = reference_path(s.books.path)
             s.books.path = ""
             if s.books.view.edition < 2 { s.books.options = ReferenceSettings {} }
             if input.is_empty() || !connect_root(mut s.books.options,input,folder()) { s.status = "Выберите отдельную локальную папку"; return }
-            s.books.options.automatic = true
+            if s.books.options.roots.len() == 1 { s.books.options.automatic = true }
             reset_records(mut s.books)
             start_book(mut s,false)
             if s.books.stem.is_empty() { book_fields(mut s.books) }
         }
         .Remove => {
             if index >= s.books.options.roots.len() { return }
-            if !s.books.confirm { s.books.confirm = true; return }
+            if !s.books.confirm || s.books.pending_root != index { s.books.confirm = true; s.books.pending_root = index; return }
             let old = s.books.options.roots[index].clone()
             s.books.options.roots.retain { v => v != old }
             reset_records(mut s.books)
@@ -399,11 +396,10 @@ priv fn book_action(mut s: State,what: BookAction,index: u64) needs { std.sys.Fs
             if s.books.stem.is_empty() { book_fields(mut s.books) }
         }
         .Update | .Rebuild | .Toggle | .Auto => {
-            if what is .Auto && (s.books.view.edition < 2 || !s.books.options.automatic || s.books.manage || s.books.opened < s.books.rows.len()) { return }
+            if what is .Auto && (s.books.view.edition < 2 || !s.books.options.automatic || s.books.opened < s.books.rows.len()) { return }
             if what is .Toggle { s.books.options.automatic = !s.books.options.automatic }
             if s.books.view.edition < 2 { s.books.options.automatic = true }
             s.books.quiet = what is .Auto
-            s.books.manage = false
             start_book(mut s,what is .Rebuild)
             if s.books.stem.is_empty() { book_fields(mut s.books) }
         }
@@ -413,7 +409,7 @@ priv fn book_action(mut s: State,what: BookAction,index: u64) needs { std.sys.Fs
 // Reload an index published by the bar without closing an open document,
 // clearing the user's filter or changing which folder an index identifies.
 priv fn external_records(mut s: State) needs { std.sys.Fs,std.sys.Env } {
-    if !s.books.stem.is_empty() || s.books.manage || s.books.confirm || s.books.opened < s.books.rows.len() { return }
+    if !s.books.stem.is_empty() || s.books.confirm || s.books.opened < s.books.rows.len() { return }
     let base = folder()
     let stamp = records_stamp(base)
     if stamp == 0 || stamp == s.books.seen { return }
@@ -437,6 +433,13 @@ priv fn external_records(mut s: State) needs { std.sys.Fs,std.sys.Env } {
     if current != std.u64.MAX && !branch.is_empty() { show_branch(mut s,current,move branch) }
     records_search(mut s,move filter)
     if start < s.books.results.len() { s.books.start = start; update_fragments(mut s.books) }
+}
+
+priv fn load_folder_preferences(mut s: State) needs { std.sys.Fs,std.sys.Env } {
+    if !s.books.stem.is_empty() { return }
+    let previous = s.books.view.generation
+    book_fields(mut s.books)
+    if previous != s.books.view.generation { reset_records(mut s.books) }
 }
 
 priv fn refresh_references(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {

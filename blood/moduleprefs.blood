@@ -1,0 +1,78 @@
+namespace leaf
+
+priv fn folder_preferences(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,primary: ui.StyleId,row: ui.StyleId) {
+    let b = s.books
+    let en = s.english
+    let ready = b.stem.is_empty()
+    let n = b.options.roots.len()
+    let room = workspace_width(v.width())
+    v.row("sources",ui.Box { align: .Center,gap: 8.0 }) { mut v =>
+        v.text_box("name",tx(en,"Папки   $n","Folders   $n"),.Fill,.Fixed(24.0),dim)
+        if ready { v.button_box("add",tx(en,"Добавить папку","Add folder"),.Fixed(166.0),.Fixed(36.0),primary,.Browse { target: .Books }) }
+    }
+    for i in 0..n {
+        let path = b.options.roots[i]
+        let parts = path.split("/")
+        let confirm = b.confirm && b.pending_root == i
+        v.row_at("folder",i,ui.Box { style: row,pad: ui.Insets.xy(12.0,9.0),gap: 8.0,align: .Center }) { mut v =>
+            v.col("info",ui.Box { w: .Fill,gap: 3.0 }) { mut v =>
+                let w = std.num.max(100.0,room-230.0)
+                site_lines(mut v,parts[parts.len()-1],w,ink,16.0)
+                site_lines(mut v,path,w,dim,13.0)
+            }
+            if ready {
+                v.button_box("remove",if confirm { tx(en,"Подтвердить","Confirm") } else { tx(en,"Отключить","Disconnect") },.Fixed(139.0),.Fixed(36.0),if confirm { active } else { normal },.Book { what: .Remove,index: i })
+                v.describe_click_label(tx(en,"Файлы и закладки сохранятся","Keep files and bookmarks"))
+            }
+        }
+    }
+    if ready && n > 0 {
+        v.text_box("section",tx(en,"Индексация","Indexing"),.Fill,.Fixed(24.0),dim)
+        if b.view.edition >= 2 {
+            setting_toggle(mut v,805,tx(en,"Следить за изменениями в папках","Watch folders for changes"),b.options.automatic,ink,tints(s.data.theme),use_motion(s),.Book { what: .Toggle,index: 0 })
+        }
+        v.row("index",ui.Box { gap: 8.0 }) { mut v =>
+            if b.view.edition >= 2 { v.button_box("refresh",tx(en,"Обновить","Refresh"),.Fixed(122.0),.Fixed(36.0),normal,.Book { what: .Update,index: 0 }) }
+            v.button_box("rebuild",tx(en,"Разобрать заново","Reindex"),.Fixed(178.0),.Fixed(36.0),normal,.Book { what: .Rebuild,index: 0 })
+        }
+    }
+    book_header(mut v,s,dim,normal)
+}
+
+priv fn capture_preferences(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId,primary: ui.StyleId,row: ui.StyleId) {
+    let en = s.english
+    let o = s.shots
+    let room = workspace_width(v.width())
+    v.text_box("files",tx(en,"Сохранение","Saving"),.Fill,.Fixed(24.0),dim)
+    v.row("path",ui.Box { style: row,align: .Center,gap: 10.0,pad: ui.Insets.xy(12.0,8.0) }) { mut v =>
+        v.col("location",ui.Box { w: .Fill }) { mut v => site_lines(mut v,s.shot_path,std.num.max(100.0,room-212.0),ink,15.0) }
+        v.button_box("choose",tx(en,"Изменить","Change"),.Fixed(116.0),.Fixed(36.0),normal,.Browse { target: .Shots })
+    }
+    v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+        v.button_box("open",tx(en,"Открыть папку","Open folder"),.Fixed(150.0),.Fixed(36.0),normal,.SetBar { item: 953 })
+        if !o.directory.is_empty() { v.button_box("reset",tx(en,"По умолчанию","Use default"),.Fixed(148.0),.Fixed(36.0),normal,.SetBar { item: 931 }) }
+    }
+    v.row("format",ui.Box { gap: 6.0,align: .Center,h: .Fixed(38.0) }) { mut v =>
+        v.text_box("label",tx(en,"Формат","Format"),.Fill,.Fixed(22.0),ink)
+        for k in 0u32..2u32 {
+            v.button_box("fmt$k",if k == 0 { "PNG" } else { "JPEG" },.Fixed(89.0),.Fixed(36.0),if o.jpeg == (k == 1) { active } else { normal },.SetBar { item: 910+k })
+        }
+    }
+    v.text_box("clipboard",tx(en,"После снимка в буфере обмена","Clipboard after capture"),.Fill,.Fixed(24.0),dim)
+    let choices = [tx(en,"Картинка","Image"),tx(en,"Путь","Path"),tx(en,"Ссылка","Link"),tx(en,"Не менять","Keep current")]
+    let cols = if room < 558.0 { 2u32 } else { 4u32 }
+    for i in 0u32..(4u32/cols) {
+        v.row("output$i",ui.Box { gap: 6.0 }) { mut v =>
+            for j in 0u32..cols {
+                let k = i*cols+j
+                v.button_box("out$k",choices[k.to_u64()],.Fill,.Fixed(36.0),if o.clip == k { active } else { normal },.SetBar { item: 920+k })
+            }
+        }
+    }
+    option_switch(mut v,930,tx(en,"Анимация захвата","Capture animation"),o.motion,ink,tints(s.data.theme),use_motion(s))
+    if o.motion && !use_motion(s) { v.text("quiet",tx(en,"Анимации отключены в общих настройках или системе","Motion disabled in General or Windows"),dim) }
+    v.row("capture",ui.Box { gap: 8.0 }) { mut v =>
+        v.button_box("region",tx(en,"Снять область","Capture region"),.Fixed(158.0),.Fixed(36.0),primary,.SetBar { item: 947 })
+        v.button_box("screen",tx(en,"Снять экран","Capture screen"),.Fixed(147.0),.Fixed(36.0),normal,.SetBar { item: 948 })
+    }
+}

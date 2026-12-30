@@ -7,6 +7,7 @@ priv enum WriteAction {
     Compose { text: str }
     Click { x: f32,y: f32,count: u32,extend: bool,drag: bool }
     Wheel { delta: f32 }
+    Scrub { top: u64,grab: f32 }
     Release { x: f32,y: f32 }
     CancelDrag
     Focus { active: bool }
@@ -180,7 +181,7 @@ priv fn edit_draft(mut s: State,move action: WriteAction,grid: Paper,mut cmds: u
         .Click { x,y,count,extend,drag } => draft_click(mut s.draft,s.note,x,y,count,extend,drag,s.host)
         .Focus { active } => {
             s.draft.focus = active
-            if !active { s.draft.dragging = false; s.draft.composition = "" }
+            if !active { s.draft.rail_grab = -1.0; s.draft.dragging = false; s.draft.composition = "" }
         }
         .Compose { text } => s.draft.composition = move text
         .Release { x,y } => {
@@ -190,6 +191,12 @@ priv fn edit_draft(mut s: State,move action: WriteAction,grid: Paper,mut cmds: u
             s.draft.dragging = false
         }
         .CancelDrag => s.draft.dragging = false
+        .Scrub { top,grab } => {
+            s.draft.dragging = false
+            s.draft.rail_grab = grab
+            s.draft.wheel = 0.0
+            s.draft.top = top
+        }
         .Wheel { delta } => draft_scroll(mut s.draft,s.note,delta)
         .Preview => {
             s.draft.preview = !s.draft.preview
@@ -215,7 +222,7 @@ priv fn edit_draft(mut s: State,move action: WriteAction,grid: Paper,mut cmds: u
     }
     if !changed { return }
     if s.page is .Remote { s.dirty = true; return }
-    s.offer = prune_offers(mut s.pending,s.offer,s.note)
+    s.offer = if enabled(s.settings_bar.values,3) { prune_offers(mut s.pending,s.offer,s.note) } else { "" }
     s.dirty = true
     s.seq += 1
     s.status = "Сохранение…"

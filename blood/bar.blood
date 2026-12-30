@@ -359,7 +359,15 @@ priv fn rail_content(dc: u64,face: u64,strip: Strip,width: i32,pins: Vec<Link>,h
         } else { label(dc,tx(hover.english,"Отпустите для отмены","Release to cancel"),tail,184,muted) }
     }
     else if hover.undo { undo_badge(dc,width,hover.english) }
-    else if !note.is_empty() { label(dc,notice(hover.english,note),tail,184,scarlet) }
+    else if !note.is_empty() {
+        let text = wide(notice(hover.english,note))
+        // Measure using the selected typeface and wrap inside the status area.
+        let rect = Bounds { left: tail,right: tail+184 }
+        let h = Win.text(dc,text,-1,mut rect,0xc11)
+        rect = Bounds { left: tail,top: std.num.max(3,(56-h)/2),right: tail+184,bottom: 53 }
+        let _ = Win.ink(dc,scarlet)
+        let _ = Win.text(dc,text,-1,mut rect,0x811)
+    }
     else {
         if tool_width(8,grid.mask) > 0 { paint_meter(dc,rail_center(8,grid),strip.meter,tool == 8) }
         let numbers = Win.font(-14,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans SemiBold"))
@@ -443,7 +451,7 @@ priv fn show_page(page: str) -> bool needs { std.sys.Process, Win,Desk } {
     detached(cmd)
 }
 
-priv fn bar_menu(english: bool,hwnd: u64, x: i32, y: i32, pin: bool) -> u32 needs { Win, Desk } {
+priv fn bar_menu(opts: DeskOptions,english: bool,hwnd: u64, x: i32, y: i32, pin: bool) -> u32 needs { Win, Desk } {
     let menu = Win.menu()
     if pin {
         let _ = Win.append(menu,0,27,wide(tx(english,"Открыть в Brave","Open in Brave")))
@@ -452,10 +460,10 @@ priv fn bar_menu(english: bool,hwnd: u64, x: i32, y: i32, pin: bool) -> u32 need
         let _ = Win.append(menu,0,29,wide(tx(english,"В корзину Leaf","Move to trash")))
         let _ = Win.append(menu, 0, 20, wide(tx(english,"Снять с панели","Unpin")))
     } else {
-        let _ = Win.append(menu,0,61,wide(tx(english,"Поиск программ","Find apps")))
-        let _ = Win.append(menu,0,54,wide(tx(english,"Закладки","Bookmarks")))
-        let _ = Win.append(menu,0,59,wide(tx(english,"Дневник","Diary")))
-        let _ = Win.append(menu,0,58,wide(tx(english,"Записи","Records")))
+        if enabled(opts,7) { let _ = Win.append(menu,0,61,wide(tx(english,"Поиск программ","Find apps"))) }
+        if enabled(opts,3) { let _ = Win.append(menu,0,54,wide(tx(english,"Закладки","Bookmarks"))) }
+        if enabled(opts,8) { let _ = Win.append(menu,0,59,wide(tx(english,"Дневник","Diary"))) }
+        if enabled(opts,9) { let _ = Win.append(menu,0,58,wide(tx(english,"Записи","Records"))) }
         let _ = Win.append(menu,0,5,wide(tx(english,"Настройки","Settings")))
         let _ = Win.append(menu,0x800,0,wide(""))
         let _ = Win.append(menu,0,60,wide(tx(english,"Панель управления","Control Panel")))
@@ -525,11 +533,25 @@ priv fn available(area: Bounds,opts: DeskOptions,mut hover: Hover) -> u64 {
 }
 
 
-priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn session(hwnd: u64,probe: bool,mut reload_session: bool) needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let ready = Ole.init(0) >= 0
     let reset = Desk.message_id(wide("TaskbarCreated"))
     let _ = Desk.subclass(hwnd,Desk.panel_proc().raw(),1,reset.to_u64())
-    let drop = if ready { attach(hwnd) } else { 0 }
+    let preferred = runtime_options(desk_options())
+    let panel = probe || enabled(preferred,5)
+    let bookmarks = enabled(preferred,3)
+    let diary = enabled(preferred,8)
+    let apps = enabled(preferred,7)
+    let keys = enabled(preferred,11)
+    // Listen before tray discovery and bookmark I/O. An early Win release
+    // waits on the bar queue while its initial frame is being prepared.
+    let launcher = LaunchPanel {}
+    if !probe { set_launch_keys(mut launcher.keys,hwnd,preferred.launcher,preferred.caps) }
+    defer {
+        for id in [1u64,5,6,7,18,19,20,0x519] { let _ = Desk.stop_timer(hwnd,id) }
+        if panel { let _ = Win.show(hwnd,0) }
+    }
+    let drop = if ready && panel && bookmarks { attach(hwnd) } else { 0 }
     defer {
         if drop != 0 { let _ = Ole.unhook(hwnd); let _ = decref(drop) }
         if ready { Ole.end() }
@@ -538,66 +560,60 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
     defer stop_watching(mut watch)
     let taskbar = TaskbarSession {}
     defer end_taskbar(mut taskbar)
-    if !probe { start_taskbar(mut taskbar) }
-    let preferred = desk_options()
+    if panel && !probe { start_taskbar(mut taskbar) }
     let location = Tick { value: display_point() }
     let screen = screen_at(location.value)
     let opts = options_at(preferred,location.value,screen)
     let reserved = Reservation {}
     defer release_space(hwnd,mut reserved)
     let strip = Strip {}
-    if tool_width(8,opts.hidden_tools) > 0 { sample_bar(mut strip.meter) }
-    refresh_strip(mut strip,opts,true)
+    if panel && tool_width(8,opts.hidden_tools) > 0 { sample_bar(mut strip.meter) }
+    if panel { refresh_strip(mut strip,opts,true) }
     defer { free_badges(strip.tasks); free_badges(strip.tray) }
     let last_frame = RailFrame {}
     let ticks: u64 = 0
-    let hover = Hover { marks: opts.marks,english: english_ui(),recent_shot: !latest_shot().is_empty(),motion: animations(),alerts: notification_total() ?? 0 }
-    let area = place_panel(hwnd,mut reserved,screen,opts,!probe)
+    let hover = Hover { marks: opts.marks,english: english_ui(),recent_shot: panel && enabled(opts,10) && !latest_shot().is_empty(),motion: animations(),alerts: if panel { notification_total() ?? 0 } else { 0 } }
+    let area = if panel { place_panel(hwnd,mut reserved,screen,opts,!probe) } else { screen.bounds }
     let slots = available(area,opts,mut hover)
     let shell = Desk.by_class(wide("Shell_TrayWnd"),0)
-    let has_tray = !probe && tray(hwnd,0)
+    let has_tray = panel && !probe && tray(hwnd,0)
     let hidden = false
     let covered = false
-    if !probe { let _ = Win.hotkey(hwnd,2,0x4003,66) }
+    if panel && keys && !probe { let _ = Win.hotkey(hwnd,2,0x4003,66) }
     if probe { opts.caps = false }
-    let caps_busy = opts.caps && Win.hotkey(hwnd,3,0x4000,20) == 0
-    if caps_busy { opts.caps = false }
-    preferred.caps = opts.caps
+    if opts.caps { let _reset = reset_caps() }
     let layout = LayoutSwitch {}
     defer {
         let _ = Win.offkey(hwnd,2)
-        let _ = Win.offkey(hwnd,3)
         if has_tray { let _removed = tray(hwnd,2) }
     }
     let undo = UndoDrop {}
-    let pins = win_pins(slots,mut hover)
+    let pins: Vec<Link> = if panel && bookmarks { win_pins(slots,mut hover) } else { [] }
     defer clear_rail_icons(mut hover)
-    let stamp = version_stamp()
-    let width = bar_size(mut strip,hwnd,pins.len()+(if hover.extra > 0 { 1 } else { 0 }), area, opts)
+    let stamp = if panel && bookmarks { version_stamp() } else { 0 }
+    let width = if panel { bar_size(mut strip,hwnd,pins.len()+(if hover.extra > 0 { 1 } else { 0 }), area, opts) } else { 0 }
     let _ = Win.timer(hwnd, 1, 1500, 0)
-    if !probe { let _ = Win.timer(hwnd,18,350,0) }
+    if panel && !probe { let _ = Win.timer(hwnd,18,350,0) }
     let release_at = Desk.uptime_ms()+5000
     let queue_at = Desk.uptime_ms()+3000
     let relay = TrayRelay {}
     let pressed = std.u64.MAX
     let press_kind: u32 = 0
     let binding: i32 = 0
-    let bound = probe || bind_shortcut(hwnd,mut binding,opts)
-    paint(strip,hwnd,width,pins,opts.scale,hover, if drop == 0 { "Перетаскивание недоступно" } else if caps_busy { "Caps Lock уже занят" } else if !bound { "Сочетание занято" } else if reserved.failed { "Нет места для панели" } else { "" })
-    if !probe { let _ = Win.show(hwnd,4) }
+    let bound = probe || !keys || !diary || bind_shortcut(hwnd,mut binding,opts)
+    if panel { paint(strip,hwnd,width,pins,opts.scale,hover, if bookmarks && drop == 0 { "Нет доступа" } else if !bound { "Сочетание занято" } else if reserved.failed { "Нет места для панели" } else { "" }) }
+    if panel && !probe { let _ = Win.show(hwnd,4) }
     let q = FastNote {}
-    let launcher = LaunchPanel {}
     let next_index: u64 = 0
-    if !probe {
+    if !probe && apps {
         load_programs(mut launcher)
-        set_launch_keys(mut launcher.keys,hwnd,opts.launcher,opts.caps)
         let roots = program_roots()
         for i in 0..roots.len() {
             if roots[i].is_empty() { continue }
             let h = Desk.watch_tree(wide(roots[i]),if i < 2 { 1 } else { 0 },0x1b)
             if h != 0 && h != std.u64.MAX { launcher.watches.push(h) }
         }
-        reindex_apps()
+        let _ = reindex_apps()
     }
     defer {
         set_launch_keys(mut launcher.keys,hwnd,false,false)
@@ -610,6 +626,12 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
     let e = Event {}
     while Win.exists(hwnd) != 0 && Win.get(mut e, 0, 0, 0) > 0 {
         if e.hwnd == hwnd {
+            // UI Automation invokes a tray button once. A second invocation
+            // on WM_LBUTTONDBLCLK can immediately hide a toggle-style window.
+            if e.message == 0x203 && relay.started != 0 && !relay.right && Desk.uptime_ms()-relay.started < 550 {
+                let at = strip_hit(strip,rail_layout(strip,pins.len(),hover).camera.to_u64()-14,(e.lp & 65535)*100/opts.scale.to_u64())
+                if at >= 100 && at != std.u64.MAX && !strip.tray.is_empty() && strip.tray[(strip.tray_page+at-100)%strip.tray.len()].name == relay.name { continue }
+            }
             if e.message == 0x203 { e.message = 0x201 }
             if e.message == 0x206 { e.message = 0x204 }
             if e.message == 0x201 || e.message == 0x204 || e.message == 0x312 || e.message == 0x8062 ||
@@ -617,20 +639,30 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
                 hide_rail_tip(hwnd,mut tip)
             }
         }
-        if !probe && e.hwnd == hwnd && e.message == 0x80b1 {
+        if apps && !probe && e.hwnd == hwnd && (e.message == 0x80b1 || e.message == 0x80b9) {
+            let retry = e.message == 0x80b9
+            let opening = launcher.shell == 0
+            let stamp = if opening { launch_input() } else { 0u64 }
+            if retry && (!opening || e.wp != stamp || stamp == 0 || e.lp > Desk.uptime_ms() || Desk.uptime_ms()-e.lp >= 200) { continue }
             dismiss_menu(mut sheet)
             hide_rail_tip(hwnd,mut tip)
             toggle_launch(mut launcher,hwnd,opts,hover.english,hover.motion)
+            // Retry a failed native window or bitmap once, on a fresh turn.
+            // A second Win press, outside click or explicit close always wins.
+            if opening && !retry && launcher.shell == 0 && stamp != 0 && stamp == launch_input() {
+                let _ = Win.post(hwnd,0x80b9,stamp,Desk.uptime_ms())
+            }
             continue
         }
-        if e.hwnd == hwnd && e.message == 0x80b2 {
-            if launcher.shell == 0 || launcher.data.is_empty() {
+        if apps && e.hwnd == hwnd && e.message == 0x80b2 {
+            if e.wp == 1 { launcher.shelf.recent = [] }
+            if e.wp == 1 || launcher.shell == 0 || launcher.data.is_empty() {
                 load_programs(mut launcher)
                 if launcher.shell != 0 { app_search(mut launcher); launch_paint(launcher) }
             } else { launcher.dirty = true }
             continue
         }
-        if e.hwnd == hwnd && e.message == 0x80b3 {
+        if panel && e.hwnd == hwnd && e.message == 0x80b3 {
             let reason = if e.wp == 1 { tx(hover.english,"Caps Lock недоступен","Caps Lock unavailable") }
                 else if e.wp == 0 { tx(hover.english,"Win недоступна","Win unavailable") }
                 else { tx(hover.english,"Клавиши недоступны","Shortcuts unavailable") }
@@ -658,7 +690,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
                 let index = strip.tray_slots-1+(page-109).to_u64()*12+picked.to_u64()-1
                 if index < strip.tray.len() {
                     end_relay(mut relay,hwnd)
-                    let feedback = tray_click(mut relay,strip.tray[index],hwnd,anchor,e.y,right)
+                    let feedback = tray_click(mut relay,strip,index,hwnd,anchor,e.y,right)
                     paint(strip,hwnd,width,pins,opts.scale,hover,feedback)
                 }
                 continue
@@ -693,13 +725,46 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
             continue
         }
         if !probe && layout_event(mut layout,e,opts.caps) {
-            if layout.failed {
+            if panel && layout.failed {
                 layout.failed = false
                 paint(strip,hwnd,width,pins,opts.scale,hover,"Язык недоступен  ·  ПКМ")
             }
             continue
         }
         if e.message == 16 { if close_note(mut q) { break }; continue }
+        // The invisible host only routes the enabled services. Rebuild their
+        // lifetime on a module change so every old OS registration is released.
+        if !probe && e.message == 0x8063 && (!panel || desk_options().disabled != preferred.disabled) {
+            if close_note(mut q) { reload_session = true; break }
+            continue
+        }
+        if !probe && e.message == 0x113 && e.wp == 1 {
+            // Windows may remove a timed-out low-level hook without warning.
+            // Only repair a leaked toggle once the physical key is released.
+            if opts.caps && (Win.key(20) & 1) != 0 && Desk.drag_escape(20) >= 0 && reset_caps() {
+                if launcher.keys.thread != 0 {
+                    let _ = Desk.thread_post(launcher.keys.id.value.to_u32(),0x8004,if opts.launcher { 1 } else { 0 },2)
+                } else { set_launch_keys(mut launcher.keys,hwnd,opts.launcher,true) }
+            }
+            if Desk.uptime_ms() >= release_at { check_due(q.shell == 0); release_at = Desk.uptime_ms()+60000 }
+            if bookmarks && Desk.uptime_ms() >= queue_at { launch_checks(); queue_at = Desk.uptime_ms()+60000 }
+            let changed_apps = false
+            for h in launcher.watches {
+                if Desk.wait_event(h,0) == 0 { let _ = Desk.reset_watch(h); changed_apps = true }
+            }
+            if changed_apps { next_index = Desk.uptime_ms()+500 }
+            if next_index != 0 && Desk.uptime_ms() >= next_index { let _ = reindex_apps(); next_index = 0 }
+            if enabled(opts,9) { watch_records(mut watch) }
+            if panel && tool_width(8,opts.hidden_tools) > 0 { sample_bar(mut strip.meter) }
+        }
+        if !panel {
+            if e.message == 0x8062 { let _opened = show_page("--settings") }
+            if e.message == 0x312 && binding != 0 && e.wp == binding.to_u64() {
+                if q.shell != 0 { let _saved = close_note(mut q) }
+                else if begin_note(mut q,false) != 0 { dispose_quick(mut q) }
+            }
+            continue
+        }
         let act: u32 = 0
         let px = (e.lp & 65535)*100/opts.scale.to_u64()
         let grid = rail_layout(strip,pins.len(),hover)
@@ -723,8 +788,9 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
             continue
         }
         if e.message == 0x8069 {
+            if !enabled(opts,10) { continue }
             hover.recent_shot = !latest_shot().is_empty()
-            paint(strip,hwnd,width,pins,opts.scale,hover,if e.wp == 2 { tx(hover.english,"PNG сохранён · буфер занят","PNG saved · clipboard busy") } else if e.wp != 0 || !hover.recent_shot { tx(hover.english,"Не удалось сохранить PNG","Could not save PNG") } else { tx(hover.english,"Снимок скопирован","Screenshot copied") })
+            paint(strip,hwnd,width,pins,opts.scale,hover,if e.wp == 3 { tx(hover.english,"Снимок сохранён","Screenshot saved") } else if e.wp == 2 { tx(hover.english,"Снимок сохранён · буфер занят","Saved · clipboard busy") } else if e.wp != 0 || !hover.recent_shot { tx(hover.english,"Ошибка сохранения","Save failed") } else { tx(hover.english,"Снимок скопирован","Screenshot copied") })
             continue
         }
         let py = ((e.lp >> 16) & 65535)*100/opts.scale.to_u64()
@@ -901,6 +967,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
             continue
         }
         if e.message == 0x8061 {
+            if !bookmarks || drop == 0 { continue }
             let raw = take_drop(drop)
             let urls = drop_urls(raw,e.wp == 1)
             let title = drop_label(raw,e.wp == 1)
@@ -935,18 +1002,6 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
             continue
         }
         if e.message == 0x113 || e.message == 0x8063 || e.message == 0x8065 || e.message == 0x8067 || (e.message == 0x312 && e.wp == 2) {
-            if !probe && e.message == 0x113 && e.wp == 1 {
-                if Desk.uptime_ms() >= release_at { check_due(q.shell == 0); release_at = Desk.uptime_ms()+60000 }
-                if Desk.uptime_ms() >= queue_at { launch_checks(); queue_at = Desk.uptime_ms()+60000 }
-                let changed_apps = false
-                for h in launcher.watches {
-                    if Desk.wait_event(h,0) == 0 { let _ = Desk.reset_watch(h); changed_apps = true }
-                }
-                if changed_apps { next_index = Desk.uptime_ms()+500 }
-                if next_index != 0 && Desk.uptime_ms() >= next_index { reindex_apps(); next_index = 0 }
-                watch_records(mut watch)
-                if tool_width(8,opts.hidden_tools) > 0 { sample_bar(mut strip.meter) }
-            }
             let restart = Desk.by_class(wide("Shell_TrayWnd"),0)
             if !probe && !hidden { sync_taskbar(mut taskbar) }
             if e.message == 0x8067 && !probe { reserved = Reservation {}; has_tray = false }
@@ -971,21 +1026,17 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
                 if hide != taskbar.requested {
                     if hide { start_taskbar(mut taskbar) } else { end_taskbar(mut taskbar) }
                 }
-                let fresh = desk_options()
-                if binding == 0 || preferred.key != fresh.key || preferred.mods != fresh.mods {
+                let fresh = runtime_options(desk_options())
+                if keys && diary && (binding == 0 || preferred.key != fresh.key || preferred.mods != fresh.mods) {
                     if !bind_shortcut(hwnd,mut binding,fresh) {
                         fresh.key = preferred.key
                         fresh.mods = preferred.mods
                         warning = "Сочетание занято"
                     }
                 }
-                if opts.caps && !fresh.caps { let _ = Win.offkey(hwnd,3) }
-                if !opts.caps && fresh.caps && Win.hotkey(hwnd,3,0x4000,20) == 0 {
-                    fresh.caps = false
-                    warning = "Caps Lock уже занят"
-                }
+                if !opts.caps && fresh.caps { let _reset = reset_caps() }
                 if !probe { set_launch_keys(mut launcher.keys,hwnd,fresh.launcher,fresh.caps) }
-                if !warning.is_empty() { let _saved = remember(fresh) }
+                if !warning.is_empty() { let raw = desk_options(); raw.key = preferred.key; raw.mods = preferred.mods; let _saved = remember(raw) }
                 hover.marks = fresh.marks
                 if q.shell != 0 && (q.day_icon != fresh.marks.days || q.tone.english != hover.english) {
                     q.day_icon = fresh.marks.days
@@ -1001,7 +1052,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
                 covered = hide
                 if !hidden { let _ = Win.show(hwnd,if hide { 0 } else { 4 }) }
             }
-            let now = version_stamp()
+            let now = if bookmarks { version_stamp() } else { 0 }
             let next = place_panel(hwnd,mut reserved,screen,opts,!probe && !covered && !hidden)
             if reserved.failed { warning = "Нет места для панели" }
             let dir = folder()
@@ -1111,7 +1162,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
                     y = if opts.top { r.bottom } else { r.top }
                 }
                 if !native && open_commands(mut sheet,hwnd,x,page,menu_key,pins,if hit { pin } else { std.u64.MAX },opts,has_tray,hidden,taskbar.stop != 0,hover.motion) { continue }
-                act = bar_menu(hover.english,hwnd,x,y,hit)
+                act = bar_menu(opts,hover.english,hwnd,x,y,hit)
             }
             if act == 0 { continue }
             if act == 80 { paint(strip,hwnd,width,pins,opts.scale,hover,tx(hover.english,"Не удалось сбросить Caps Lock","Caps Lock reset failed")); continue }
@@ -1235,7 +1286,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
                 let _ = Win.timer(hwnd,6,32,0)
                 continue
             }
-            else if camera != 0 { act = if camera == 49 && Win.key(16) < 0 { 52 } else { camera } }
+            else if camera != 0 { act = if camera != 49 { camera } else if Win.key(16) < 0 { 52 } else { 50 } }
             else if action == 12 { act = 7 }
             else if action == 4 { act = 10 }
             else if action == 5 { act = if opts.terminal == 2 { 19 } else if opts.terminal == 1 { 56 } else { 55 } }
@@ -1255,7 +1306,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
             else if action == 8 { act = 36 }
             else if action == 9 {
                 switch_layout(hwnd,mut layout)
-                if layout.failed {
+                if panel && layout.failed {
                     layout.failed = false
                     paint(strip,hwnd,width,pins,opts.scale,hover,"Выберите язык  ·  ПКМ")
                 }
@@ -1266,6 +1317,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
             else { continue }
         }
         if act >= 47 && act <= 53 {
+            if !enabled(opts,10) { continue }
             let feedback = camera_action(hwnd,act,mut hover)
             if !feedback.is_empty() { paint(strip,hwnd,width,pins,opts.scale,hover,feedback) }
             continue
@@ -1280,6 +1332,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
         }
         if act >= 10 && act != 54 { shell_task(act); continue }
         if act == 3 {
+            if !diary { let _opened = show_page("--settings"); continue }
             if q.shell != 0 { let _saved = close_note(mut q); continue }
             if begin_note(mut q,false) != 0 {
                 dispose_quick(mut q)
@@ -1295,6 +1348,7 @@ priv fn session(hwnd: u64,probe: bool) needs { Win, Desk, Ole, TrayApi, std.Unsa
                 54 => "--search"
                 _ => "--library"
             }
+            if !allowed_mode(opts,mode) { mode = if bookmarks { "--library" } else if diary { "--note" } else if enabled(opts,9) { "--records" } else { "--settings" } }
             if !show_page(mode) { paint(strip,hwnd,width,pins,opts.scale,hover, "Не удалось открыть окно") }
             continue
         }
@@ -1329,7 +1383,8 @@ pub fn dock(probe: bool) -> u8 needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.
     let hwnd = Win.create(0x08000088, wide("STATIC"), wide(if probe { "Leaf Bar endurance probe" } else { "Leaf Blood Bar" }), 0x8000010e, x, area.bottom-130, width, 56, 0, 0, 0, 0)
     if hwnd == 0 { return 3 }
     brand(hwnd)
-    session(hwnd,probe)
+    let reload_session = true
+    while reload_session && Win.exists(hwnd) != 0 { reload_session = false; session(hwnd,probe,mut reload_session) }
     let _ = Win.close(hwnd)
     0
 }

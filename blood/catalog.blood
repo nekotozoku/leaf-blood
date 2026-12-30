@@ -338,6 +338,7 @@ priv fn compact_results(mut s: State) -> bool needs { std.sys.Env,std.sys.Fs } {
 }
 
 priv fn update_results(mut s: State) needs { std.sys.Env,std.sys.Fs } {
+    if !enabled(s.settings_bar.values,3) && !(s.page is .History) { return }
     update_counts(mut s)
     if s.catalog.active {
         if compact_results(mut s) { return }

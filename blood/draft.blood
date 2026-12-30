@@ -16,6 +16,7 @@ priv struct Draft {
     top: u64 = 0
     focus: bool = false
     dragging: bool = false
+    rail_grab: f32 = -1.0
     clicks: u32 = 0
     preview: bool = false
     composition: str = ""

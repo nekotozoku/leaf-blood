@@ -33,8 +33,7 @@ pub fn launch_keys(code: i32,msg: u64,data: u64) -> u64 {
 }
 
 // RegisterHotKey alone lets Windows toggle the lock before WM_HOTKEY.
-// Consume bare Caps before the OS updates its state. Modified shortcuts
-// pass through, including their release if the modifier is released first.
+// Consume both edges before the OS updates its state.
 @target(os: "windows")
 @c_fn("leaf_CapsKeys")
 pub fn caps_keys(code: i32,msg: u64,data: u64) -> u64 {
@@ -43,11 +42,10 @@ pub fn caps_keys(code: i32,msg: u64,data: u64) -> u64 {
             let k = std.ffi.Ptr.from_raw<u32>(data)
             if k.read() == 20 && !((k.read_at(2) & 16) != 0 && k.read_at(4) == 0x4c434150) {
                 let up = (k.read_at(2) & 128) != 0
-                let modified = Desk.drag_escape(16) < 0 || Desk.drag_escape(17) < 0 || Desk.drag_escape(18) < 0 ||
-                    Desk.drag_escape(91) < 0 || Desk.drag_escape(92) < 0
-                if Desk.drag_escape(20) >= 0 && (up || !modified) {
-                    if Desk.thread_post(Win.own_thread(),0x8003,if up { 0 } else { 1 },0) != 0 { return 1 }
-                }
+                // Own the complete press, including repeats and overlapping
+                // modifiers. Only Leaf's tagged reset may toggle the OS lock.
+                let _ = Desk.thread_post(Win.own_thread(),0x8003,if up { 0 } else { 1 },0)
+                return 1
             }
         }
         Desk.next_key(0,code,msg,data)
@@ -72,7 +70,7 @@ pub fn launch_key_loop(owner: u64) -> u32 {
                     handle = 0
                     pending = 0
                 }
-                if e.lp == 0 && caps != 0 {
+                if e.lp != 1 && caps != 0 {
                     let _ = Desk.unhook_keys(caps)
                     caps = 0
                     held = false

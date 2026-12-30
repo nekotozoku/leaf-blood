@@ -99,10 +99,10 @@ priv fn switch_layout(hwnd: u64,mut state: LayoutSwitch) needs { Desk,Win } {
 
 // Handle this before the general WM_TIMER path. Let through one timer tick
 // when the actual HKL changes so the bar redraws the language immediately.
-// The keyboard thread sends one notification per bare Caps press.
+// The keyboard thread sends one notification per physical Caps press.
 priv fn layout_event(mut state: LayoutSwitch,e: Event,enabled: bool) -> bool needs { Desk,Win } {
     if e.message == 0x80b4 {
-        if enabled { switch_layout(e.hwnd,mut state) }
+        if enabled { let _cleared = reset_caps(); switch_layout(e.hwnd,mut state) }
         return true
     }
     if e.message != 0x113 || e.wp != 0x519 { return false }

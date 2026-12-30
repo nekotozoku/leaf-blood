@@ -280,6 +280,7 @@ priv fn clear_rail_icons(mut h: Hover) needs { Desk } {
 }
 
 priv fn win_pins(slots: u64,mut h: Hover) -> Vec<Link> needs { Desk,std.sys.Fs,std.sys.Env } {
+    if !enabled(desk_options(),3) { return [] }
     let pins = current_pins(slots,mut h)
     clear_rail_icons(mut h)
     let dir = folder()

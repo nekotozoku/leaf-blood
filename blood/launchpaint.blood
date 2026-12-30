@@ -34,7 +34,7 @@ priv fn visible_app(p: LaunchPanel,n: u64) -> Option<AppLink> {
 }
 
 priv fn app_image_step(mut p: LaunchPanel) -> bool needs { Desk,Ole } {
-    for n in 0..16 {
+    for n in 0..(10+launch_capacity(p)) {
         let .Some(link) = visible_app(p,n) else { continue }
         if (p.images.any { image => image.target == link.target }) { continue }
         let info = Vec.filled<u64>(87,0)
@@ -51,7 +51,7 @@ priv fn app_image_step(mut p: LaunchPanel) -> bool needs { Desk,Ole } {
         if p.images.len() >= 48 {
             for j in 0..p.images.len() {
                 let used = false
-                for m in 0..16 {
+                for m in 0..(10+launch_capacity(p)) {
                     if visible_app(p,m) is .Some(row) && row.target == p.images[j].target { used = true; break }
                 }
                 if !used {

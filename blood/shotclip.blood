@@ -1,0 +1,63 @@
+namespace leaf
+
+// CF_DIB is a self-contained, bottom-up 24-bit image. No dependence on
+// clipboard format synthesis or the lifetime of the capture process.
+priv fn shot_dib(bitmap: u64,w: u64,h: u64) -> u64 needs { Win,Desk,Ole,std.Unsafe } {
+    let stride = (w*3+3)/4*4
+    let size = stride*h
+    let dc = Win.get_dc(0)
+    if dc == 0 { return 0 }
+    defer { let _ = Win.release_dc(0,dc) }
+    let mem = Ole.alloc(66,40+size)
+    if mem == 0 { return 0 }
+    let address = Ole.lock(mem)
+    if address == 0 { let _ = Ole.free(mem); return 0 }
+    let info = Vec.filled<u32>(11,0)
+    info[0] = 40
+    info[1] = w.to_u32()
+    info[2] = h.to_u32()
+    info[3] = 0x00180001
+    info[5] = size.to_u32()
+    let lines = Desk.clipboard_dib(dc,bitmap,0,h.to_u32(),address+40,mut info.items.slice_mut(0,11),0)
+    let header = std.ffi.MutPtr.from_raw<u32>(address)
+    for i in 0..10 { header.write_at(i,info[i]) }
+    let _ = Ole.unlock(mem)
+    if lines != h.to_i32() { let _ = Ole.free(mem); return 0 }
+    mem
+}
+
+priv fn shot_png_data(path: str) -> u64 needs { Ole,std.Unsafe,std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) ?? []
+    if bytes.len() < 45 { return 0 }
+    let mem = Ole.alloc(66,bytes.len())
+    if mem == 0 { return 0 }
+    let address = Ole.lock(mem)
+    if address == 0 { let _ = Ole.free(mem); return 0 }
+    let data = std.ffi.MutPtr.from_raw<u8>(address)
+    for i in 0..bytes.len() { data.write_at(i,bytes[i]) }
+    let _ = Ole.unlock(mem)
+    mem
+}
+
+priv fn copy_shot(hwnd: u64,path: str) -> bool needs { Win,Desk,Ole,std.Unsafe,std.sys.Fs,std.sys.Clock } {
+    if hwnd == 0 { return false }
+    let size = Tick {}
+    let bitmap = decode_shot(path,mut size)
+    if bitmap == 0 { return false }
+    let dib = shot_dib(bitmap,size.value & 65535,size.value>>16)
+    let _ = Win.delete(bitmap)
+    if dib == 0 { return false }
+    let format = if path.ends_with(".png") { Ole.cache(wide("PNG")) } else { 0u32 }
+    let png = if format != 0 { shot_png_data(path) } else { 0u64 }
+    let opened = for i in 0..13 {
+        if i > 0 { std.sys.Clock.sleep(std.time.millis(25)) }
+        if Win.clipboard(hwnd) != 0 { break true }
+    } else { false }
+    defer { if opened { let _ = Win.end_clipboard() } }
+    let empty = opened && Win.empty_clipboard() != 0
+    let ok = empty && Win.write_clipboard(8,dib) != 0
+    if !ok { let _ = Ole.free(dib) }
+    let exact = empty && png != 0 && Win.write_clipboard(format,png) != 0
+    if png != 0 && !exact { let _ = Ole.free(png) }
+    ok || exact
+}

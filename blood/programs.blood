@@ -133,18 +133,32 @@ priv fn index_programs() -> u8 needs { Win,Desk,Ole,std.Unsafe,std.sys.Env,std.s
     data.rows.sort_by_key { a => std.text.lower(a.title) }
     let encoded = std.json.encode(data)
     if (std.sys.Fs.read_text("$dir/programs.json") ?? "") == encoded { return 0 }
+    if !enabled(desk_options(),7) { return 0 }
     if (try replace_text("$dir/programs.json",encoded)).is_err() { return 3 }
     let bar = leaf_window("Leaf Blood Bar",false)
     if bar != 0 { let _ = Win.post(bar,0x80b2,0,0) }
     0
 }
 
-priv fn reindex_apps() needs { std.sys.Process } {
+priv fn reindex_apps() -> bool needs { std.sys.Process } {
     let exe = std.sys.Process.self_path() ?? ""
-    if exe.is_empty() { return }
+    if exe.is_empty() { return false }
     let cmd = std.sys.command(exe)
     cmd.args = ["--index-programs"]
-    let _job = detached(cmd)
+    detached(cmd)
+}
+
+priv fn clear_launch_history() -> bool needs { std.sys.Env,std.sys.Fs,Win } {
+    let dir = folder()
+    if dir.is_empty() { return false }
+    let path = "$dir/launcher.json"
+    if !(std.sys.Fs.exists(path) ?? true) { return true }
+    let .Ok { value: saved } = (try std.json.decode<AppShelf>(std.sys.Fs.read_text(path) ?? "")) else { return false }
+    saved.recent = []
+    if (try replace_text(path,std.json.encode(saved))).is_err() { return false }
+    let host = Win.find(0,wide("Leaf Blood Bar"))
+    if host != 0 { let _ = Win.post(host,0x80b2,1,0) }
+    true
 }
 
 priv fn app_aliases(label: str) -> str {

@@ -1,7 +1,7 @@
 namespace leaf
 
 priv fn use_picked(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
-    if s.page is .Knowledge && !s.books.path.is_empty() && !s.picker.opened { book_action(mut s,.Append,0) }
+    if (s.page is .Knowledge || (s.page is .Settings && s.settings_section == 3)) && !s.books.path.is_empty() && !s.picker.opened { book_action(mut s,.Append,0) }
     else if s.page is .Import && !s.source.is_empty() && !s.picker.opened { start_scan(mut s,s.import_kind == 3) }
 }
 

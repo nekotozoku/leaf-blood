@@ -58,6 +58,10 @@ priv fn prose_face(run: ProseRun,level: u32,italic: u8) -> ui.Font {
 }
 
 priv fn render_paragraph(mut v: ui.View<Msg>,runs: Vec<ProseRun>,width: f32,level: u32,italic: u8,weak: bool,t: Tints) {
+    paragraph_aligned(mut v,runs,width,level,italic,weak,t,0)
+}
+
+priv fn paragraph_aligned(mut v: ui.View<Msg>,runs: Vec<ProseRun>,width: f32,level: u32,italic: u8,weak: bool,t: Tints,justify: u32) {
     let chunks: Vec<ProseRun> = []
     let used = 0.0
     let line: u64 = 0
@@ -95,7 +99,7 @@ priv fn render_paragraph(mut v: ui.View<Msg>,runs: Vec<ProseRun>,width: f32,leve
     for j in 0..line+1 {
         let first = from
         while from < chunks.len() && chunks[from].line == j { from += 1 }
-        v.row_ix(j,ui.Box { h: .Fixed(height),align: .Center }) { mut v =>
+        v.row_ix(j,ui.Box { w: .Fill,h: .Fixed(height),align: .Center,justify: if justify == 1 { .Center } else if justify == 2 { .End } else { .Start } }) { mut v =>
             for k in first..from {
                 let r = chunks[k]
                 let font = prose_face(r,level,italic)
@@ -152,34 +156,36 @@ priv fn render_record(mut v: ui.View<Msg>,s: State) {
             v.col("title",ui.Box { w: .Fill }) { mut v => render_paragraph(mut v,[ProseRun { text: doc.title.clone() }],w,1,s.italic,false,t) }
         }
     }
-    for j in std.num.max(top,b.batch)..std.num.min(b.batch+80,b.lines.len()) {
+    let skip_to = std.num.max(top,b.batch)
+    let end = std.num.min(b.batch+80,b.lines.len())
+    for j in std.num.max(top,b.batch)..end {
+        if j < skip_to { continue }
+        if !fenced && md_row(b.article,b.lines,j).contains("|") {
+            let first = table_at(b.article,b.lines,j)
+            if first < b.lines.len() {
+                skip_to = table_block(mut v,b.article,b.lines,first,j,end,w,s.italic,t,doc)
+                continue
+            }
+        }
         let row = b.lines[j]
         let raw = b.article[row.start..row.end].clone()
         if fence_line(raw) { fenced = !fenced; continue }
         let line = if fenced { raw.replace("\t","    ") } else { raw.trim() }
         let level = if fenced { 0u32 } else { heading_level(line) }
         let quote = !fenced && line.starts_with("> ")
-        let bullet = !fenced && (line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ "))
-        let task = bullet && (line.starts_with("- [x] ") || line.starts_with("- [X] ") || line.starts_with("- [ ] "))
-        let done = task && line.byte(3) != 32
-        let skip = if task { 6u64 } else if bullet || quote { 2u64 } else if level > 0 { level.to_u64()+1 } else { 0u64 }
-        let runs: Vec<ProseRun> = if fenced { [ProseRun { text: line.clone(),art: .Mono }] } else { prose_links(line[skip..line.len()],doc) }
+        let mark = if fenced { ListMark {} } else { list_mark(raw) }
+        let skip = if quote { 2u64 } else if level > 0 { level.to_u64()+1 } else { 0u64 }
+        let content = if mark.skip != 0 { raw[mark.skip..raw.len()].clone() } else { line[skip..line.len()].clone() }
+        let runs: Vec<ProseRun> = if fenced { [ProseRun { text: line.clone(),art: .Mono }] } else { prose_links(content,doc) }
         v.row_ix(j,ui.Box { w: .Fill,gap: 9.0,pad: ui.Insets.xy(if quote { 14.0 } else { 0.0 },if level > 0 { 5.0 } else { 0.0 }) }) { mut v =>
             if line.is_empty() { v.spacer("blank",.Fill,.Fixed(7.0)) }
             else if !fenced && (line == "---" || line == "***") {
                 let rule = v.style(ui.Style { bg: .Some(color_of(t.line)) })
                 v.rect("break",ui.Box { w: .Fill,h: .Fixed(1.0),style: rule })
             } else {
-                if bullet {
-                    v.col("bullet",ui.Box { w: .Fixed(12.0),h: .Fixed(24.0) }) { mut v =>
-                        if task {
-                            fill_mark(mut v,ui.Rect.new(0.0,6.0,12.0,12.0),color_of(if done { t.accent } else { t.dim }),3.0)
-                            if !done { fill_mark(mut v,ui.Rect.new(1.0,7.0,10.0,10.0),color_of(t.panel),2.0) }
-                        } else { fill_mark(mut v,ui.Rect.new(3.0,9.0,6.0,6.0),color_of(t.accent),3.0) }
-                    }
-                }
+                draw_list_mark(mut v,mark,t,row.start,Paper {},false)
                 v.col("body",ui.Box { w: .Fill }) { mut v =>
-                    render_paragraph(mut v,runs,w-(if bullet || quote { 28.0 } else { 0.0 }),level,s.italic,quote || done,t)
+                    render_paragraph(mut v,runs,w-(if mark.skip != 0 { mark.indent+mark.width+9.0 } else if quote { 28.0 } else { 0.0 }),level,s.italic,quote || mark.done,t)
                 }
             }
         }

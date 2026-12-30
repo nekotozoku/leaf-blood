@@ -98,7 +98,7 @@ priv fn polish_action(mut s: State,step: u64,mut cmds: ui.Cmds<Msg>) {
             s.draft.preview = false
             s.dirty = true
             s.seq += 1
-            s.offer = prune_offers(mut s.pending,s.offer,s.note)
+            s.offer = if enabled(s.settings_bar.values,3) { prune_offers(mut s.pending,s.offer,s.note) } else { "" }
             cmds.after(std.time.millis(350),.Auto { seq: s.seq })
             cmds.focus(note_id())
         }

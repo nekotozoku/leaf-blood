@@ -1,7 +1,7 @@
 namespace leaf
 
 // Use the 92 logical pixels immediately before the system group. The first
-// button captures and copies an image. The second explicitly copies a link.
+// button captures a new image. The second copies the last image again.
 priv fn camera_at(edge: u64,x: u64) -> u32 {
     if edge < 92 || x < edge-92 || x >= edge { return 0 }
     if x < edge-46 { 47 } else { 49 }
@@ -24,7 +24,7 @@ priv fn camera_menu(hwnd: u64,x: i32,y: i32,ready: bool,english: bool) -> u32 ne
     anchored_menu(m,hwnd,x,y)
 }
 
-priv fn camera_action(hwnd: u64,action: u32,mut hover: Hover) -> str needs { Win,Desk,Ole,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Process } {
+priv fn camera_action(hwnd: u64,action: u32,mut hover: Hover) -> str needs { Win,Desk,Ole,std.Unsafe,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Process } {
     if action == 47 || action == 48 {
         return if run_shot(action == 48) { "" } else { "Не удалось запустить захват" }
     }
@@ -38,17 +38,17 @@ priv fn camera_action(hwnd: u64,action: u32,mut hover: Hover) -> str needs { Win
     hover.recent_shot = !path.is_empty()
     if path.is_empty() { return "Сначала сделайте снимок" }
     if action == 52 {
-        return if Win.shell(hwnd,0,wide(path.replace("/","\\")),0,0,1) > 32 { "" } else { "Не удалось открыть PNG" }
+        return if Win.shell(hwnd,0,wide(path.replace("/","\\")),0,0,1) > 32 { "" } else { "Не удалось открыть снимок" }
     }
-    if action == 50 { return if copy_shot(hwnd,path) { "Картинка скопирована" } else { "Не удалось скопировать PNG" } }
+    if action == 50 { return if copy_shot(hwnd,path) { "Картинка скопирована" } else { "Буфер обмена занят" } }
     let value = if action == 51 { path.replace("/","\\") } else { shot_uri(path) }
     if value.is_empty() || !copy_url(hwnd,value) { return "Буфер обмена занят" }
-    if action == 51 { "Путь скопирован" } else { "Ссылка на PNG скопирована" }
+    if action == 51 { "Путь скопирован" } else { "Ссылка скопирована" }
 }
 
 // Fixture draws into a private memory DC. GetDC(0) is used only to choose
 // a pixel format. No display pixels and no clipboard data are accessed.
-priv fn proof_shot() -> u8 needs { Win,Desk,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Stdio } {
+priv fn proof_shot() -> u8 needs { Win,Desk,Ole,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Stdio } {
     let name = next_shot()
     let base = folder()
     let dir = "$base/tests/$name"
@@ -65,6 +65,32 @@ priv fn proof_shot() -> u8 needs { Win,Desk,std.sys.Env,std.sys.Fs,std.sys.Clock
     if dc == 0 || bitmap == 0 { return 103 }
     let old = Win.select(dc,bitmap)
     defer { let _ = Win.select(dc,old) }
+    // Shrink a frame and check the entire offscreen surface, including
+    // pixels formerly occupied by the border. No desktop content is read.
+    block(dc,0,0,240,160,0x10090c)
+    let first = Bounds { left: 4,top: 4,right: 236,bottom: 156 }
+    selection_frame(dc,first)
+    shade(dc,first)
+    selection_frame(dc,Bounds { left: 18,top: 24,right: 222,bottom: 136 })
+    let _ = Win.select(dc,old)
+    let px = Vec.filled<u8>(240*160*4,0)
+    let header = Vec.filled<u32>(11,0)
+    header[0] = 40
+    header[1] = 240
+    header[2] = 0xffffff60
+    header[3] = 0x00200001
+    let lines = Desk.dib_bits(dc,bitmap,0,160,mut px.items.slice_mut(0,240*160*4),mut header.items.slice_mut(0,11),0)
+    let _ = Win.select(dc,bitmap)
+    if lines != 160 { return 117 }
+    for i in 0..240*160 {
+        let x = i%240
+        let y = i/240
+        let want = if x >= 18 && x < 222 && y >= 24 && y < 136 { 0x010203u32 }
+            else if x >= 16 && x < 224 && y >= 22 && y < 138 { bgr(Tints {}.accent) } else { 0x10090c }
+        let k = 4*i
+        let got = (px[k].to_u32()<<16) | (px[k+1].to_u32()<<8) | px[k+2].to_u32()
+        if got != want { return 118 }
+    }
     block(dc,0,0,240,160,0x0b0709)
     block(dc,18,24,204,112,bgr(Tints {}.accent))
     block(dc,20,26,200,108,0x191016)
@@ -75,15 +101,31 @@ priv fn proof_shot() -> u8 needs { Win,Desk,std.sys.Env,std.sys.Fs,std.sys.Clock
         let cancel = pick_region(area,i,false,false)
         if !equal_bounds(cancel,Bounds {}) { return 110 }
     }
-    if !encode_shot(dc,r,"$dir/.$name",false) || !finish_shot(dir,name) { return 104 }
+    if !encode_shot(dc,r,"$dir/.$name",false) || !publish_shot(dir,name,"$dir/latest") { return 104 }
     let path = "$dir/$name"
     let bytes = std.sys.Fs.read(path) ?? []
     if !safe_png(bytes) || bytes[19] != 204 || bytes[23] != 112 { return 105 }
     if (std.sys.Fs.read_text("$dir/latest") ?? "") != name || !shot_uri(path).starts_with("file:///") { return 106 }
     let loaded = load_shot(path)
     if loaded == 0 { return 107 }
+    let dib = shot_dib(loaded,204,112)
     let _ = Win.delete(loaded)
-    if (try std.sys.Stdio.write_out("synthetic_png=204x112 reverse_drag=ok cancel_esc_right_blur=ok decode=ok local_uri=ok\n")).is_err() { return 108 }
+    if dib == 0 { return 111 }
+    defer { let _ = Ole.free(dib) }
+    let ptr = Ole.lock(dib)
+    if ptr == 0 { return 112 }
+    let info = std.ffi.Ptr.from_raw<u32>(ptr)
+    let valid = info.read() == 40 && info.read_at(1) == 204 && info.read_at(2) == 112 && info.read_at(3) == 0x00180001
+    let _ = Ole.unlock(dib)
+    if !valid { return 113 }
+    let jpg = name.replace(".png",".jpg")
+    if !encode_shot(dc,r,"$dir/.$jpg",false) || !publish_shot(dir,jpg,"$dir/latest") { return 114 }
+    let jpeg = std.sys.Fs.read("$dir/$jpg") ?? []
+    if jpeg.len() < 3 || jpeg[0] != 255 || jpeg[1] != 216 || jpeg[2] != 255 { return 115 }
+    let second = load_shot("$dir/$jpg")
+    if second == 0 { return 116 }
+    let _ = Win.delete(second)
+    if (try std.sys.Stdio.write_out("selection_pixels=ok synthetic_png=204x112 jpeg=ok dib24=ok reverse_drag=ok cancel_esc_right_blur=ok decode=ok local_uri=ok\n")).is_err() { return 108 }
     0
 }
 

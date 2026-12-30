@@ -166,8 +166,8 @@ priv fn phone_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,
     }
     v.col("info",ui.Box { gap: 13.0,style: card,pad: ui.Insets.all(16.0) }) { mut v =>
         v.text("scope",tx(s.english,"Доступ к чтению и изменению дневника и закладок.","The connected device can read and edit your diary and bookmarks."),ink)
-        v.row("kb",ui.Box { gap: 10.0,align: .Center }) { mut v =>
-            v.button_styled("books",if p.books { tx(s.english,"Записи доступны","Folders on") } else { tx(s.english,"Записи скрыты","Folders off") },if p.books { active } else { normal },phone_msg(.Books))
+        if enabled(s.settings_bar.values,9) {
+            setting_toggle(mut v,807,tx(s.english,"Доступ к записям","Access records"),p.books,ink,tints(s.data.theme),use_motion(s),phone_msg(.Books))
         }
         if p.secure {
             v.text("where",tx(s.english,"Leaf займёт HTTPS 8443 на время сеанса. Занятый маршрут останется без изменений.","The session uses HTTPS port 8443. Existing routes stay unchanged."),dim)

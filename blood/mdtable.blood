@@ -1,0 +1,108 @@
+namespace leaf
+
+// Split only structural pipes. Keep code spans, escaped separators and
+// Obsidian aliases in the same cell.
+priv fn table_cells(raw: str) -> Vec<str> {
+    let line = raw.trim()
+    let cells: Vec<str> = []
+    let start = if line.starts_with("|") { 1u64 } else { 0u64 }
+    let i = start
+    let mono = false
+    let wiki = false
+    while i < line.len() {
+        let c = line.byte(i)
+        if c == 92 && i+1 < line.len() { i += 2; continue }
+        if c == 96 { mono = !mono }
+        if !mono && i+1 < line.len() && c == 91 && line.byte(i+1) == 91 { wiki = true }
+        if !mono && i+1 < line.len() && c == 93 && line.byte(i+1) == 93 { wiki = false }
+        if c == 124 && !mono && !wiki {
+            cells.push(line[start..i].trim().replace("\\|","|"))
+            start = i+1
+        }
+        i += 1
+    }
+    if start < line.len() { cells.push(line[start..line.len()].trim().replace("\\|","|")) }
+    cells
+}
+
+priv fn table_rule(raw: str,count: u64) -> bool {
+    if count == 0 || !raw.contains("|") { return false }
+    let fields = table_cells(raw)
+    if fields.len() != count { return false }
+    for field in fields {
+        let first = if field.starts_with(":") { 1u64 } else { 0u64 }
+        let end = if field.ends_with(":") { field.len()-1 } else { field.len() }
+        if end <= first { return false }
+        for i in first..end { if field.byte(i) != 45 { return false } }
+    }
+    true
+}
+
+priv fn md_row(text: str,rows: Vec<TextRow>,i: u64) -> str {
+    if i >= rows.len() { return "" }
+    text[rows[i].start..rows[i].end].trim()
+}
+
+priv fn table_at(text: str,rows: Vec<TextRow>,at: u64) -> u64 {
+    if at >= rows.len() || rows[at].continued { return rows.len() }
+    let i = at
+    while true {
+        let raw = md_row(text,rows,i)
+        if !raw.contains("|") || fence_line(raw) { break }
+        if table_rule(md_row(text,rows,i+1),table_cells(raw).len()) { return i }
+        if i == 0 { break }
+        i -= 1
+    }
+    rows.len()
+}
+
+priv fn table_block(mut v: ui.View<Msg>,text: str,rows: Vec<TextRow>,first: u64,at: u64,end: u64,width: f32,italic: u8,t: Tints,doc: RecordCard) -> u64 {
+    let headers = table_cells(md_row(text,rows,first))
+    let columns = headers.len()
+    let rules = table_cells(md_row(text,rows,first+1))
+    let last = std.num.max(at,first+2)
+    while last < end && !rows[last].continued && md_row(text,rows,last).contains("|") && !fence_line(md_row(text,rows,last)) { last += 1 }
+    let stacked = width/columns.to_f32() < 86.0
+    let fill = v.style(ui.Style { bg: .Some(color_of(t.line)),radius: 9.0 })
+    let head = v.style(ui.Style { bg: .Some(color_of(t.selected)),radius: 4.0 })
+    let body = v.style(ui.Style { bg: .Some(color_of(t.panel)),radius: 4.0 })
+    v.col_ix(first,ui.Box { w: .Fill,gap: 1.0,pad: ui.Insets.all(1.0),style: fill }) { mut v =>
+        for i in first..last {
+            if i == first+1 || (i < at && i != first) { continue }
+            let fields = table_cells(md_row(text,rows,i))
+            let n = std.num.max(columns,fields.len())
+            let stack = stacked || n > columns
+            if stack && i == first && last > first+2 { continue }
+            let w = if stack { width-26.0 } else { (width-2.0)/n.to_f32()-21.0 }
+            v.col_ix(i,ui.Box { w: .Fill,gap: 1.0 }) { mut v =>
+                for k in 0..(if stack { n } else { 1u64 }) {
+                    v.row_ix(k,ui.Box { w: .Fill,gap: 1.0 }) { mut v =>
+                        for j in k..(if stack { k+1 } else { n }) {
+                            let value = if j < fields.len() { fields[j].clone() } else { "" }
+                            let rule = if j < rules.len() { rules[j].clone() } else { "" }
+                            let runs = prose_links(value,doc)
+                            if i == first { for m in 0..runs.len() { if runs[m].art is .Plain { runs[m].art = .Strong } } }
+                            let justify: u32 = if stack || !rule.ends_with(":") { 0 } else if rule.starts_with(":") { 1 } else { 2 }
+                            v.col_ix(j,ui.Box { w: .Fill,pad: ui.Insets.xy(9.0,5.0),style: if i == first { head } else { body } }) { mut v =>
+                                if stack && j < columns && i != first { v.col("key",ui.Box {}) { mut v => render_paragraph(mut v,[ProseRun { text: headers[j].clone(),art: .Strong }],w,0,italic,true,t) } }
+                                paragraph_aligned(mut v,runs,w,0,italic,false,t,justify)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    last
+}
+
+test "tables accept optional borders, Unicode, inline pipes and alignment" {
+    assert table_rule("|:---|---:|:---:|",3)
+    assert !table_rule("|--|oops|",2)
+    assert !table_rule("---",1)
+    let cells = table_cells("|Сайт\\|код|`a|b`|[[abc|Title]]|")
+    assert cells.len() == 3 && cells[0] == "Сайт|код" && cells[1] == "`a|b`"
+    let text = "A | B\n---|---\n1|2\n3|4\n\nEnd"
+    let rows = wrap_note(text,2048)
+    assert table_at(text,rows,3) == 0 && table_at(text,rows,4) == rows.len()
+}

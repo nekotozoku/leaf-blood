@@ -90,6 +90,7 @@ priv fn restart_checks(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Cloc
 }
 
 priv fn launch_checks() needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
+    if !enabled(desk_options(),3) { return  }
     let dir = folder()
     if dir.is_empty() || (!checks_enabled(dir) && !scan_pending(dir)) || !(std.sys.Fs.exists("$dir/library.db") ?? false) { return }
     let now = std.sys.Clock.wall().ns/1000000
@@ -144,6 +145,7 @@ priv fn site_queue() -> u8 needs { Desk,std.sys.Process,std.sys.Clock,std.sys.Fs
     let done = false
     let count: u64 = 0
     for row in rows {
+        if !enabled(desk_options(),3) { return 0 }
         if request != scan_request(dir) || (!manual && !checks_enabled(dir)) { return 0 }
         if count >= 24 || std.sys.Clock.wall().ns/1000000-first > 48000 { break }
         cursor = row.id

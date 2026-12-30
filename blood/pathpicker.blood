@@ -95,7 +95,7 @@ priv fn open_directory(mut p: LocalPicker,base: str) needs { std.sys.Fs } {
 
 priv fn select_local(mut s: State,target: ChoosePath,move drives: Vec<str>) needs { std.sys.Fs,std.sys.Env } {
     let p = LocalPicker { kind: target,opened: true,drives }
-    let current = if target is .Books { local_location(s.books.path) } else { local_location(s.source) }
+    let current = if target is .Shots { local_location(shot_location(s.shots)) } else if target is .Books { local_location(s.books.path) } else { local_location(s.source) }
     let base = current.clone()
     if !base.is_empty() {
         let stat = try std.sys.Fs.stat(base)

@@ -75,10 +75,10 @@ priv fn command_list(menu: BarMenu,page: u32) -> Vec<CommandRow> needs { Desk,Wi
         list.push(CommandRow { code: 52,caption: tx(menu.english,"Открыть снимок","Open screenshot"),key: tx(menu.english,"Shift + клик","Shift + click"),glyph: "",disabled: !menu.recent })
         list.push(CommandRow { code: 53,caption: tx(menu.english,"Папка снимков","Screenshots folder"),glyph: "" })
     } else {
-        list.push(CommandRow { code: 61,caption: tx(menu.english,"Поиск программ","Find apps"),glyph: "",key: if menu.options.launcher { "Win" } else { "" } })
-        list.push(CommandRow { code: 54,caption: tx(menu.english,"Закладки","Bookmarks"),glyph: "" })
-        list.push(CommandRow { code: 59,caption: tx(menu.english,"Дневник","Diary"),glyph: "" })
-        list.push(CommandRow { code: 58,caption: tx(menu.english,"Записи","Records"),glyph: "" })
+        if enabled(menu.options,7) { list.push(CommandRow { code: 61,caption: tx(menu.english,"Поиск программ","Find apps"),glyph: "",key: if menu.options.launcher { "Win" } else { "" } }) }
+        if enabled(menu.options,3) { list.push(CommandRow { code: 54,caption: tx(menu.english,"Закладки","Bookmarks"),glyph: "" }) }
+        if enabled(menu.options,8) { list.push(CommandRow { code: 59,caption: tx(menu.english,"Дневник","Diary"),glyph: "" }) }
+        if enabled(menu.options,9) { list.push(CommandRow { code: 58,caption: tx(menu.english,"Записи","Records"),glyph: "" }) }
         list.push(CommandRow { code: 5,caption: tx(menu.english,"Настройки","Settings"),glyph: "" })
         list.push(CommandRow { code: 60,caption: tx(menu.english,"Панель управления","Control Panel"),glyph: "",divider: true })
         list.push(CommandRow { code: 17,caption: tx(menu.english,"Диспетчер задач","Task Manager"),glyph: "" })

@@ -63,12 +63,40 @@ priv fn paint_paper(mut v: ui.View<Msg>,s: State,grid: Paper,rows: Vec<TextRow>,
             }
         }
     }
-    if rows.len() > grid.rows {
-        let height = grid.rows.to_f32()*grid.pitch
-        let thumb = std.num.max(14.0,height*grid.rows.to_f32()/rows.len().to_f32())
-        let y = 9.0+(height-thumb)*top.to_f32()/(rows.len()-grid.rows).to_f32()
-        fill_mark(mut v,ui.Rect.new(width+left+7.0,y,3.0,thumb),muted,1.5)
+    let rail = paper_rail(grid,rows.len(),top)
+    if rail.limit > 0 {
+        let x = rail.x
+        fill_mark(mut v,ui.Rect.new(x,9.0,6.0,rail.travel+rail.h),color_of(tone.line),3.0)
+        fill_mark(mut v,ui.Rect.new(x,rail.y,6.0,rail.h),if s.draft.rail_grab >= 0.0 { red } else { muted },3.0)
     }
+}
+
+@derive(Copy)
+priv struct PaperRail { limit: u64,x: f32,y: f32,h: f32,travel: f32 }
+
+priv fn paper_rail(grid: Paper,count: u64,top: u64) -> PaperRail {
+    let height = grid.rows.to_f32()*grid.pitch
+    let h = pane_thumb(height,count.to_f32()*grid.pitch)
+    let travel = std.num.max(1.0,height-h)
+    let limit = count-std.num.min(count,grid.rows)
+    let y = 9.0+travel*std.num.min(top,limit).to_f32()/std.num.max(1u64,limit).to_f32()
+    PaperRail { limit,x: grid.cell*grid.cols.to_f32()+25.0,y,h,travel }
+}
+
+priv fn rail_position(r: PaperRail,y: f32,grab: f32) -> u64 {
+    let value = std.num.clamp((y-9.0-grab)/r.travel,0.0,1.0)
+    (value*r.limit.to_f32()+0.5).to_u64()
+}
+
+priv fn paper_input(move e: ui.InputEvent,grid: Paper,r: PaperRail,grab: f32,top: u64,dragging: bool) -> ui.Reply<Msg> {
+    if grab >= 0.0 && (e.kind is .Cancel || e.kind is .Up { .. }) {
+        return .Send(.Write { action: .Scrub { top,grab: -1.0 },grid })
+    }
+    if r.limit > 0 && ((e.kind is .Down { button: .Left,.. } && e.x >= r.x-6.0 && e.x <= r.x+14.0) || (grab >= 0.0 && e.kind is .Move)) {
+        let offset = if grab >= 0.0 { grab } else if e.y >= r.y && e.y < r.y+r.h { e.y-r.y } else { r.h*0.5 }
+        return .Send(.Write { action: .Scrub { top: rail_position(r,e.y,offset),grab: offset },grid })
+    }
+    edit_reply(move e,grid,dragging)
 }
 
 priv fn diary_actions(mut v: ui.View<Msg>,s: State,colors: NotePalette,normal: ui.StyleId,tone: Tints,grid: Paper) {
@@ -167,7 +195,9 @@ priv fn note_body(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,n
         let top = std.num.min(s.draft.top,limit)
         v.col("paper",ui.Box { h: .Fill,style: card }) { mut v => paint_paper(mut v,s,grid,rows,top) }
         let dragging = s.draft.dragging
-        v.on_input { move e => edit_reply(move e,grid,dragging) }
+        let grab = s.draft.rail_grab
+        let track = paper_rail(grid,rows.len(),top)
+        v.on_input { move e => paper_input(move e,grid,track,grab,top,dragging) }
         v.describe_pane_title(tx(s.english,"Текст заметки Markdown","Markdown note"))
     }
     if !s.offer.is_empty() {
@@ -202,4 +232,14 @@ priv fn note_body(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,n
         }
         v.key(.Char { ch: ',' },by,.Go { page: .Settings })
     }
+}
+
+test "editor thumb keeps its grab point and reaches both ends" {
+    let grid = Paper { rows: 10 }
+    let r = paper_rail(grid,110,42)
+    assert rail_position(r,r.y+8.0,8.0) == 42
+    assert rail_position(r,-12.0,8.0) == 0
+    assert rail_position(r,r.travel+17.0,8.0) == 100
+    assert rail_position(r,6000.0,8.0) == 100
+    assert paper_rail(grid,3,0).limit == 0
 }

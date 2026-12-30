@@ -4,10 +4,11 @@ namespace leaf
 @c_fn("leaf_LaunchWindow")
 pub fn launch_message(hwnd: u64,msg: u32,wp: u64,lp: u64,_id: u64,_data: u64) -> u64 {
     provide { std.Unsafe } { provide { Win,Desk } {
-        if msg == 16 || (msg == 6 && (wp & 65535) == 0) {
-            let _ = Win.post(hwnd,0x80b5,0,0)
-            return 0
-        }
+        // SS_BITMAP owns the full background. Never erase it with the
+        // system brush during initial composition or a resize.
+        if msg == 0x14 { return 1 }
+        if msg == 16 { let _ = Win.post(hwnd,0x80b5,0,0); return 0 }
+        if msg == 6 && (wp & 65535) == 0 { let _ = Win.post(hwnd,0x80b8,0,0) }
         if msg == 0x111 && wp >> 16 == 0x300 { let _ = Win.post(hwnd,0x80b6,0,0) }
         if msg == 0x233 {
             if Win.post(hwnd,0x80b7,wp,0) == 0 { Desk.finish_folder(wp) }
@@ -34,13 +35,13 @@ priv fn app_tips(mut p: LaunchPanel) needs { Win,Desk,Ole,std.Unsafe } {
     let _ = Win.signal(p.tooltip,0x403,3,600)
     let _ = Win.signal(p.tooltip,0x403,1,600)
     let en = p.tone.english
-    for i in 0..17 {
-        let row = i >= 10 && i < 16
+    for i in 0..19 {
+        let row = i >= 10 && i < 18
         if row && i-10 >= launch_capacity(p) { continue }
         if i < 10 && i >= app_tiles(p) { continue }
-        let x = if i == 16 { 532 } else if row { 541 } else { 16+(i%5).to_i32()*116 }
-        let y = if i == 16 { 24 } else if row { app_header(p)+30+(i-10).to_i32()*50 } else { 110+(i/5).to_i32()*84 }
-        let hint = if i == 16 { tx(en,"Закрыть поиск","Close app search") } else if row {
+        let x = if i == 18 { 532 } else if row { 541 } else { 16+(i%5).to_i32()*116 }
+        let y = if i == 18 { 24 } else if row { app_header(p)+30+(i-10).to_i32()*50 } else { 110+(i/5).to_i32()*84 }
+        let hint = if i == 18 { tx(en,"Закрыть поиск","Close app search") } else if row {
             tx(en,"Закрепить или открепить · Ctrl+P","Pin or unpin · Ctrl+P")
         } else { tx(en,"ПКМ снимает закрепление. Перетащите для сортировки","Right-click to unpin. Drag to reorder") }
         let label = wide(hint)
@@ -57,6 +58,7 @@ priv fn app_tips(mut p: LaunchPanel) needs { Win,Desk,Ole,std.Unsafe } {
 priv fn launch_hide(mut p: LaunchPanel,restore: bool) needs { Desk,Win,Ole } {
     clear_app_tips(mut p)
     if p.shell != 0 {
+        let _ = Win.show(p.shell,0)
         let old = Win.signal(p.shell,0x172,0,0)
         if old != 0 { let _ = Win.delete(old) }
         let _ = Win.close(p.shell)
@@ -73,9 +75,18 @@ priv fn launch_hide(mut p: LaunchPanel,restore: bool) needs { Desk,Win,Ole } {
     p.pressed = std.u64.MAX
     p.first = 0
     p.opened = 0
+    p.focus_start = 0
+    p.input_stamp = 0
+    p.retries = 0
 }
 
 priv fn focus_launch(p: LaunchPanel) needs { Desk,Win } {
+    // Most openings already have activation rights. Joining input queues
+    // unnecessarily can itself send a deactivate/activate pair.
+    if Desk.front() == p.shell || Win.focus(p.shell) != 0 {
+        let _ = Win.hot(p.edit)
+        if Desk.front() == p.shell && Win.focused() == p.edit { return }
+    }
     let foreign = Desk.thread(Desk.front(),0)
     let own = Win.own_thread()
     let joined = foreign != 0 && foreign != own && Desk.join_input(own,foreign,1) != 0
@@ -85,14 +96,48 @@ priv fn focus_launch(p: LaunchPanel) needs { Desk,Win } {
     if joined { let _ = Desk.join_input(own,foreign,0) }
 }
 
-priv fn toggle_launch(mut p: LaunchPanel,owner: u64,opts: DeskOptions,en: bool,motion: bool) needs { Win,Desk,Ole,std.Unsafe,std.sys.Env,std.sys.Fs } {
+// LASTINPUTINFO contains only a size and a timestamp. Compare for equality
+// so wrapping the 32-bit tick count cannot prolong the activation window.
+priv fn launch_input() -> u64 needs { Desk } {
+    let info = Tick { value: 8 }
+    if Desk.last_input(mut info) == 0 { 0 } else { info.value }
+}
+
+priv fn launch_retry(elapsed: u64,stamp: u64,current: u64,attempts: u32) -> bool {
+    elapsed < 200 && stamp != 0 && stamp == current && attempts < 2
+}
+
+priv fn check_launch_focus(mut p: LaunchPanel,blur: bool) needs { Win,Desk,Ole } {
+    // A queued WA_INACTIVE may be obsolete by the time we read it.
+    if Desk.front() == p.shell {
+        if Win.focused() != p.edit { let _ = Win.hot(p.edit) }
+        let _ = Desk.stop_timer(p.shell,28)
+        return
+    }
+    if !launch_retry(Desk.uptime_ms()-p.focus_start,p.input_stamp,launch_input(),p.retries) {
+        launch_hide(mut p,false)
+        return
+    }
+    if !blur {
+        p.retries += 1
+        focus_launch(p)
+        if Desk.front() == p.shell { let _ = Desk.stop_timer(p.shell,28); return }
+    }
+    if Win.timer(p.shell,28,45,0) == 0 { launch_hide(mut p,false) }
+}
+
+priv fn toggle_launch(mut p: LaunchPanel,owner: u64,opts: DeskOptions,en: bool,animate: bool) needs { Win,Desk,Ole,std.Unsafe,std.sys.Env,std.sys.Fs } {
     if p.shell != 0 { launch_hide(mut p,true); return }
+    p.options = opts
+    let motion = animate && opts.launch_motion
     if p.dirty { load_programs(mut p) }
     p.tone = active_theme()
     p.tone.english = en
-    let pt = display_point()
-    let area = screen_at(pt).work
-    p.scale = std.num.min(opts.scale,std.num.max(50,std.num.min((area.right-area.left-16)*100/606,(area.bottom-area.top-20)*100/511)).to_u32())
+    let pt = Tick { value: display_point() }
+    if opts.launch_pointer { let _ = Desk.cursor(mut pt) }
+    let area = screen_at(pt.value).work
+    let full = std.num.max(511,161+50*opts.launch_rows.to_i32())
+    p.scale = std.num.min(opts.scale,std.num.max(50,std.num.min((area.right-area.left-16)*100/606,(area.bottom-area.top-20)*100/full)).to_u32())
     let scale = p.scale
     p.prev = Desk.front()
     p.mouse = std.u64.MAX
@@ -100,12 +145,14 @@ priv fn toggle_launch(mut p: LaunchPanel,owner: u64,opts: DeskOptions,en: bool,m
     let w = pixels(606,scale)
     let h = pixels(app_height(p),scale)
     let x = area.left+(area.right-area.left-w)/2
-    let y = area.top+(area.bottom-area.top-pixels(511,scale))/3
+    let y = area.top+(area.bottom-area.top-pixels(full,scale))/3
     p.module = Win.rich(wide("Msftedit.dll"),0,0x800)
     if p.module == 0 { launch_hide(mut p,false); return }
     let shell = Win.create(0x80088,wide("STATIC"),wide("Leaf Launcher"),0x8200030e,x,y,w,h,owner,0,0,0)
     p.shell = shell
     if shell == 0 || Desk.subclass(shell,Desk.launch_proc().raw(),1,0) == 0 { launch_hide(mut p,false); return }
+    // Keep the first native paint, including the RichEdit child, invisible.
+    let _ = Desk.alpha(shell,0,0,2)
     Desk.accept_folders(shell,1)
     let edit = Win.create(0,wide("RICHEDIT50W"),wide(""),0x50010080,pixels(66,scale),pixels(30,scale),pixels(454,scale),pixels(28,scale),shell,1,0,0)
     p.edit = edit
@@ -116,12 +163,17 @@ priv fn toggle_launch(mut p: LaunchPanel,owner: u64,opts: DeskOptions,en: bool,m
     let _ = Win.signal(edit,0x445,0,1)
 
     launch_paint(p)
+    if Win.signal(shell,0x173,0,0) == 0 { launch_hide(mut p,false); return }
     app_tips(mut p)
-    let _ = Desk.alpha(shell,0,if motion { 160 } else { 255 },2)
-    if motion { p.opened = Desk.uptime_ms(); let _ = Win.timer(shell,27,15,0) }
-    let _ = Win.show(shell,5)
+    p.input_stamp = launch_input()
+    p.focus_start = Desk.uptime_ms()
+    let _ = Win.show(shell,4)
     focus_launch(p)
-    if Desk.front() != shell { let _ = Win.timer(shell,28,55,0) }
+    let _ = Desk.redraw(shell,0,0,0x181)
+    if motion && Win.timer(shell,27,15,0) != 0 {
+        p.opened = Desk.uptime_ms()
+    } else { let _ = Desk.alpha(shell,0,255,2) }
+    if Desk.front() != shell || Win.focused() != edit { check_launch_focus(mut p,true) }
 }
 
 priv fn run_app(mut p: LaunchPanel,link: AppLink) needs { Win,Desk,Ole,std.sys.Env,std.sys.Fs } {
@@ -132,10 +184,12 @@ priv fn run_app(mut p: LaunchPanel,link: AppLink) needs { Win,Desk,Ole,std.sys.E
         launch_paint(p)
         return
     }
-    let order = [path.clone()].to_vec()
-    for target in p.shelf.recent { if target != path && order.len() < 20 { order.push(target.clone()) } }
-    p.shelf.recent = move order
-    store_shelf(mut p)
+    if p.options.launch_history {
+        let order = [path.clone()].to_vec()
+        for target in p.shelf.recent { if target != path && order.len() < 20 { order.push(target.clone()) } }
+        p.shelf.recent = move order
+        store_shelf(mut p)
+    }
     launch_hide(mut p,false)
 }
 
@@ -172,22 +226,21 @@ priv fn app_at(p: LaunchPanel,x: i32,y: i32) -> u64 {
 priv fn launch_event(mut p: LaunchPanel,e: Event) needs { Win,Desk,Ole,std.Unsafe,std.sys.Fs,std.sys.Env } {
     let key = e.wp
     if e.message == 0x80b5 || e.message == 16 { launch_hide(mut p,false); return }
-    if e.message == 0x113 && key == 28 {
-        let _ = Desk.stop_timer(p.shell,28)
-        if Desk.front() != p.shell {
-            focus_launch(p)
-        }
-        return
-    }
+    if e.message == 0x80b8 { check_launch_focus(mut p,true); return }
+    if e.message == 0x113 && key == 28 { check_launch_focus(mut p,false); return }
     if e.message == 0x113 && key == 26 {
+        // Shell icon providers can block on first use. Keep them off the
+        // critical path until the entrance animation has finished.
+        if p.opened != 0 { return }
         let _ = Desk.stop_timer(p.shell,26)
         if app_image_step(mut p) { launch_paint(p) }
         return
     }
     if e.message == 0x113 && key == 27 {
+        if p.opened == 0 { return }
         let ms = Desk.uptime_ms()-p.opened
-        let _ = Desk.alpha(p.shell,0,(160+eased_pixels(ms,120,95)).to_u8(),2)
-        if ms >= 120 { let _ = Desk.stop_timer(p.shell,27) }
+        let _ = Desk.alpha(p.shell,0,eased_pixels(ms,160,255).to_u8(),2)
+        if ms >= 160 { let _ = Desk.stop_timer(p.shell,27); p.opened = 0 }
         return
     }
     if e.message == 0x80b7 || e.message == 0x233 {
@@ -297,4 +350,13 @@ priv fn launch_event(mut p: LaunchPanel,e: Event) needs { Win,Desk,Ole,std.Unsaf
         let text = contents(p.edit)
         if text != p.query { p.query = move text; app_search(mut p); launch_paint(p) }
     }
+}
+
+test "launcher retries transient activation only before the next user input" {
+    assert launch_retry(35,12,12,0)
+    assert launch_retry(120,12,12,1)
+    assert !launch_retry(30,12,13,0)
+    assert !launch_retry(30,0,0,0)
+    assert !launch_retry(40,12,12,2)
+    assert !launch_retry(200,12,12,0)
 }

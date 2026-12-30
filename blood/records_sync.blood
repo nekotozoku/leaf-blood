@@ -182,6 +182,7 @@ priv fn record_publish(mut lib: Library,rows: Vec<RecordRow>,excluded: Set<str>)
 }
 
 priv fn record_sync(rows: Vec<RecordRow>,input: str) -> bool needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    if !enabled(desk_options(),3) { return true }
     let .Some(old) = load_library() else { return false }
     let next = old.clone()
     let base = folder()

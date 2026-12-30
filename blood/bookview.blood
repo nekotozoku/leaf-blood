@@ -51,25 +51,6 @@ priv fn records_home(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleI
             }
         }
     }
-    if ready && !old {
-        v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
-            v.button_box("settings",tx(s.english,"Разбор папок","Folder indexing"),.Fill,.Fixed(36.0),normal,.Go { page: .GoSettings })
-            v.button_box("bookmarks",tx(s.english,"В Закладки","Bookmarks"),.Fill,.Fixed(36.0),normal,.Filter { kind: 5 })
-        }
-    }
-}
-
-priv fn record_settings(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId) {
-    let b = s.books
-    pane(mut v,"manage",ui.Box { h: .Fill,gap: 12.0 },|input| .Pane { input }) { mut v =>
-        v.text_box("path",b.options.roots[b.tree],.Fill,.Fixed(28.0),ink)
-        v.button_box("auto",if b.options.automatic { tx(s.english,"Автообновление   ·   включено","Auto refresh on") } else { tx(s.english,"Автообновление   ·   выключено","Auto refresh off") },.Fill,.Fixed(36.0),normal,.Book { what: .Toggle,index: 0 })
-        v.button_box("run",tx(s.english,"Обновить папки","Refresh folders"),.Fill,.Fixed(36.0),normal,.Book { what: .Update,index: 0 })
-        v.button_box("model",tx(s.english,"Настроить OpenCode Go","Set up OpenCode Go"),.Fill,.Fixed(36.0),normal,.Go { page: .GoSettings })
-        v.button_box("rebuild",tx(s.english,"Разобрать заново","Reindex"),.Fill,.Fixed(36.0),normal,.Book { what: .Rebuild,index: 0 })
-        v.text_box("guide",tx(s.english,"После отключения файлы и закладки сохранятся","Your files and bookmarks will be kept."),.Fill,.Fixed(22.0),dim)
-        v.button_box("remove",if b.confirm { tx(s.english,"Подтвердить отключение","Confirm") } else { tx(s.english,"Отключить папку","Disconnect") },.Fill,.Fixed(36.0),active,.Book { what: .Remove,index: b.tree })
-    }
 }
 
 priv fn record_list(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,normal: ui.StyleId,active: ui.StyleId) {
@@ -152,14 +133,13 @@ priv fn knowledge_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.Styl
         return
     }
     if !b.ready { records_home(mut v,s,ink,dim,normal,primary) }
-    else if b.manage || b.opened < b.rows.len() {
+    else if b.opened < b.rows.len() {
         v.row("head",ui.Box { gap: 12.0,align: .Center }) { mut v =>
             v.button_styled("back",tx(s.english,"Назад","Back"),normal,.Book { what: .Back,index: 0 })
-            let path = if b.manage { b.branch.clone() } else { b.rows[b.opened].parent.clone() }
+            let path = b.rows[b.opened].parent.clone()
             v.col("title",ui.Box { w: .Fill }) { mut v => site_lines(mut v,path,workspace_width(v.width())-184.0,dim,13.0) }
         }
-        if b.manage { record_settings(mut v,s,ink,dim,normal,active) }
-        else { reference_reader(mut v,s,ink,dim,normal,active,card) }
+        reference_reader(mut v,s,ink,dim,normal,active,card)
     } else { record_list(mut v,s,ink,dim,normal,active) }
     book_header(mut v,s,dim,normal)
 }

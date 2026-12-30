@@ -135,12 +135,10 @@ priv fn ai_settings(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
             }
         }
         if a.has_key {
-            v.row("translation",ui.Box { gap: 8.0,h: .Fixed(42.0),align: .Center }) { mut v =>
-                v.text_box("label",tx(en,"Перевод описаний сайтов","Website description translation"),.Fill,.Fixed(24.0),ink)
-                v.button_box("toggle",if s.sites.translate { tx(en,"Вкл","On") } else { tx(en,"Выкл","Off") },.Fixed(92.0),.Fixed(34.0),if s.sites.translate { active } else { normal },.SiteTranslate)
-                v.describe_click_label(tx(en,"Отправка описаний в OpenCode Go","Send public descriptions to OpenCode Go"))
+            if enabled(s.settings_bar.values,3) {
+                setting_toggle(mut v,806,tx(en,"Перевод описаний сайтов","Website description translation"),s.sites.translate,ink,tints(s.data.theme),use_motion(s),.SiteTranslate)
             }
-            if !a.roots.is_empty() || a.grants.enabled {
+            if enabled(s.settings_bar.values,9) && (!a.roots.is_empty() || a.grants.enabled) {
                 v.row("group",ui.Box { gap: 8.0,align: .Center,h: .Fixed(42.0) }) { mut v =>
                     let n = a.grants.roots.len()
                     v.text_box("label",tx(en,"Автогруппировка записей","Group records automatically"),.Fill,.Fixed(24.0),ink)

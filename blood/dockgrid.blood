@@ -109,7 +109,7 @@ priv fn dock_caption(english: bool,t: u32) -> str {
         11 => tx(english,"Время","Clock")
         12 => tx(english,"Все закрепления","All pins")
         47 => tx(english,"Скриншот","Screenshot")
-        49 => tx(english,"Ссылка на снимок","Screenshot link")
+        49 => tx(english,"Копировать снимок","Copy screenshot")
         _ => ""
     }
 }
@@ -176,7 +176,7 @@ priv fn show_rail_tip(owner: u64,mut tip: Tick,h: Hover,pins: Vec<Link>,s: Strip
         let tool = if h.camera != 0 { h.camera } else { h.tool }
         if tool == 0 || (h.undo && tool >= 8 && tool <= 11) { return }
         center = rail_center(tool,grid)
-        title = if tool == 5 { terminal_name(o.terminal) } else { dock_caption(h.english,tool) }
+        title = if tool == 2 && !enabled(o,8) { tx(h.english,"Настройки","Settings") } else if tool == 5 { terminal_name(o.terminal) } else { dock_caption(h.english,tool) }
     }
     if title.is_empty() { return }
     title = short_label(title,68)

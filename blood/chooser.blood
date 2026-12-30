@@ -1,7 +1,7 @@
 namespace leaf
 
 @derive(Copy,Eq)
-pub enum ChoosePath { File, Folder, Books }
+pub enum ChoosePath { File, Folder, Books, Shots }
 
 priv struct ChosenPath { path: str = "",failed: bool = false }
 
@@ -9,14 +9,23 @@ priv fn choose_caption(target: ChoosePath) -> str {
     match target {
         .File => "Выберите файл для импорта в Leaf"
         .Folder => "Выберите архив или папку дневника"
+        .Shots => "Папка для снимков"
         .Books => "Выберите папку Markdown или Obsidian"
     }
 }
 
-priv fn choose_result(mut s: State,target: ChoosePath,move result: ChosenPath) needs { std.sys.Fs } {
+priv fn choose_result(mut s: State,target: ChoosePath,move result: ChosenPath) needs { std.sys.Fs,std.sys.Env } {
     if result.failed { s.status = "Не удалось открыть системный диалог"; return }
     if result.path.is_empty() { return }
     if !clean(result.path) || result.path.len() > 8192 { s.status = "Выберите другой путь"; return }
+    if target is .Shots {
+        let path = local_location(result.path)
+        if path.is_empty() { s.settings_bar.message = tx(s.english,"Выберите локальную папку","Choose a local folder"); return }
+        let next = s.shots.clone()
+        next.directory = move path
+        save_capture(mut s,move next)
+        return
+    }
     if target is .Books {
         if s.books.stem.is_empty() {
             s.books.path = result.path.replace("\\","/")

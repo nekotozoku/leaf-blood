@@ -154,11 +154,11 @@ priv fn phone_document(base: str,key: str,view: ReferenceIndex) -> str needs { s
     api_reply(std.json.encode(doc))
 }
 
-priv fn phone_search(base: str,view: ReferenceIndex,query: str,limit: u64,books: bool) -> str needs { std.sys.Fs } {
+priv fn phone_search(base: str,view: ReferenceIndex,query: str,limit: u64,books: bool,diary: bool) -> str needs { std.sys.Fs } {
     if query.trim().is_empty() || query.len() > 2000 { return api_invalid() }
     let hits: Vec<ReferenceHit> = []
     if books {
-        let result = search_references(base,view.generation,query.trim())
+        let result = search_references(base,view.generation,query.trim(),diary)
         if !result.ok { return api_busy() }
         hits = move result.hits
     } else {
@@ -182,12 +182,13 @@ priv fn phone_search(base: str,view: ReferenceIndex,query: str,limit: u64,books:
     api_reply(std.json.encode(rows))
 }
 
-priv fn phone_stats(base: str,view: ReferenceIndex,sync: bool,books: bool) -> str needs { std.sys.Fs } {
-    let .Some(lib) = api_snapshot(base) else { return api_busy() }
+priv fn phone_stats(base: str,view: ReferenceIndex,sync: bool,books: bool,diary: bool) -> str needs { std.sys.Fs } {
+    let days: u64 = 0
+    if diary { let .Some(lib) = api_snapshot(base) else { return api_busy() }; days = lib.notes.len() }
     let count = if books { view.stats.total } else { 0u64 }
     // Remote clients may refresh the published snapshot, never trigger file access or online analysis.
     if sync && books { count = reference_index(base).stats.total }
-    api_reply(std.json.encode(PhoneStats { daily_notes: lib.notes.len(),vault_docs: count }))
+    api_reply(std.json.encode(PhoneStats { daily_notes: days,vault_docs: count }))
 }
 
 priv fn phone_timeline(base: str,query: str,access: Access) -> str needs { std.sys.Fs } {
@@ -294,6 +295,10 @@ priv fn phone_api(mut access: Access,line: Vec<str>,head: str,body: str) -> str
     let site = path[0..end].clone()
     let base = folder()
     if base.is_empty() { return api_busy() }
+    let options = desk_options()
+    let books = access.books && enabled(options,9)
+    let diary = enabled(options,8)
+    if !diary && (site.starts_with("/api/notes/") || site == "/api/today" || site == "/api/timeline" || (site == "/api/search" && !books)) { return api_missing() }
     if site.starts_with("/api/notes/") {
         let format = site.ends_with("/format")
         let tail = if format { site.len()-7 } else { site.len() }
@@ -301,18 +306,18 @@ priv fn phone_api(mut access: Access,line: Vec<str>,head: str,body: str) -> str
         return phone_day(mut access,base,site[11..tail].clone(),method,format,head,body)
     }
     if method == "GET" {
-        if site == "/api/ping" { return api_reply(r#"{"ok":true,"host":"Leaf","version":"0.9.11"}"#) }
+        if site == "/api/ping" { return api_reply(r#"{"ok":true,"host":"Leaf","version":"0.9.15"}"#) }
         if site == "/api/today" { return phone_day(mut access,base,today(),method,false,head,body) }
         if site == "/api/timeline" { return phone_timeline(base,query,access) }
-        if site == "/api/stats" { return phone_stats(base,reference_index(base),false,access.books) }
-        if site == "/api/vault/doc" && access.books { return phone_document(base,form_field(query,"path"),reference_index(base)) }
+        if site == "/api/stats" { return phone_stats(base,if books { reference_index(base) } else { ReferenceIndex {} },false,books,diary) }
+        if site == "/api/vault/doc" && books { return phone_document(base,form_field(query,"path"),reference_index(base)) }
         if site == "/api/search" {
             let limit = std.num.clamp(std.num.parse_u64(form_field(query,"limit")) ?? 16,1,100)
-            return phone_search(base,reference_index(base),form_field(query,"q"),limit,access.books)
+            return phone_search(base,if books { reference_index(base) } else { ReferenceIndex {} },form_field(query,"q"),limit,books,diary)
         }
     }
     if method == "POST" {
-        if site == "/api/sync" { return phone_stats(base,reference_index(base),true,access.books) }
+        if site == "/api/sync" { return phone_stats(base,if books { reference_index(base) } else { ReferenceIndex {} },true,books,diary) }
     }
     api_missing()
 }

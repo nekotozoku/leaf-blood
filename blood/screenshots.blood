@@ -24,14 +24,45 @@ priv fn shot_uri(raw: str) -> str {
     b.to_str() ?? ""
 }
 
-priv fn shot_dir() -> str needs { std.sys.Env } {
+@derive(std.Json)
+priv struct ShotOptions {
+    directory: str = ""
+    jpeg: bool = false
+    clip: u32 = 0
+    motion: bool = true
+}
+
+priv fn shot_options() -> ShotOptions needs { std.sys.Fs,std.sys.Env } {
+    let base = folder()
+    if base.is_empty() || !(std.os.target() is .Windows) { return ShotOptions {} }
+    let o = std.json.decode<ShotOptions>(std.sys.Fs.read_text("$base/capture.json") ?? "") ?? ShotOptions {}
+    if o.clip > 3 { o.clip = 0 }
+    o.directory = local_location(o.directory)
+    o
+}
+
+priv fn save_capture(mut s: State,move options: ShotOptions) needs { std.sys.Fs,std.sys.Env } {
+    let base = folder()
+    if base.is_empty() || (try std.sys.Fs.make_dir_all(base)).is_err() || (try replace_text("$base/capture.json",std.json.encode(options))).is_err() {
+        s.settings_bar.message = tx(s.english,"Не удалось сохранить настройки","Could not save settings")
+        return
+    }
+    s.shots = move options
+    s.shot_path = shot_location(s.shots).replace("/","\\")
+    s.settings_bar.message = ""
+}
+
+priv fn shot_dir() -> str needs { std.sys.Fs,std.sys.Env } { shot_location(shot_options()) }
+
+priv fn shot_location(o: ShotOptions) -> str needs { std.sys.Env } {
+    if !o.directory.is_empty() { return o.directory.clone() }
     let root = folder()
     if root.is_empty() || shot_uri(root).is_empty() { return "" }
     "$root/screenshots"
 }
 
 priv fn shot_name(value: str) -> bool {
-    if !value.starts_with("Leaf-") || !value.ends_with(".png") || value.len() < 30 || value.len() > 64 { return false }
+    if !value.starts_with("Leaf-") || (!value.ends_with(".png") && !value.ends_with(".jpg")) || value.len() < 30 || value.len() > 64 { return false }
     for i in 5..value.len()-4 {
         let c = value.byte(i)
         if i == 9 || i == 12 || i == 18 || i == 21 || i == 24 {
@@ -55,10 +86,12 @@ priv fn next_shot() -> str needs { std.sys.Clock } {
 
 priv fn latest_shot() -> str needs { std.sys.Fs,std.sys.Env } {
     let dir = shot_dir()
-    if dir.is_empty() { return "" }
-    let info = std.sys.Fs.stat("$dir/latest") catch { std.sys.IoError { .. } => return "" }
+    let base = folder()
+    if dir.is_empty() || base.is_empty() { return "" }
+    let marker = if dir == "$base/screenshots" { "$dir/latest" } else { "$base/latest-capture" }
+    let info = std.sys.Fs.stat(marker) catch { std.sys.IoError { .. } => return "" }
     if !(info.kind is .File) || info.len > 64 { return "" }
-    let name = std.sys.Fs.read_text("$dir/latest") ?? ""
+    let name = std.sys.Fs.read_text(marker) ?? ""
     if !shot_name(name) { return "" }
     let path = "$dir/$name"
     let file = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return "" }
@@ -66,14 +99,21 @@ priv fn latest_shot() -> str needs { std.sys.Fs,std.sys.Env } {
     path
 }
 
-priv fn finish_shot(dir: str,name: str) -> bool needs { std.sys.Fs } {
+priv fn finish_shot(dir: str,name: str) -> bool needs { std.sys.Fs,std.sys.Env } {
+    let base = folder()
+    let marker = if dir == "$base/screenshots" { "$dir/latest" } else { "$base/latest-capture" }
+    publish_shot(dir,name,marker)
+}
+
+priv fn publish_shot(dir: str,name: str,marker: str) -> bool needs { std.sys.Fs } {
     if dir.is_empty() || !shot_name(name) { return false }
     let temp = "$dir/.$name"
     let target = "$dir/$name"
     let info = std.sys.Fs.stat(temp) catch { std.sys.IoError { .. } => return false }
     if !(info.kind is .File) || info.len < 45 || info.len > 268435456 { return false }
     if (std.sys.Fs.exists(target) ?? true) || (try std.sys.Fs.rename(temp,target)).is_err() { return false }
-    (try replace_text("$dir/latest",name)).is_ok()
+    let _remembered = try replace_text(marker,name)
+    true
 }
 
 priv fn run_shot(all: bool) -> bool needs { std.sys.Process } {

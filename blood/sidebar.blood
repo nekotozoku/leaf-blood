@@ -66,8 +66,10 @@ priv fn side_link(mut v: ui.View<Msg>,s: State,id: u64,title: str,icon: u64,on: 
     v.describe_click_label(title)
 }
 
+priv fn pref_ids() -> Vec<u64> { [1u64,5,7,3,10,11,6,2,4] }
+
 priv fn pref_names(english: bool) -> Vec<str> {
-    [tx(english,"Общие","General"),tx(english,"Панель","Bar"),tx(english,"Обои","Wallpaper"),tx(english,"Данные","Data"),"OpenCode Go",tx(english,"Устройства","Devices")]
+    [tx(english,"Общие","General"),"Leaf Bar",tx(english,"Лаунчер","Launcher"),tx(english,"Библиотека","Library"),tx(english,"Скриншотер","Screenshots"),tx(english,"Горячие клавиши","Hotkeys"),"OpenCode Go",tx(english,"Обои","Wallpaper"),tx(english,"Устройства","Devices")]
 }
 
 // Five-bit rows for B L O D E I T N. The two I glyphs occupy three columns.
@@ -139,11 +141,11 @@ priv fn sidebar(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,nor
                 edition_chip(mut v,if w < 220.0 { 1.0 } else { 1.2 })
             }
         }
-        v.on_click(.Search)
-        v.describe_click_label(tx(en,"Поиск по закладкам","Search bookmarks"))
-        side_link(mut v,s,0,tx(en,"Закладки","Bookmarks"),0,books || s.page is .Add,.Go { page: .Library })
-        side_link(mut v,s,1,tx(en,"Дневник","Diary"),6,diary,.Go { page: .Note })
-        side_link(mut v,s,2,tx(en,"Записи","Records"),2,s.page is .Knowledge,.Go { page: .Knowledge })
+        v.on_click(if enabled(s.settings_bar.values,3) { .Search } else { .Go { page: landing(s.settings_bar.values) } })
+        v.describe_click_label(if enabled(s.settings_bar.values,3) { tx(en,"Поиск по закладкам","Search bookmarks") } else { tx(en,"На главную","Home") })
+        if enabled(s.settings_bar.values,3) { side_link(mut v,s,0,tx(en,"Закладки","Bookmarks"),0,books || s.page is .Add,.Go { page: .Library }) }
+        if enabled(s.settings_bar.values,8) { side_link(mut v,s,1,tx(en,"Дневник","Diary"),6,diary,.Go { page: .Note }) }
+        if enabled(s.settings_bar.values,9) { side_link(mut v,s,2,tx(en,"Записи","Records"),2,s.page is .Knowledge,.Go { page: .Knowledge }) }
         side_link(mut v,s,3,tx(en,"Настройки","Settings"),10,prefs || s.page is .Import,.Go { page: .Settings })
         let phase = if use_motion(s) && s.wave_start != 0 { s.wave_ms.to_f32()/420.0 } else { 1.0 }
         let length = w-2.0*pad
@@ -162,13 +164,15 @@ priv fn sidebar(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,nor
         }
         else {
             pane(mut v,"local",ui.Box { h: .Fill,gap: 3.0 },|input| .Pane { input }) { mut v =>
-                if s.page is .Settings {
+                if s.page is .Settings || s.page is .Import || s.page is .Backups {
                     let labels = pref_names(en)
-                    let ids = [1u64,5,2,3,6,4]
+                    let ids = pref_ids()
                     for i in 0..ids.len() {
                         let section = ids[i]
-                        side_link(mut v,s,20+i,labels[i],20,s.settings_section == section,.Pref { section })
+                        side_link(mut v,s,20+i,labels[i],20,s.page is .Settings && s.settings_section == section,.Pref { section })
                     }
+                    if enabled(s.settings_bar.values,3) { side_link(mut v,s,33,tx(en,"Импорт","Import"),20,s.page is .Import,.Go { page: .Import }) }
+                    side_link(mut v,s,34,tx(en,"Копии","Backups"),20,s.page is .Backups,.Backups)
                 } else if books {
                     let labels = [tx(en,"Все закладки","All bookmarks"),tx(en,"На панели","On bar"),"GitHub",tx(en,"Из браузера","From browser"),tx(en,"Корзина","Trash"),tx(en,"Из записей","From Records")]
                     for k in [0u64,1,3,5,2,4] {
@@ -178,7 +182,6 @@ priv fn sidebar(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,nor
                 } else if s.page is .Knowledge {
                     let b = s.books
                     if b.ready {
-                        if b.tree < b.options.roots.len() { side_link(mut v,s,32,tx(en,"Настроить папку","Folder settings"),20,b.manage,.Book { what: .Manage,index: 0 }) }
                         side_link(mut v,s,30,tx(en,"Все записи","All records"),20,b.branch.is_empty(),.Book { what: .Open,index: std.u64.MAX })
                         for i in 0..b.options.roots.len() {
                             let parts = b.options.roots[i].split("/")
@@ -194,9 +197,6 @@ priv fn sidebar(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,nor
                             }
                         }
                     }
-                } else if prefs || s.page is .Import {
-                    side_link(mut v,s,34,tx(en,"Копии","Backups"),20,s.page is .Backups,.Backups)
-                    side_link(mut v,s,35,tx(en,"Экспорт","Export"),20,false,.Export)
                 }
             }
         }

@@ -216,7 +216,7 @@ priv fn fetch_site(url: str,mut info: SiteInfo) -> str needs { std.sys.Process,s
     let port = if url.starts_with("https://") { "443" } else { "80" }
     let cmd = std.sys.command(binary)
     cmd.timeout_ns = 9000000000
-    cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","2097152","--max-time","7","--connect-timeout","4","--user-agent","LeafBlood/0.9.11","--write-out","\nLEAF_HTTP:%{response_code}\n%{redirect_url}","--config","-"]
+    cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","2097152","--max-time","7","--connect-timeout","4","--user-agent","LeafBlood/0.9.15","--write-out","\nLEAF_HTTP:%{response_code}\n%{redirect_url}","--config","-"]
     let .Some(child) = pipe_config(cmd,"resolve = \"$host:$port:$ip\"\nurl = \"$url\"\n") else { return "" }
     let reply = child.close() catch { std.sys.IoError { .. } => return "" }
     if reply.timed_out || reply.stdout.len() > 2113536 { return "" }
@@ -254,6 +254,7 @@ priv fn site_key(url: str) -> str {
 }
 
 priv fn site_probe(id: u64,force: bool) -> u8 needs { Desk,std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Env,SiteNet,std.Unsafe } {
+    if !enabled(desk_options(),3) { return 0 }
     if id == 0 { return 1 }
     let .Some(link) = find_item("",id) else { return 1 }
     let dir = folder()
@@ -302,8 +303,11 @@ priv fn site_probe(id: u64,force: bool) -> u8 needs { Desk,std.sys.Process,std.s
         info.en = previous.en.clone()
         info.ru = previous.ru.clone()
     }
+    if !enabled(desk_options(),3) { return 0 }
     if !missing { localize_summary(dir,mut info) }
+    if !enabled(desk_options(),3) { return 0 }
     let _icon = cache_favicon(dir,url,info,force)
+    if !enabled(desk_options(),3) { return 0 }
     info.checked = std.sys.Clock.wall().ns/1000000
     if (try replace_text("$dir/sites/$key.json",std.json.encode(info))).is_err() { return 1 }
     if missing && (checks_enabled(dir) || scan_pending(dir)) && !(std.sys.Fs.exists("$dir/sites/$key.keep") ?? true) {
@@ -375,6 +379,7 @@ priv fn site_cached(dir: str,url: str) -> SiteInfo needs { std.sys.Fs } {
 }
 
 priv fn inspect_saved(raw: str,force: bool) -> bool needs { std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    if !enabled(desk_options(),3) { return false }
     let url = bookmark_address(raw)
     if !preview_allowed(url.split("#")[0]) { return false }
     let dir = folder()

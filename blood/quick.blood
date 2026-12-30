@@ -169,6 +169,7 @@ priv fn toolbar(hwnd: u64,tone: Tints,caption: str,offer: bool) needs { Win,Desk
 // The panel owns its quick editor. Only the standalone --quick command
 // starts an independent message loop. Both paths use the same event handler.
 priv struct FastNote {
+    bookmarks: bool = true
     day_icon: PixelStyle = PixelStyle {}
     at: QuickPlacement = QuickPlacement {}
     opened: u64 = 0
@@ -259,6 +260,7 @@ priv fn quick_enter(mut q: FastNote) needs { Win,Desk } {
 
 priv fn begin_note(mut q: FastNote,hidden: bool) -> u8 needs { Win, Desk, Ole, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let date = today()
+    q.bookmarks = enabled(desk_options(),3)
     let title = if hidden { "Leaf quick input test" } else { "$date" }
     if q.shell != 0 && Win.exists(q.shell) != 0 {
         if !hidden {
@@ -422,7 +424,7 @@ priv fn process_quick(mut q: FastNote,event: Event) -> bool needs { Win, Desk, O
     if keep_open && q.link.is_empty() { return true }
     if (blur && q.dismiss) || (event.message == 0x100 && (event.wp == 27 || (event.wp == 13 && Win.key(17) < 0))) || (event.hwnd == shell && (event.message == 16 || event.message == 0x80e1)) {
         q.draft = leaflet_text(q)
-        let url = quick_url(q.opening,q.original,q.draft)
+        let url = if q.bookmarks { quick_url(q.opening,q.original,q.draft) } else { "" }
         if !url.is_empty() {
             if save_quick_url(url) { let _checking = inspect_saved(url,false); return false }
             q.failed = true
@@ -636,7 +638,7 @@ priv fn process_quick(mut q: FastNote,event: Event) -> bool needs { Win, Desk, O
         let _ = Win.signal(q.heading,0xb9,0,0)
         let _ = Win.signal(edit,0xb9,0,0)
         let was_link = !q.link.is_empty()
-        q.link = quick_url(q.opening,q.original,value)
+        q.link = if q.bookmarks { quick_url(q.opening,q.original,value) } else { "" }
         if !q.link.is_empty() {
             q.offer = ""
             q.offer_id = 0
@@ -659,7 +661,7 @@ priv fn process_quick(mut q: FastNote,event: Event) -> bool needs { Win, Desk, O
         if !was_link && (command == 5 || (!handled && (value.len() > q.draft.len()+6 || (ctrl && event.wp == 86) || event.message == 0x302))) {
             for u in pasted(q.draft,value) { if q.pending.len() < 100 { q.pending.push(u.clone()) } }
         }
-        let offer = prune_offers(mut q.pending,q.offer,value)
+        let offer = if q.bookmarks { prune_offers(mut q.pending,q.offer,value) } else { "" }
         if q.offer != offer || old_count != q.pending.len() {
             let had = !q.offer.is_empty()
             q.offer = move offer

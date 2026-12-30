@@ -1,0 +1,74 @@
+namespace leaf
+
+// The same leading cell in the diary, record editor and read-only preview.
+priv struct ListMark {
+    width: f32 = 0.0
+    indent: f32 = 0.0
+    skip: u64 = 0
+    number: str = ""
+    task: bool = false
+    done: bool = false
+}
+
+priv fn list_mark(raw: str) -> ListMark {
+    let i = spaces(raw)
+    let line = raw[i..raw.len()]
+    let depth: u64 = 0
+    for j in 0..i { depth += if raw.byte(j) == 9 { 4 } else { 1 } }
+    let mark = ListMark { indent: std.num.min(4u64,depth/2).to_f32()*16.0,width: 18.0 }
+    if checkbox(raw) is .Some(pos) {
+        mark.skip = pos+2
+        mark.task = true
+        mark.done = raw.byte(pos) != 32
+        mark.width = 24.0
+    } else if line.starts_with("- ") || line.starts_with("+ ") || line.starts_with("* ") || line.starts_with("-\t") || line.starts_with("+\t") || line.starts_with("*\t") {
+        mark.skip = i+1
+    } else {
+        let count: u64 = 0
+        while count < line.len() && line.byte(count) >= 48 && line.byte(count) <= 57 { count += 1 }
+        if count == 0 || count > 9 || count+1 >= line.len() || (line.byte(count) != 46 && line.byte(count) != 41) || (line.byte(count+1) != 32 && line.byte(count+1) != 9) { return ListMark {} }
+        mark.number = line[0..count].clone()
+        mark.width = std.num.max(20.0,count.to_f32()*10.0+4.0)
+        mark.skip = i+count+1
+    }
+    mark.skip += spaces(raw[mark.skip..raw.len()])
+    mark
+}
+
+priv fn draw_list_mark(mut v: ui.View<Msg>,mark: ListMark,t: Tints,start: u64,grid: Paper,interactive: bool) {
+    if mark.skip == 0 { return }
+    if mark.indent > 0.0 { v.spacer("indent",.Fixed(mark.indent-9.0),.Fixed(1.0)) }
+    let done = mark.done
+    let accent = color_of(t.accent_hover)
+    let style = v.style(ui.Style { radius: 6.0,hover_bg: if interactive && mark.task { .Some(color_of(t.hover)) } else { .None } })
+    v.col("marker",ui.Box { w: .Fixed(mark.width),h: .Fixed(24.0),style }) { mut v =>
+        if mark.task {
+            fill_mark(mut v,ui.Rect.new(3.0,3.0,18.0,18.0),if done { color_of(t.accent) } else { color_of(t.dim) },5.0)
+            if !done { fill_mark(mut v,ui.Rect.new(4.5,4.5,15.0,15.0),color_of(t.panel),3.5) }
+            else {
+                v.canvas_static("tick",ui.Size { w: 24.0,h: 24.0 }) { mut c =>
+                    let pen = ui.canvas.StrokeStyle { width: 2.1,ink: ui.Color.srgb(255,250,250,1.0),caps: 1 }
+                    stroke(mut c,7.2,12.1,10.6,15.4,pen)
+                    stroke(mut c,10.6,15.4,16.9,8.6,pen)
+                }
+            }
+        } else if !mark.number.is_empty() {
+            paint_word(mut v,mark.number,ui.Rect.new(2.0,0.0,mark.width,24.0),ui.Font.sized(15.0,17),accent)
+        } else {
+            fill_mark(mut v,ui.Rect.new(6.0,9.0,6.5,6.5),accent,3.25)
+        }
+    }
+    if interactive && mark.task {
+        v.on_click(.Write { action: .Toggle { start },grid })
+        v.describe_click_label(if done { tx(t.english,"Вернуть в задачи","Reopen task") } else { tx(t.english,"Выполнить задачу","Complete task") })
+    }
+}
+
+test "task and list markers retain indentation and body offsets" {
+    let text = "  - [x]   Привет"
+    let a = list_mark(text)
+    assert a.task && a.done && a.indent == 16.0 && text[a.skip..text.len()] == "Привет"
+    assert list_mark("* [ ] task").task && !list_mark("+ [ ] task").done
+    assert list_mark("12) test").number == "12" && list_mark("4.5").skip == 0
+    assert list_mark("\t+ text").skip == 3 && list_mark("---").skip == 0
+}

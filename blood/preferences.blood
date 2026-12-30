@@ -129,6 +129,31 @@ priv fn terminal_name(id: u32) -> str {
     match id { 1 => "PowerShell",2 => "Windows Terminal",_ => "CMD" }
 }
 
+priv fn launcher_option(mut o: DeskOptions,item: u32) {
+    match item {
+        10 => o.launcher = !o.launcher
+        300 => o.launch_history = !o.launch_history
+        301 => o.launch_layout = !o.launch_layout
+        302 => o.launch_fuzzy = !o.launch_fuzzy
+        303 => o.launch_pointer = !o.launch_pointer
+        304 => o.launch_motion = !o.launch_motion
+        314 | 316 | 318 => o.launch_rows = item-310
+        _ => ()
+    }
+}
+
+priv fn change_launcher(mut b: BarPreferences,item: u32,en: bool) needs { std.sys.Fs,std.sys.Env,Win } {
+    let disk = desk_options()
+    if disk != b.original { b.message = tx(en,"Заново откройте раздел настроек","Reopen this settings section"); return }
+    launcher_option(mut disk,item)
+    if !remember(disk) { b.message = tx(en,"Ошибка сохранения","Could not save settings"); return }
+    b.original = disk
+    launcher_option(mut b.values,item)
+    b.message = ""
+    let bar = Win.find(0,wide("Leaf Blood Bar"))
+    if bar != 0 { let _ = Win.post(bar,0x8063,0,0) }
+}
+
 priv fn changed_preference(mut b: BarPreferences,item: u32) {
     b.message = ""
     b.applied = false
@@ -138,7 +163,7 @@ priv fn changed_preference(mut b: BarPreferences,item: u32) {
         3 => b.values.top = !b.values.top
         4 => b.values.auto_hide = !b.values.auto_hide
         11 => { b.login = !b.login; b.changed_login = !b.changed_login }
-        10 => b.values.launcher = !b.values.launcher
+        10 => launcher_option(mut b.values,item)
         5 => b.values.caps = !b.values.caps
         6 => b.values.reserve = !b.values.reserve
         7 => b.values.autoscale = !b.values.autoscale
@@ -163,13 +188,9 @@ priv fn apply_preferences(mut b: BarPreferences) needs { std.sys.Fs,std.sys.Env,
     b.values.key = sc.key
     b.values.mods = sc.mods
     let bar = Win.find(0,wide("Leaf Blood Bar"))
-    if bar == 0 || b.original.key != sc.key || b.original.mods != sc.mods {
+    if enabled(b.values,11) && enabled(b.values,8) && (bar == 0 || b.original.key != sc.key || b.original.mods != sc.mods) {
         if Win.hotkey(0,0x511,0x4000 | sc.mods,sc.key) == 0 { b.message = "Сочетание уже занято. Выберите другое."; return }
         let _ = Win.offkey(0,0x511)
-    }
-    if b.values.caps && (!b.original.caps || bar == 0) {
-        if Win.hotkey(0,0x512,0x4000,20) == 0 { b.message = "Caps Lock занят другим приложением."; return }
-        let _ = Win.offkey(0,0x512)
     }
     if desk_options() != b.original { b.message = "Параметры изменились. Обновите их и повторите."; return }
     if b.changed_login {

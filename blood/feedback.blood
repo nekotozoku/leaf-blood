@@ -44,6 +44,26 @@ priv fn workspace_hint(mut v: ui.View<Msg>,s: State) -> str {
             .Trash { index } => if index < s.data.links.len() && front_visible(s.data.links[index]) { tx(en,"Переместить в корзину","Move to trash") } else { tx(en,"Вернуть в библиотеку","Restore to library") }
             .Section { what: .Begin { id } } => if id == 0 { tx(en,"Создать раздел закладок","Create bookmark section") } else { tx(en,"Переименовать или удалить раздел","Rename or delete section") }
             .SetBar { item } => match item {
+                1003 | 1005 | 1007 | 1008 | 1009 | 1010 | 1011 => if enabled(s.settings_bar.values,(item-1000).to_u64()) { tx(en,"Остановить модуль и сохранить его настройки","Stop this module and keep its settings") } else { tx(en,"Запустить модуль с сохранёнными настройками","Start this module with its saved settings") }
+                300 => tx(en,"Учитывать недавние запуски в выдаче и на главном экране","Use recent launches on the home screen and in search ranking")
+                301 => tx(en,"Проверять запрос в русской и английской раскладках","Search using both Russian and English keyboard layouts")
+                302 => tx(en,"Например, ntp найдёт Notepad","For example, ntp finds Notepad")
+                303 => tx(en,"Если выключено, поиск открывается на основном мониторе","When off, search opens on the primary monitor")
+                304 => tx(en,"Плавно показывать окно при запуске поиска","Fade in the search window")
+                314 | 316 | 318 => tx(en,"Остальные результаты доступны при прокрутке","Scroll to see the remaining matches")
+                901 => tx(en,"Удалить историю лаунчера, сохранив закреплённые ярлыки","Forget recent apps and keep your pinned shortcuts")
+                902 => tx(en,"Заново найти установленные программы и ярлыки","Scan installed apps and shortcuts again")
+                900 => tx(en,"Найти установленное приложение","Find an installed app")
+                910 => tx(en,"Без потери качества","Lossless images")
+                911 => tx(en,"Меньший размер файла","Smaller files")
+                920 => tx(en,"Вставка изображения через Ctrl+V","Paste the image with Ctrl+V")
+                921 => tx(en,"Полный путь к файлу","Full file path")
+                922 => tx(en,"Локальный адрес файла","Local file URL")
+                923 => tx(en,"Оставить буфер обмена без изменений","Keep the clipboard unchanged")
+                930 => tx(en,"Анимация выделения и сохранения","Animate selection and saving")
+                931 => tx(en,"Вернуть стандартную папку снимков","Restore default screenshots folder")
+                947 | 948 => tx(en,"Скопировать снимок в буфер обмена","Copy the screenshot to the clipboard")
+                953 => tx(en,"Показать сохранённые снимки в Проводнике","Show saved screenshots in Explorer")
                 1 => tx(en,"Показывать окна запущенных программ","Show running application windows")
                 2 => tx(en,"Показывать фоновые приложения","Show background applications")
                 3 => tx(en,"Переместить панель к другому краю","Move the bar to the opposite edge")
@@ -52,7 +72,7 @@ priv fn workspace_hint(mut v: ui.View<Msg>,s: State) -> str {
                 6 => tx(en,"Оставлять под панель место на экране","Keep windows clear of the bar")
                 7 => tx(en,"Подбирать размер по масштабу монитора","Match the monitor’s display scale")
                 8 => tx(en,"Заменить панель задач на Leaf Bar","Use Leaf Bar in place of the taskbar")
-                9 => tx(en,"Сохранять листочек при клике вне окна","Save the note when you click outside")
+                9 => tx(en,"Сохранять заметку при клике вне окна","Save the note when you click outside")
                 10 => tx(en,"Открывать поиск одиночным нажатием Win","Press Win on its own to find an app")
                 11 => tx(en,"Запускать Leaf Bar при входе в вашу учётную запись","Launch Leaf Bar when you sign in")
                 20 | 21 | 22 => tx(en,"Изменить число видимых значков трея","Set the number of visible tray icons")
@@ -70,7 +90,6 @@ priv fn workspace_hint(mut v: ui.View<Msg>,s: State) -> str {
             .Pin { index } => if index < s.data.links.len() && s.data.links[index].pinned { tx(en,"Убрать с панели, сохранив ссылку","Remove from the bar and keep the link") } else { tx(en,"Открывать эту ссылку прямо с панели","Add a shortcut to the bar") }
             .Book { what: .Read,.. } => tx(en,"Читать документ с оформлением Markdown","Read the rendered Markdown document")
             .Book { what: .Open,.. } | .Book { what: .Branch,.. } => tx(en,"Показать документы этой папки","Show documents in this folder")
-            .Book { what: .Manage,.. } => tx(en,"Изменить параметры разбора папки","Change indexing options for this folder")
             .Book { what: .Update,.. } => tx(en,"Найти добавленные и изменённые файлы","Find new or changed files")
             .Book { what: .More,.. } | .Turn { .. } | .Book { what: .Page,.. } => tx(en,"Перейти на эту страницу","Go to this page")
             .Language { .. } => tx(en,"Сменить язык интерфейса","Switch the display language")
