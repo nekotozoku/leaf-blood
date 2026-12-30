@@ -20,6 +20,7 @@ priv struct DeskOptions {
     autoscale: bool = false
     apps: bool = true
     tray_icons: bool = true
+    native_tray: bool = false
     tray_limit: u32 = 5
     terminal: u32 = 0
     hidden_tools: u32 = 0
@@ -244,6 +245,7 @@ pub extern service Desk {
     fn rect(hwnd: u64, mut bounds: Bounds) -> i32 = "GetWindowRect"
     fn thread(hwnd: u64, pid: u64) -> u32 = "GetWindowThreadProcessId"
     fn language(thread: u32) -> u64 = "GetKeyboardLayout"
+    fn property(hwnd: u64,@ptr key: [u16]) -> u64 = "GetPropW"
     fn by_class(@ptr cls: [u16], name: u64) -> u64 = "FindWindowW"
     fn mode(dc: u64, id: i32) -> i32 = "SetMapMode"
     fn world(dc: u64, w: i32, h: i32, prev: u64) -> i32 = "SetWindowExtEx"

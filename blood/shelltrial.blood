@@ -3,7 +3,7 @@ namespace leaf
 // Blood 0.0.25 groups timed Process.run descendants into a kill-on-close
 // job. The trial must never take applications launched by the user with it.
 // Hold only the experimental child's own handle, never reopen a PID.
-priv fn watch_shell(exe: str,seconds: u64,probe: bool,desktop: str,pause_services: bool) -> u8 needs { Desk,Win,Ole,std.Unsafe } {
+priv fn watch_shell(exe: str,seconds: u64,probe: bool,desktop: str) -> u8 needs { Desk,Win,Ole,std.Unsafe } {
     let isolated = !desktop.is_empty()
     let managed = seconds == 0 && !probe && !isolated
     let args = if probe { "--test-standalone-shell" } else { "--standalone-shell $seconds" }
@@ -40,7 +40,7 @@ priv fn watch_shell(exe: str,seconds: u64,probe: bool,desktop: str,pause_service
             if owns_shell(h,owner) && native_owner(bar,owner) && Desk.visible(h.wall) != 0 {
                 if !ready && Desk.visible(bar) != 0 && responds(bar) && responds(h.tray) {
                     ready = true
-                    if managed && pause_services {
+                    if managed {
                         let _ = Desk.terminal(0,wide("runas"),wide(exe),wide("--guard-shell-services $owner"),0,0)
                     }
                 }
@@ -81,7 +81,7 @@ priv fn isolated_shell() -> u8 needs { Win,Desk,Ole,std.Unsafe,std.sys.Env,std.s
     if old == 0 || Desk.set_desktop(desktop) == 0 { return 81 }
     defer { let _ = Desk.set_desktop(old) }
     if shell_busy() { return 82 }
-    let code = watch_shell(std.sys.Process.self_path() ?? "",seconds,false,name,false)
+    let code = watch_shell(std.sys.Process.self_path() ?? "",seconds,false,name)
     if code != 0 { return code }
     if shell_busy() || Desk.by_class(wide("LeafWallpaper"),0) != 0 { return 78 }
     0
@@ -95,7 +95,7 @@ priv fn responds(hwnd: u64) -> bool needs { Desk } {
 // The existence of Shell_TrayWnd alone does not mean the shell is usable.
 // It may still belong to the exiting process or be blocked in shutdown.
 priv fn explorer_ready(explorer: str) -> bool needs { Desk,Win } {
-    let tray = Desk.by_class(wide("Shell_TrayWnd"),0)
+    let tray = explorer_tray()
     let pid = Tick {}
     if tray == 0 || Desk.window_pid(tray,mut pid) == 0 || pid.value == 0 { return false }
     let desktop = Desk.by_class(wide("Progman"),0)
@@ -106,7 +106,7 @@ priv fn explorer_ready(explorer: str) -> bool needs { Desk,Win } {
 // Run in a separate Blood process. Only this process requests
 // Explorer's exit. It stays alive while the experimental bar runs, including
 // its startup, and restores the previous shell even if the bar crashes.
-priv fn try_shell(managed: bool,pause_services: bool) -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Clock } {
+priv fn try_shell(managed: bool) -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Clock } {
     let seconds = if managed { 0u64 } else { std.num.parse_u64(std.sys.Env.arg(1) ?? "") ?? 0 }
     let root = std.sys.Env.var("SystemRoot") ?? ""
     let exe = std.sys.Process.self_path() ?? ""
@@ -117,7 +117,7 @@ priv fn try_shell(managed: bool,pause_services: bool) -> u8 needs { Desk,Win,Ole
     defer { let _ = Win.release(lock) }
     if Win.error() == 183 { return 65 }
     let explorer = "$root\\explorer.exe"
-    let tray = Desk.by_class(wide("Shell_TrayWnd"),0)
+    let tray = explorer_tray()
     let pid = Tick {}
     if !explorer_ready(explorer) || Desk.window_pid(tray,mut pid) == 0 { return 66 }
     let process = Desk.query_process(if managed { 0x101001 } else { 0x100000 },0,pid.value.to_u32())
@@ -152,7 +152,7 @@ priv fn try_shell(managed: bool,pause_services: bool) -> u8 needs { Desk,Win,Ole
         // Give Winlogon time to restart Explorer before claiming the tray.
         if waited == 0 {
             std.sys.Clock.sleep(std.time.millis(1800))
-            if !shell_busy() { result = watch_shell(exe,seconds,false,"",pause_services) }
+            if !shell_busy() { result = watch_shell(exe,seconds,false,"") }
         }
     }
     // Never launch a duplicate Explorer as long as the old process lives.

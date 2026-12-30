@@ -58,8 +58,16 @@ priv fn paint_leaf_wall(hwnd: u64,dc: u64) -> bool needs { Win,Desk,std.sys.Proc
 pub fn shell_events(hwnd: u64,msg: u32,wp: u64,lp: u64,id: u64,data: u64) -> u64 {
     provide { std.Unsafe } { provide { Win,Desk } {
         if msg == 16 { return 0 }
-        if id == 1 && msg == 0x4a {
+        if (id == 1 || id == 3) && msg == 0x4a {
             if lp == 0 { return 0 }
+            // SHAppBarMessage shares this window class. Only Explorer owns
+            // work-area reservations in an ordinary Windows session.
+            if id == 3 && word(lp,0) == 0 {
+                let real = explorer_tray()
+                let result = Tick {}
+                if real == 0 || real == hwnd || Desk.get_icon(real,msg,wp,lp,2,500,mut result) == 0 { return 0 }
+                return result.value
+            }
             if word(lp,0) == 3 { return native_rect(data,word(lp,2),word(lp,1) & 0xffffffff) }
             if word(lp,0) != 1 { return 0 }
             if !native_packet(data,word(lp,2),word(lp,1) & 0xffffffff) { return 0 }
@@ -118,20 +126,57 @@ priv fn owns_shell(h: ShellHost,pid: u64) -> bool needs { Desk } {
         Desk.by_class(wide("Shell_TrayWnd"),0) == h.tray && Desk.next_class(0,h.tray,wide("Shell_TrayWnd"),0) == 0
 }
 
-priv fn start_shell(mut h: ShellHost) -> bool needs { Win,Desk,Ole,std.Unsafe } {
-    if shell_busy() || !register_shell_class("Shell_TrayWnd") || !register_shell_class("TrayNotifyWnd") ||
-        !register_shell_class("LeafWallpaper") { return false }
-    h.slots = Ole.alloc(64,256*336+8)
-    if h.slots == 0 || shell_busy() { return false }
-    let instance = Win.module(0)
-    h.tray = Win.create(0x08000080,wide("Shell_TrayWnd"),wide("Leaf Tray"),0x80000000,0,0,1,1,0,0,instance,0)
-    let cb = Desk.shell_events_proc().raw()
-    if h.tray == 0 || Desk.subclass(h.tray,cb,1,h.slots) == 0 { return false }
-    if Win.create(0,wide("TrayNotifyWnd"),wide(""),0x40000000,0,0,1,1,h.tray,0,instance,0) == 0 { return false }
-    h.wall = Win.create(0x08000080,wide("LeafWallpaper"),wide("Leaf Wallpaper"),0x80000000,0,0,1,1,0,0,instance,0)
-    if h.wall == 0 || Desk.subclass(h.wall,cb,2,0) == 0 || !position_wall(h.wall) { return false }
+// Shell32 targets the first Shell_TrayWnd in Z order. The taskbar guard
+// and the experimental supervisor must always find the actual Windows bar.
+priv fn explorer_tray() -> u64 needs { Desk } {
+    let cls = wide("Shell_TrayWnd")
+    let first = Desk.by_class(cls,0)
+    if first == 0 || Desk.property(first,wide("Leaf.TrayHost")) == 0 { return first }
+    Desk.next_class(0,first,cls,0)
+}
+
+priv fn announce_tray() -> bool needs { Desk,Win } {
     let created = Desk.message_id(wide("TaskbarCreated"))
     created != 0 && Win.post(0xffff,created,0,0) != 0
+}
+
+priv fn prefer_tray(hwnd: u64) -> bool needs { Desk,Win } {
+    let cls = wide("Shell_TrayWnd")
+    if Desk.by_class(cls,0) == hwnd { return true }
+    Win.move_bar(hwnd,std.u64.MAX,0,0,0,0,0x13) != 0 && Desk.by_class(cls,0) == hwnd
+}
+
+priv fn create_tray(mut h: ShellHost,shared: bool) -> bool needs { Win,Desk,Ole,std.Unsafe } {
+    if !register_shell_class("Shell_TrayWnd") || !register_shell_class("TrayNotifyWnd") { return false }
+    h.slots = Ole.alloc(64,256*336+8)
+    if h.slots == 0 || (!shared && shell_busy()) { return false }
+    let instance = Win.module(0)
+    let style: u32 = if shared { 0x08000088 } else { 0x08000080 }
+    h.tray = Win.create(style,wide("Shell_TrayWnd"),wide("Leaf Tray"),0x80000000,0,0,1,1,0,0,instance,0)
+    if h.tray == 0 || Win.set_request(h.tray,wide("Leaf.TrayHost"),1) == 0 ||
+        Desk.subclass(h.tray,Desk.shell_events_proc().raw(),if shared { 3 } else { 1 },h.slots) == 0 { return false }
+    Win.create(0,wide("TrayNotifyWnd"),wide(""),0x40000000,0,0,1,1,h.tray,0,instance,0) != 0
+}
+
+priv fn start_bar_tray(mut h: ShellHost) -> bool needs { Win,Desk,Ole,std.Unsafe } {
+    if create_tray(mut h,true) && prefer_tray(h.tray) && announce_tray() { return true }
+    stop_shell(h)
+    h = ShellHost {}
+    false
+}
+
+priv fn stop_bar_tray(h: ShellHost) needs { Win,Desk,Ole,std.Unsafe } {
+    stop_shell(h)
+    if explorer_tray() != 0 { let _sent = announce_tray() }
+}
+
+priv fn start_shell(mut h: ShellHost) -> bool needs { Win,Desk,Ole,std.Unsafe } {
+    if shell_busy() || !register_shell_class("LeafWallpaper") || !create_tray(mut h,false) { return false }
+    let instance = Win.module(0)
+    let cb = Desk.shell_events_proc().raw()
+    h.wall = Win.create(0x08000080,wide("LeafWallpaper"),wide("Leaf Wallpaper"),0x80000000,0,0,1,1,0,0,instance,0)
+    if h.wall == 0 || Desk.subclass(h.wall,cb,2,0) == 0 || !position_wall(h.wall) { return false }
+    announce_tray()
 }
 
 priv fn standalone_mode() -> bool needs { std.sys.Env } {
@@ -195,6 +240,36 @@ priv fn test_launch_click() -> bool needs { Desk,Win,Ole,std.Unsafe,std.sys.Fs,s
     true
 }
 
+// Stand in for Explorer on the isolated desktop. Only the test client
+// receives callbacks. Its original taskbar must survive both transitions.
+priv fn test_bar_tray() -> bool needs { Desk,Win,Ole,std.Unsafe } {
+    if !register_shell_class("Shell_TrayWnd") { return false }
+    let other = Win.create(0x08000088,wide("Shell_TrayWnd"),wide("Test taskbar"),0x80000000,0,0,1,1,0,0,Win.module(0),0)
+    if other == 0 { return false }
+    defer { let _ = Win.close(other) }
+    let hwnd = Win.create(0,wide("STATIC"),wide("Test icon"),0x80000000,0,0,1,1,0,0,0,0)
+    if hwnd == 0 { return false }
+    defer { let _ = Win.close(hwnd) }
+    for _pass in 0..2 {
+        let h = ShellHost {}
+        if !start_bar_tray(mut h) { return false }
+        let data = AppBarData { hwnd }
+        let routed = route_appbar() == h.tray && Desk.by_class(wide("Shell_TrayWnd"),0) == other &&
+            prefer_tray(h.tray) && windows_appbar(2,mut data) == 0 && Desk.by_class(wide("Shell_TrayWnd"),0) == h.tray
+        let ok = routed && explorer_tray() == other && h.wall == 0 && Desk.visible(h.tray) == 0 && tray(hwnd,0)
+        let icons = native_badges(h.slots)
+        let sent = ok && icons.len() == 1 && native_click(h.slots,icons[0],0,0,true,false)
+        free_badges(icons)
+        stop_bar_tray(h)
+        if !sent || Desk.by_class(wide("Shell_TrayWnd"),0) != other || explorer_tray() != other { return false }
+        let e = Event {}
+        for expected in [0x204u64,0x205] {
+            if Desk.peek_event(mut e,hwnd,0x8062,0x8062,1) == 0 || e.lp != expected || e.wp != 1 { return false }
+        }
+    }
+    true
+}
+
 // Create a non-input desktop. Never switch the user's display or send a
 // test icon to their real taskbar. Exercise shell32's actual wire layout.
 priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
@@ -208,6 +283,7 @@ priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.
     defer { let _ = Desk.set_desktop(old) }
     let host = ShellHost {}
     defer stop_shell(host)
+    if !test_bar_tray() { return 115 }
     if !start_shell(mut host) { return 82 }
     if !shell_busy() || Desk.visible(host.wall) == 0 || Desk.by_class(wide("Shell_TrayWnd"),0) != host.tray { return 83 }
     let _ = Win.take_request(host.wall,wide("LeafWallpaperPainted"))

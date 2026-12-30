@@ -584,9 +584,12 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
     let location = Tick { value: display_point() }
     let screen = screen_at(location.value)
     let opts = options_at(preferred,location.value,screen)
+    let bar_tray = ShellHost {}
+    let direct = panel && explorer && preferred.native_tray && preferred.tray_icons && start_bar_tray(mut bar_tray)
+    defer { if direct { stop_bar_tray(bar_tray) } }
     let reserved = Reservation {}
     defer release_space(hwnd,mut reserved)
-    let strip = Strip { native_slots: host.slots }
+    let strip = Strip { native_slots: if direct { bar_tray.slots } else { host.slots } }
     if panel && tool_width(8,opts.hidden_tools) > 0 { sample_bar(mut strip.meter) }
     if panel { refresh_strip(mut strip,opts,true) }
     defer { free_badges(strip.tasks); free_badges(strip.tray) }
@@ -595,8 +598,8 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
     let hover = Hover { marks: opts.marks,english: english_ui(),recent_shot: panel && enabled(opts,10) && !latest_shot().is_empty(),motion: animations(),alerts: if panel { notification_total() ?? 0 } else { 0 } }
     let area = if panel { place_panel(hwnd,mut reserved,screen,opts,explorer) } else { screen.bounds }
     let slots = available(area,opts,mut hover)
-    let shell = Desk.by_class(wide("Shell_TrayWnd"),0)
-    let has_tray = panel && explorer && tray(hwnd,0)
+    let shell = explorer_tray()
+    let has_tray = panel && explorer && !direct && tray(hwnd,0)
     let hidden = false
     let covered = false
     if panel && keys && !probe { let _ = Win.hotkey(hwnd,2,0x4003,66) }
@@ -769,9 +772,12 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
         if e.message == 16 { if close_note(mut q) { break }; continue }
         // The invisible host only routes the enabled services. Rebuild their
         // lifetime on a module change so every old OS registration is released.
-        if !probe && e.message == 0x8063 && (!panel || desk_options().disabled != preferred.disabled) {
-            if close_note(mut q) { reload_session = true; break }
-            continue
+        if !probe && e.message == 0x8063 {
+            let next = desk_options()
+            if !panel || next.disabled != preferred.disabled || (explorer && (next.native_tray && next.tray_icons) != direct) {
+                if close_note(mut q) { reload_session = true; break }
+                continue
+            }
         }
         if !probe && e.message == 0x113 && e.wp == 1 {
             // Windows may remove a timed-out low-level hook without warning.
@@ -815,6 +821,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
             continue
         }
         if e.message == 0x113 && e.wp == 18 {
+            if direct { let _first = prefer_tray(bar_tray.tray) }
             if explorer && !hidden { sync_taskbar(mut taskbar) }
             continue
         }
@@ -1033,7 +1040,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
             continue
         }
         if e.message == 0x113 || e.message == 0x8063 || e.message == 0x8065 || e.message == 0x8067 || (e.message == 0x312 && e.wp == 2) {
-            let restart = Desk.by_class(wide("Shell_TrayWnd"),0)
+            let restart = explorer_tray()
             if explorer && !hidden { sync_taskbar(mut taskbar) }
             // TaskbarCreated can arrive after we have registered with the new
             // Explorer. Forgetting that registration makes ABM_NEW fail forever.
@@ -1041,10 +1048,11 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
                 release_space(hwnd,mut reserved)
                 has_tray = false
             }
-            if explorer && (restart != shell || !has_tray) {
+            if explorer && (restart != shell || (!direct && !has_tray)) {
                 if restart != shell { release_space(hwnd,mut reserved) }
                 shell = restart
-                has_tray = tray(hwnd,0) || tray(hwnd,1)
+                if direct { let _first = prefer_tray(bar_tray.tray) }
+                else { has_tray = tray(hwnd,0) || tray(hwnd,1) }
                 if !has_tray && hidden { hidden = false; if explorer && taskbar.stop == 0 { start_taskbar(mut taskbar) }; let _ = Win.show(hwnd,4) }
             }
             if e.message == 0x312 {
@@ -1126,8 +1134,8 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
                 hover.alerts = if tool_width(10,opts.hidden_tools) > 0 { notification_total() ?? 0 } else { 0 }
                 let before = strip.tasks.len()
                 let old_tray = strip.tray.len()
-                let reload = (standalone && word(host.slots,256*42) != 0) || ticks%4 == 0 || previous.tray_icons != opts.tray_icons
-                if standalone && reload { put(host.slots,256*42,0) }
+                let reload = (strip.native_slots != 0 && word(strip.native_slots,256*42) != 0) || ticks%4 == 0 || previous.tray_icons != opts.tray_icons
+                if strip.native_slots != 0 && reload { put(strip.native_slots,256*42,0) }
                 refresh_strip(mut strip,opts,reload)
                 if before != strip.tasks.len() || old_tray != strip.tray.len() {
                     hide_rail_tip(hwnd,mut tip)

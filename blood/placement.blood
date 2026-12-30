@@ -46,10 +46,10 @@ priv fn options_at(o: DeskOptions,location: u64,screen: Screen) -> DeskOptions n
     sized_for_monitor(o,screen.work,96)
 }
 
-priv fn release_space(hwnd: u64,mut reserved: Reservation) needs { Desk } {
+priv fn release_space(hwnd: u64,mut reserved: Reservation) needs { Desk,Win } {
     if reserved.active {
         let data = AppBarData { hwnd }
-        let _ = Desk.appbar(1,mut data)
+        let _ = windows_appbar(1,mut data)
     }
     reserved = Reservation {}
 }
@@ -67,7 +67,28 @@ priv fn reserved_area(work: Bounds,slot: Bounds,top: bool) -> Bounds {
     area
 }
 
-priv fn place_panel(hwnd: u64,mut r: Reservation,screen: Screen,o: DeskOptions,visible: bool) -> Bounds needs { Desk } {
+// Shell32 prepares the reply buffer for the owner of the first tray
+// window. A same-process rectangle cannot be forwarded to Explorer.
+// Route Leaf's synchronous requests directly to the Windows bar.
+// Only the invisible Leaf receiver changes order, never a visible window.
+priv fn route_appbar() -> u64 needs { Win,Desk } {
+    let cls = wide("Shell_TrayWnd")
+    let first = Desk.by_class(cls,0)
+    if first == 0 || Desk.property(first,wide("Leaf.TrayHost")) == 0 ||
+        !native_owner(first,Desk.current_pid().to_u64()) { return 0 }
+    if explorer_tray() == 0 || Win.move_bar(first,1,0,0,0,0,0x13) == 0 { return std.u64.MAX }
+    first
+}
+
+priv fn windows_appbar(action: u32,mut data: AppBarData) -> u64 needs { Win,Desk } {
+    let receiver = route_appbar()
+    if receiver == std.u64.MAX { return 0 }
+    defer { if receiver != 0 { let _restored = prefer_tray(receiver) } }
+    if receiver != 0 && Desk.by_class(wide("Shell_TrayWnd"),0) == receiver { return 0 }
+    Desk.appbar(action,mut data)
+}
+
+priv fn place_panel(hwnd: u64,mut r: Reservation,screen: Screen,o: DeskOptions,visible: bool) -> Bounds needs { Desk,Win } {
     if !visible || !o.reserve {
         if r.active || r.failed { release_space(hwnd,mut r) }
         return screen.work
@@ -76,18 +97,18 @@ priv fn place_panel(hwnd: u64,mut r: Reservation,screen: Screen,o: DeskOptions,v
         return reserved_area(screen.work,r.rect,r.top)
     }
     let data = AppBarData { hwnd,rect: screen.bounds,edge: if o.top { 1 } else { 3 } }
-    if !r.active && Desk.appbar(0,mut data) == 0 { r.failed = true; return screen.work }
+    if !r.active && windows_appbar(0,mut data) == 0 { r.failed = true; return screen.work }
     r.active = true
     data.rect = screen.bounds
     set_height(mut data.rect,o.top,o.scale)
-    if Desk.appbar(2,mut data) == 0 {
+    if windows_appbar(2,mut data) == 0 {
         release_space(hwnd,mut r)
         r.failed = true
         return screen.work
     }
     set_height(mut data.rect,o.top,o.scale)
     if data.rect.right <= data.rect.left || data.rect.top < screen.bounds.top || data.rect.bottom > screen.bounds.bottom ||
-       Desk.appbar(3,mut data) == 0 {
+       windows_appbar(3,mut data) == 0 {
         release_space(hwnd,mut r)
         r.failed = true
         return screen.work

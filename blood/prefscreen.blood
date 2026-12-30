@@ -220,7 +220,7 @@ priv fn desktop_preferences(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,normal:
     let cols = if room >= 840.0 { 3u64 } else if room >= 590.0 { 2u64 } else { 1u64 }
     let view = std.num.max(120.0,v.height()-180.0-(if b.message.is_empty() { 0.0 } else { 38.0 }))
     let count = (12+cols-1)/cols+(ids.len()-12+cols-1)/cols
-    let total = count.to_f32()*45.0+146.0+(if s.shell_active || s.shell_busy { 0.0 } else { 45.0 })+(if o.tray_icons { 43.0 } else { 0.0 })+(if tool_width(5,o.hidden_tools) > 0 { 43.0 } else { 0.0 })+(if o.autoscale { 0.0 } else { 43.0 })
+    let total = count.to_f32()*45.0+216.0+(if o.tray_icons { 43.0 } else { 0.0 })+(if tool_width(5,o.hidden_tools) > 0 { 43.0 } else { 0.0 })+(if o.autoscale { 0.0 } else { 43.0 })
     let limit = std.num.max(0.0,total-view)
     let hint = v.style(ui.Style { color: .Some(color_of(t.dim)),font: ui.Font.sized(13.0,17) })
     let animate = use_motion(s)
@@ -228,17 +228,18 @@ priv fn desktop_preferences(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,normal:
         v.list("panel",ui.Box { w: .Fill,h: .Fixed(view) },flow_window(s.flow,view,total)) { mut v =>
             v.col("body",ui.Box { h: .Fixed(std.num.max(view,total)),gap: 7.0 }) { mut v =>
                 let label = if s.shell_busy { tx(en,"Переключение оболочки…","Switching shells…") }
-                    else { tx(en,"Трей Leaf без Explorer","Leaf tray without Explorer") }
+                    else { tx(en,"Оболочка Leaf  ·  эксперимент","Leaf shell  ·  experimental") }
                 option_switch(mut v,890,label,s.shell_active,ink,t,animate)
                 let detail = if s.shell_busy { tx(en,"Дождитесь запуска панели","Waiting for the bar") }
                     else if s.shell_active {
                         if s.shell_reduced { tx(en,"Службы приостановлены  ·  Для возврата нажмите Ctrl+Alt+F10","Services paused  ·  Press Ctrl+Alt+F10 to restore Windows") }
-                        else { tx(en,"Трей Leaf  ·  Для возврата нажмите Ctrl+Alt+F10","Leaf tray  ·  Press Ctrl+Alt+F10 to restore Windows") }
-                    } else { tx(en,"Сразу заменяет Explorer и системный трей до конца сеанса.","Replaces Explorer and its tray for this session.") }
+                        else { tx(en,"Только оболочка  ·  Для возврата нажмите Ctrl+Alt+F10","Shell only  ·  Press Ctrl+Alt+F10 to restore Windows") }
+                    } else { tx(en,"Сразу заменяет Explorer. Для остановки служб потребуется UAC.","Replaces Explorer immediately. Pausing services requires UAC.") }
                 v.text_box("modeHint",detail,.Fill,.Fixed(18.0),hint)
-                if !s.shell_active && !s.shell_busy {
-                    option_switch(mut v,892,tx(en,"При следующем включении приостановить службы (UAC)","Pause services on next activation (UAC)"),s.pause_services,ink,t,animate)
-                }
+                option_switch(mut v,78,tx(en,"Собственный трей Leaf","Leaf tray"),o.native_tray,ink,t,animate)
+                let tray_hint = if s.shell_active { tx(en,"Настройка для обычного режима. В эксперименте трей уже встроен.","For normal mode. The experimental shell includes its own tray.") }
+                    else { tx(en,"Принимать значки напрямую. Explorer продолжит работать. Нажмите «Применить».","Receive icons directly while Explorer runs. Click Apply.") }
+                v.text_box("trayHint",tray_hint,.Fill,.Fixed(18.0),hint)
                 for section in 0..2 {
                     let start = if section == 0 { 0u64 } else { 12u64 }
                     let end = if section == 0 { 12u64 } else { ids.len() }

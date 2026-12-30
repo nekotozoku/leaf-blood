@@ -160,6 +160,10 @@ priv fn changed_preference(mut b: BarPreferences,item: u32) {
     match item {
         1 => b.values.apps = !b.values.apps
         2 => b.values.tray_icons = !b.values.tray_icons
+        78 => {
+            b.values.native_tray = !b.values.native_tray
+            if b.values.native_tray { b.values.tray_icons = true }
+        }
         3 => b.values.top = !b.values.top
         4 => b.values.auto_hide = !b.values.auto_hide
         11 => { b.login = !b.login; b.changed_login = !b.changed_login }
@@ -284,9 +288,20 @@ test "hotkeys normalize modifiers and reject reserved or ambiguous shortcuts" {
 
 test "old desktop settings keep their state and get safe defaults" {
     let .Ok { value: o } = try std.json.decode<DeskOptions>(r#"{"scale":125,"top":true,"caps":false,"tray_icons":false,"apps":true,"auto_hide":true}"#) else { assert false; return }
-    assert o.scale == 125 && o.top && !o.tray_icons
+    assert o.scale == 125 && o.top && !o.tray_icons && !o.native_tray
     assert !o.reserve && shortcut_caption(o) == "Ctrl+Alt+L"
     assert !o.keep_in_taskbar && !o.dismiss_on_blur
+}
+
+test "direct tray is a saved bar preference independent of shell and taskbar" {
+    let b = BarPreferences {}
+    let original = b.values
+    changed_preference(mut b,78)
+    assert b.values.native_tray && b.values.tray_icons && !b.changed_taskbar && !b.changed_login
+    let .Ok { value: o } = try std.json.decode<DeskOptions>(std.json.encode(b.values)) else { assert false; return }
+    assert o == b.values
+    changed_preference(mut b,78)
+    assert b.values == original
 }
 
 test "Leaf classic modifier aliases and named keys round-trip" {

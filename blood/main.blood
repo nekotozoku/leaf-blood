@@ -150,7 +150,6 @@ pub struct State {
     shell_active: bool = false
     shell_busy: bool = false
     shell_reduced: bool = false
-    pause_services: bool = false
     settings_bar: BarPreferences = BarPreferences {}
     polish: PolishJob = PolishJob {}
     wall_tex: u64 = 0
@@ -561,10 +560,6 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
         .SavedReview => read_analysis(mut s,mut cmds)
         .BarCombo { value } => { s.settings_bar.hotkey = move value; s.settings_bar.message = "" }
         .SetBar { item } => {
-            if item == 892 {
-                if !s.shell_active && !s.shell_busy { s.pause_services = !s.pause_services }
-                return
-            }
             if item == 890 || item == 891 {
                 if std.os.target() is .Windows && s.page is .Settings && s.settings_section == 5 { mode_action(mut s,item == 890) }
                 return
@@ -1562,17 +1557,17 @@ pub fn main() -> u8 {
         if mode == "--audit" { return audit_file(std.sys.Env.arg(1) ?? "") }
         if std.os.target() is .Windows {
             provide { std.Unsafe } { provide { Win, Ole, Desk, TrayApi } {
-                if mode == "--try-standalone-shell" { return try_shell(false,false) }
+                if mode == "--try-standalone-shell" { return try_shell(false) }
                 if mode == "--guard-shell-services" { return guard_services() }
-                if mode == "--shell-mode" || mode == "--native-tray" {
+                if mode == "--shell-mode" {
                     let _ = Win.env(wide("LEAF_STANDALONE"),wide(""))
-                    let result = try_shell(true,mode == "--shell-mode")
+                    let result = try_shell(true)
                     if result == 71 { shell_notice("Explorer не отвечает. Откройте Диспетчер задач (Ctrl+Shift+Esc) и перезапустите Проводник.") }
                     else if result == 67 { shell_notice("Закройте окна Проводника и добавления закладок, затем повторите попытку.") }
                     else if result != 0 && result != 65 && result != 76 { shell_notice("Не удалось переключить оболочку. Код $result") }
                     return result
                 }
-                if mode == "--test-shell-watch" || mode == "--test-tray" { return watch_shell(std.sys.Process.self_path() ?? "",0,true,"",false) }
+                if mode == "--test-shell-watch" || mode == "--test-tray" { return watch_shell(std.sys.Process.self_path() ?? "",0,true,"") }
                 if mode == "--test-shell-session" { return isolated_shell() }
                 if mode == "--test-standalone-shell" { return test_standalone() }
                 if mode == "--standalone-shell" {
