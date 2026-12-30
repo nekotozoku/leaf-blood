@@ -159,7 +159,7 @@ priv fn create_tray(mut h: ShellHost,shared: bool) -> bool needs { Win,Desk,Ole,
 }
 
 priv fn start_bar_tray(mut h: ShellHost) -> bool needs { Win,Desk,Ole,std.Unsafe } {
-    if create_tray(mut h,true) && prefer_tray(h.tray) && announce_tray() { return true }
+    if create_tray(mut h,true) && prefer_tray(h.tray) { return true }
     stop_shell(h)
     h = ShellHost {}
     false

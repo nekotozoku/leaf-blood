@@ -208,15 +208,14 @@ priv struct RailFrame {
     cpu: u64 = 0
     ram: u32 = 0
     ready: bool = false
-    alerts: u32 = 0
     layout: str = ""
     clock: str = ""
     tasks: Vec<u64> = []
 }
 
-priv fn rail_frame(hwnd: u64,strip: Strip,alerts: u32) -> RailFrame needs { Win,Desk,std.sys.Clock } {
+priv fn rail_frame(hwnd: u64,strip: Strip) -> RailFrame needs { Win,Desk,std.sys.Clock } {
     let frame = RailFrame {
-        bitmap: Win.signal(hwnd,0x173,0,0),front: Desk.front(),alerts,
+        bitmap: Win.signal(hwnd,0x173,0,0),front: Desk.front(),
         cpu: strip.meter.cpu,ram: strip.meter.ram,ready: strip.meter.ready,
         layout: if tool_width(9,strip.hidden_tools) > 0 { layout_label() } else { "" },
         clock: if tool_width(11,strip.hidden_tools) > 0 { clock_text() } else { "" }
@@ -319,7 +318,7 @@ priv fn rail_content(dc: u64,face: u64,strip: Strip,width: i32,pins: Vec<Link>,h
     }
     let icon = Win.icon(Win.module(0),1,1,64,64,0x8000)
     if icon != 0 { let _ = Win.draw_icon(dc,15,if tool == 1 { 11-lift } else { 11 },icon,34,34,0,0,3) }
-    dock_symbols(dc,grid,tool,lift,hover,status)
+    dock_symbols(dc,grid,tool,lift,hover)
     let folder_face = Win.font(-12,0,0,0,600,0,0,0,1,0,0,5,0,wide("Leaf Sans SemiBold"))
     let gap = panel_gap(hover,pins.len())
     for i in 0..pins.len() {
@@ -383,18 +382,6 @@ priv fn rail_content(dc: u64,face: u64,strip: Strip,width: i32,pins: Vec<Link>,h
         if tool_width(11,grid.mask) > 0 { tool_glyph(dc,clock_text(),rail_center(11,grid),tool == 11,lift,white) }
         let _ = Win.select(dc,face)
         let _ = Win.delete(numbers)
-    }
-    if !status && hover.alerts > 0 && tool_width(10,grid.mask) > 0 {
-        let badge_x = rail_center(10,grid)+3
-        let n = hover.alerts
-        let tiny = Win.font(-10,0,0,0,700,0,0,0,1,0,0,0,0,wide("Leaf Sans SemiBold"))
-        let _ = Win.select(dc,tiny)
-        round_box(dc,badge_x,6,18,14,9,scarlet)
-        let at = Bounds { left: badge_x,top: 6,right: badge_x+18,bottom: 20 }
-        let _ = Win.ink(dc,0xffffff)
-        let _ = Win.text(dc,wide(if n > 99 { "99" } else { "$n" }),-1,mut at,0x825)
-        let _ = Win.select(dc,face)
-        let _ = Win.delete(tiny)
     }
     rail_pulse(dc,hover,pins.len(),grid.folder)
 }
@@ -512,7 +499,6 @@ priv fn shell_task(choice: u32) needs { Win, std.sys.Env,std.sys.Process } {
         33 => "ms-settings:sound"
         34 => "ms-availablenetworks:"
         37 => "ms-settings:network"
-        13 => "ms-settings:notifications"
         14 => "ms-settings:regionlanguage"
         15 => "shell:RecycleBinFolder"
         16 => "ms-settings:dateandtime"
@@ -585,7 +571,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
     let screen = screen_at(location.value)
     let opts = options_at(preferred,location.value,screen)
     let bar_tray = ShellHost {}
-    let direct = panel && explorer && preferred.native_tray && preferred.tray_icons && start_bar_tray(mut bar_tray)
+    let direct = panel && explorer && preferred.tray_icons && start_bar_tray(mut bar_tray)
     defer { if direct { stop_bar_tray(bar_tray) } }
     let reserved = Reservation {}
     defer release_space(hwnd,mut reserved)
@@ -595,10 +581,13 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
     defer { free_badges(strip.tasks); free_badges(strip.tray) }
     let last_frame = RailFrame {}
     let ticks: u64 = 0
-    let hover = Hover { marks: opts.marks,english: english_ui(),recent_shot: panel && enabled(opts,10) && !latest_shot().is_empty(),motion: animations(),alerts: if panel { notification_total() ?? 0 } else { 0 } }
+    let hover = Hover { marks: opts.marks,english: english_ui(),recent_shot: panel && enabled(opts,10) && !latest_shot().is_empty(),motion: animations() }
     let area = if panel { place_panel(hwnd,mut reserved,screen,opts,explorer) } else { screen.bounds }
     let slots = available(area,opts,mut hover)
     let shell = explorer_tray()
+    // Let Explorer settle and finish the initial appbar negotiation before
+    // asking clients to register. Only announce once per Explorer lifetime.
+    let announce_at = if direct { Desk.uptime_ms()+700 } else { 0u64 }
     let has_tray = panel && explorer && !direct && tray(hwnd,0)
     let hidden = false
     let covered = false
@@ -774,7 +763,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
         // lifetime on a module change so every old OS registration is released.
         if !probe && e.message == 0x8063 {
             let next = desk_options()
-            if !panel || next.disabled != preferred.disabled || (explorer && (next.native_tray && next.tray_icons) != direct) {
+            if !panel || next.disabled != preferred.disabled || (explorer && next.tray_icons != direct) {
                 if close_note(mut q) { reload_session = true; break }
                 continue
             }
@@ -821,7 +810,10 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
             continue
         }
         if e.message == 0x113 && e.wp == 18 {
-            if direct { let _first = prefer_tray(bar_tray.tray) }
+            if direct {
+                let first = prefer_tray(bar_tray.tray)
+                if first && announce_at != 0 && Desk.uptime_ms() >= announce_at && announce_tray() { announce_at = 0 }
+            }
             if explorer && !hidden { sync_taskbar(mut taskbar) }
             continue
         }
@@ -1044,14 +1036,14 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
             if explorer && !hidden { sync_taskbar(mut taskbar) }
             // TaskbarCreated can arrive after we have registered with the new
             // Explorer. Forgetting that registration makes ABM_NEW fail forever.
-            if e.message == 0x8067 && explorer {
+            if e.message == 0x8067 && explorer && !direct {
                 release_space(hwnd,mut reserved)
                 has_tray = false
             }
             if explorer && (restart != shell || (!direct && !has_tray)) {
                 if restart != shell { release_space(hwnd,mut reserved) }
                 shell = restart
-                if direct { let _first = prefer_tray(bar_tray.tray) }
+                if direct { announce_at = if shell != 0 { Desk.uptime_ms()+700 } else { 0 } }
                 else { has_tray = tray(hwnd,0) || tray(hwnd,1) }
                 if !has_tray && hidden { hidden = false; if explorer && taskbar.stop == 0 { start_taskbar(mut taskbar) }; let _ = Win.show(hwnd,4) }
             }
@@ -1131,7 +1123,6 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
             }
             if !hidden && !covered && hover.drag == std.u64.MAX && pressed == std.u64.MAX && sheet.root != 109 {
                 ticks += 1
-                hover.alerts = if tool_width(10,opts.hidden_tools) > 0 { notification_total() ?? 0 } else { 0 }
                 let before = strip.tasks.len()
                 let old_tray = strip.tray.len()
                 let reload = (strip.native_slots != 0 && word(strip.native_slots,256*42) != 0) || ticks%4 == 0 || previous.tray_icons != opts.tray_icons
@@ -1141,7 +1132,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
                     hide_rail_tip(hwnd,mut tip)
                     width = bar_size(mut strip,hwnd,pins.len()+(if hover.extra > 0 { 1 } else { 0 }),area,opts)
                 }
-                let frame = rail_frame(hwnd,strip,hover.alerts)
+                let frame = rail_frame(hwnd,strip)
                 let idle = e.message == 0x113 && e.wp == 1 && !reload && !resized && warning.is_empty()
                 if idle && frame.bitmap != 0 && frame == last_frame { continue }
                 paint(strip,hwnd,width,pins,opts.scale,hover,warning)
@@ -1197,7 +1188,6 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
             }
             else if e.message == 0x204 && action == 7 && ready { act = volume_menu(hwnd,e.x,e.y) }
             else if e.message == 0x204 && action == 9 { act = keyboard_menu(hwnd,e.x,e.y,hover.english) }
-            else if e.message == 0x204 && action == 10 { act = 13 }
             else if e.message == 0x204 && action == 6 { act = 34 }
             else {
                 let page: u32 = if hit { 101 } else { 100 }
@@ -1362,7 +1352,6 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
                 }
                 continue
             }
-            else if action == 10 { act = 39 }
             else if action == 11 { act = 8 }
             else { continue }
         }
@@ -1374,10 +1363,6 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
         }
         if act == 35 || act == 36 || act == 38 || act == 44 {
             if !show_page(if act == 35 { "--mixer" } else if act == 38 { "--network" } else if act == 44 { "--panel-options" } else { "--system" }) { paint(strip,hwnd,width,pins,opts.scale,hover,"Не удалось открыть окно") }
-            continue
-        }
-        if act == 39 {
-            if !windows_panel(true) { paint(strip,hwnd,width,pins,opts.scale,hover,"Нажмите Win+N") }
             continue
         }
         if standalone && act == 18 { let _ = Win.post(hwnd,0x80b1,0,0); continue }

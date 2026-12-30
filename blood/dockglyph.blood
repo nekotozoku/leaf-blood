@@ -9,7 +9,6 @@ priv fn dock_path(id: u32) -> Vec<u8> {
         5 => [3,18,3,6,4,5,20,5,21,6,21,18,20,19,4,19,3,18,99,7,9,10,12,7,15,99,13,15,17,15]
         6 => [2,9,5,7,8,6,12,5,16,6,19,7,22,9,99,5,13,8,11,12,10,16,11,19,13,99,8,17,10,15,14,15,16,17,99,12,19,12,20]
         7 => [3,9,7,9,12,5,12,19,7,15,3,15,3,9,99,16,9,17,11,17,13,16,15,99,19,6,21,9,22,12,21,15,19,18]
-        10 => [4,17,6,14,6,9,7,6,9,4,12,3,15,4,17,6,18,9,18,14,20,17,4,17,99,10,20,11,21,13,21]
         47 => [3,8,4,7,8,7,10,4,14,4,16,7,20,7,21,8,21,19,20,20,4,20,3,19,3,8,99,8,13,9,10,12,9,15,10,16,13,15,16,12,17,9,16,8,13]
         49 => [7,20,7,8,8,7,21,7,22,8,22,20,21,21,8,21,7,20,99,3,16,3,4,4,3,17,3,99,8,18,12,14,15,17,18,14,21,17,99,16,11,17,11]
         _ => []
@@ -17,7 +16,7 @@ priv fn dock_path(id: u32) -> Vec<u8> {
 }
 
 // A single supersampled tile is shared by all symbols of one frame.
-priv fn dock_symbols(dc: u64,g: DockGrid,hot: u32,lift: i32,h: Hover,status: bool) needs { Win,Desk } {
+priv fn dock_symbols(dc: u64,g: DockGrid,hot: u32,lift: i32,h: Hover) needs { Win,Desk } {
     let source = Win.buffer(dc)
     if source == 0 { return }
     defer { let _ = Win.free_dc(source) }
@@ -26,12 +25,12 @@ priv fn dock_symbols(dc: u64,g: DockGrid,hot: u32,lift: i32,h: Hover,status: boo
     defer { let _ = Win.delete(bitmap) }
     let before = Win.select(source,bitmap)
     let _ = Desk.stretch_mode(dc,4)
-    for n in [2u32,4,5,47,49,6,7,10] {
-        if (n != 2 && tool_width(n,g.mask) == 0) || (n == 10 && status) { continue }
+    for n in [2u32,4,5,47,49,6,7] {
+        if n != 2 && tool_width(n,g.mask) == 0 { continue }
         let over = n == hot
         let cx = rail_center(n,g)
         let lift_y = if over { lift } else { 0 }
-        let accent = (n == 49 && h.recent_shot) || (n == 10 && h.alerts > 0)
+        let accent = n == 49 && h.recent_shot
         let color: u32 = if over { bgr(Tints {}.accent_hover) } else if accent { bgr(Tints {}.accent) } else if n == 49 { 0xa59da6 } else { 0xf5f3f7 }
         block(source,0,0,156,156,if over { bgr(Tints {}.selected) } else { 0x0f0c0e })
         let pen = Desk.pen(0,11,color)

@@ -136,7 +136,7 @@ priv fn go_request(payload: str,key: str) -> str needs { std.sys.Process,std.sys
     let body = payload.replace("\\","\\\\").replace("\"","\\\"")
     // Each Leaf operation is an independent single-turn conversation.
     let session = std.perf.now_ns()
-    let config = "user-agent = \"LeafBlood/0.9.19\"\nheader = \"x-opencode-session: leaf-$session\"\nheader = \"Authorization: Bearer $key\"\nheader = \"Content-Type: application/json\"\ndata-binary = \"$body\"\n"
+    let config = "user-agent = \"LeafBlood/0.9.20\"\nheader = \"x-opencode-session: leaf-$session\"\nheader = \"Authorization: Bearer $key\"\nheader = \"Content-Type: application/json\"\ndata-binary = \"$body\"\n"
     let cmd = std.sys.command(binary)
     cmd.timeout_ns = 26000000000
     cmd.args = ["-q","--silent","--fail","--globoff","--proto","=https","--noproxy","*","--max-filesize","65536","--max-time","22","--connect-timeout","5","--config","-","--url","https://opencode.ai/inference/go/openai/v1/chat/completions"]

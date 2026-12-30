@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.19 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
+  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.20 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
 </p>
 
 <p align="center">
@@ -18,9 +18,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.19/Leaf-Blood-0.9.19-win-x64.msi"><strong>Установщик Windows</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.19/Leaf-Blood-0.9.19-win-x64.zip">Архив ZIP</a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.19/Leaf-Blood-0.9.19-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.20/Leaf-Blood-0.9.20-win-x64.msi"><strong>Установщик Windows</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.20/Leaf-Blood-0.9.20-win-x64.zip">Архив ZIP</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.20/Leaf-Blood-0.9.20-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
   <a href="https://github.com/nekotozoku/leaf-blood/releases/latest">Все релизы</a>
   <br><sub>Версия для macOS в разработке</sub>
 </p>
@@ -39,10 +39,10 @@ https://github.com/user-attachments/assets/7317b3e4-82f8-47f0-88de-5670d42adfbd
 
 ## Первая минута
 
-1. **Запустите Leaf.** Установите `Leaf-Blood-0.9.19-win-x64.msi` для своей учётной записи или полностью распакуйте ZIP и откройте `Leaf.exe`. Сборки используют общий профиль. Перед установкой сверьте SHA-256. У сборок пока нет подписи Windows Authenticode. [Сборка из исходников](docs/blood/BUILD.md) · [Обновление](docs/blood/RELEASE-0.9.19.en.md#upgrade)
+1. **Запустите Leaf.** Установите `Leaf-Blood-0.9.20-win-x64.msi` для своей учётной записи или полностью распакуйте ZIP и откройте `Leaf.exe`. Сборки используют общий профиль. Перед установкой сверьте SHA-256. У сборок пока нет подписи Windows Authenticode. [Сборка из исходников](docs/blood/BUILD.md) · [Обновление](docs/blood/RELEASE-0.9.20.en.md#upgrade)
 2. **Закрепите сайт.** Перетащите адрес на панель. Откройте библиотеку по значку Leaf и нажмите на значок закладки в строке сайта. Перетаскивайте значки, чтобы менять их порядок. Если снять сайт с панели, он останется в библиотеке.
 3. **Настройте запуск.** Нажмите `F7` и откройте «Общие». Чтобы запускать Leaf при входе, включите «Автозагрузка с Windows» и нажмите «Применить». В разделе **Leaf Bar** выберите инструменты, число видимых значков трея и режим панели задач Windows.
-4. **Выберите трей.** В разделе **Настройки → Leaf Bar** включите **Собственный трей Leaf** и нажмите **Применить**. Explorer продолжит работать. Отдельный переключатель **Оболочка Leaf · эксперимент** заменяет Explorer до конца сеанса. Для возврата нажмите **Ctrl+Alt+F10**. [Условия запуска и восстановление](docs/blood/STANDALONE.ru.md)
+4. **Значки трея.** Leaf по умолчанию принимает значки напрямую при работающем Explorer. Их видимость меняется в разделе **Настройки → Leaf Bar → Значки трея**. Отдельный переключатель **Оболочка Leaf · эксперимент** заменяет Explorer до конца сеанса. Для возврата нажмите **Ctrl+Alt+F10**. [Условия запуска и восстановление](docs/blood/STANDALONE.ru.md)
 
 **Обновления.** Leaf Bar проверяет GitHub каждые 12 часов. После загрузки и проверки подписи манифеста и SHA-256 установщика кнопка **«Обновить»** появляется рядом с версией внизу сайдбара. В **«Настройки → Общие»** можно запустить проверку, отключить её или включить установку при закрытых окнах. ZIP обновляется вручную.
 
@@ -194,7 +194,7 @@ Leaf отрисовывает видимые строки и загружает 
 
 **Версия для macOS в разработке.** Сейчас доступна сборка для Windows 11 x64. Интеграции с Safari и Dock на Apple Silicon ещё требуют проверки на Mac.
 
-[Сборка](docs/blood/BUILD.md) · [Что нового в 0.9.19](docs/blood/RELEASE-0.9.19.en.md)
+[Сборка](docs/blood/BUILD.md) · [Что нового в 0.9.20](docs/blood/RELEASE-0.9.20.en.md)
 
 ## Лицензия
 

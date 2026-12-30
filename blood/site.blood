@@ -216,7 +216,7 @@ priv fn fetch_site(url: str,mut info: SiteInfo) -> str needs { std.sys.Process,s
     let port = if url.starts_with("https://") { "443" } else { "80" }
     let cmd = std.sys.command(binary)
     cmd.timeout_ns = 9000000000
-    cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","2097152","--max-time","7","--connect-timeout","4","--user-agent","LeafBlood/0.9.19","--write-out","\nLEAF_HTTP:%{response_code}\n%{redirect_url}","--config","-"]
+    cmd.args = ["-q","--silent","--ipv4","--globoff","--proto","=https,http","--noproxy","*","--max-filesize","2097152","--max-time","7","--connect-timeout","4","--user-agent","LeafBlood/0.9.20","--write-out","\nLEAF_HTTP:%{response_code}\n%{redirect_url}","--config","-"]
     let .Some(child) = pipe_config(cmd,"resolve = \"$host:$port:$ip\"\nurl = \"$url\"\n") else { return "" }
     let reply = child.close() catch { std.sys.IoError { .. } => return "" }
     if reply.timed_out || reply.stdout.len() > 2113536 { return "" }

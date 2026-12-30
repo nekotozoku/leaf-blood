@@ -68,7 +68,6 @@ priv fn notice(english: bool,message: str) -> str {
         "Библиотека уже изменилась" => "Library changed"
         "Выберите язык  ·  ПКМ" => "Right-click to choose language"
         "Не удалось открыть окно" => "Could not open window"
-        "Нажмите Win+N" => "Press Win+N"
         "Не удалось открыть заметку" => "Could not open note"
         "Подождите завершения текущего задания" => "Wait for this task to finish"
         "Нет доступа к локальным данным" => "Local data unavailable"

@@ -160,10 +160,6 @@ priv fn changed_preference(mut b: BarPreferences,item: u32) {
     match item {
         1 => b.values.apps = !b.values.apps
         2 => b.values.tray_icons = !b.values.tray_icons
-        78 => {
-            b.values.native_tray = !b.values.native_tray
-            if b.values.native_tray { b.values.tray_icons = true }
-        }
         3 => b.values.top = !b.values.top
         4 => b.values.auto_hide = !b.values.auto_hide
         11 => { b.login = !b.login; b.changed_login = !b.changed_login }
@@ -177,7 +173,7 @@ priv fn changed_preference(mut b: BarPreferences,item: u32) {
         21 => b.values.tray_limit = std.num.min(99u32,b.values.tray_limit+1)
         22 => b.values.tray_limit = 99
         23 | 24 | 25 => b.values.terminal = item-23
-        34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 77 | 79 => b.values.hidden_tools = b.values.hidden_tools ^ tool_bit(item-30)
+        34 | 35 | 36 | 37 | 38 | 39 | 41 | 77 | 79 => b.values.hidden_tools = b.values.hidden_tools ^ tool_bit(item-30)
         100 | 125 | 150 | 175 | 200 => { b.values.autoscale = false; b.values.scale = item }
         _ => ()
     }
@@ -243,7 +239,7 @@ priv fn preferences_view(english: bool,mut v: ui.View<Control>,b: BarPreferences
                 v.button_styled("all",tx(english,"Все","All"),if n == 99 { t.selected } else { t.normal },.Option { item: 22 })
             }
         }
-        for id in [4u32,5,47,49,6,7,8,9,10,11] {
+        for id in [4u32,5,47,49,6,7,8,9,11] {
             preference_button(english,mut v,30+id,dock_caption(english,id),tool_width(id,o.hidden_tools) != 0,t)
         }
         if tool_width(5,o.hidden_tools) > 0 {
@@ -288,20 +284,16 @@ test "hotkeys normalize modifiers and reject reserved or ambiguous shortcuts" {
 
 test "old desktop settings keep their state and get safe defaults" {
     let .Ok { value: o } = try std.json.decode<DeskOptions>(r#"{"scale":125,"top":true,"caps":false,"tray_icons":false,"apps":true,"auto_hide":true}"#) else { assert false; return }
-    assert o.scale == 125 && o.top && !o.tray_icons && !o.native_tray
+    assert o.scale == 125 && o.top && !o.tray_icons
     assert !o.reserve && shortcut_caption(o) == "Ctrl+Alt+L"
     assert !o.keep_in_taskbar && !o.dismiss_on_blur
 }
 
-test "direct tray is a saved bar preference independent of shell and taskbar" {
-    let b = BarPreferences {}
-    let original = b.values
-    changed_preference(mut b,78)
-    assert b.values.native_tray && b.values.tray_icons && !b.changed_taskbar && !b.changed_login
-    let .Ok { value: o } = try std.json.decode<DeskOptions>(std.json.encode(b.values)) else { assert false; return }
-    assert o == b.values
-    changed_preference(mut b,78)
-    assert b.values == original
+test "tray icons default on even in profiles with the retired opt-in" {
+    assert DeskOptions {}.tray_icons
+    let .Ok { value: o } = try std.json.decode<DeskOptions>(r#"{"native_tray":false,"scale":125,"tray_limit":17}"#) else { assert false; return }
+    assert o.tray_icons && o.scale == 125 && o.tray_limit == 17
+    assert !std.json.encode(o).contains("native_tray")
 }
 
 test "Leaf classic modifier aliases and named keys round-trip" {

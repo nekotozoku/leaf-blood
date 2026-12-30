@@ -19,7 +19,8 @@ priv fn tool_bit(t: u32) -> u32 {
 }
 
 priv fn tool_width(t: u32,mask: u32) -> i32 {
-    if mask & tool_bit(t) != 0 { return 0 }
+    // Keep the old bit assignments so saved clock visibility still works.
+    if t == 10 || mask & tool_bit(t) != 0 { return 0 }
     match t {
         8 => 68
         11 => 62
@@ -91,6 +92,16 @@ priv fn rail_center(t: u32,r: DockGrid) -> i32 {
     }
 }
 
+test "clock follows layout without a gap in old and new profiles" {
+    for mask in [0u32,1u32 << 10] {
+        let g = rail_grid(1,1,1,mask)
+        let clock = rail_center(9,g)+23
+        assert rail_tool((clock-1).to_u64(),g) == 9
+        assert rail_tool(clock.to_u64(),g) == 11
+        assert g.width == clock+62+9
+    }
+}
+
 priv fn tray_folded(s: Strip) -> bool {
     s.tray_slots > 0 && (s.tray.len() > s.tray_slots || s.tray.len() > s.tray_limit)
 }
@@ -105,7 +116,6 @@ priv fn dock_caption(english: bool,t: u32) -> str {
         7 => tx(english,"Микшер звука","Audio mixer")
         8 => tx(english,"Нагрузка и память","CPU and memory")
         9 => tx(english,"Сменить раскладку","Switch input language")
-        10 => tx(english,"Уведомления","Notifications")
         11 => tx(english,"Время","Clock")
         12 => tx(english,"Все закрепления","All pins")
         47 => tx(english,"Скриншот","Screenshot")

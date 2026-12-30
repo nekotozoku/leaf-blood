@@ -213,14 +213,15 @@ priv fn desktop_preferences(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,normal:
     let o = b.values
     let t = tints(s.data.theme)
     let en = s.english
-    let ids = [1u32,2,34,35,77,79,36,37,38,39,40,41,3,4,6,7,8]
+    let ids = [1u32,2,34,35,77,79,36,37,38,39,41,3,4,6,7,8]
     let base = ["",tx(en,"Приложения","Running apps"),tx(en,"Значки трея","Tray icons"),tx(en,"Панель сверху","Top edge"),tx(en,"Скрывать в играх","Hide in full screen"),tx(en,"Язык по Caps Lock","Caps Lock switches input"),tx(en,"Занимать место","Reserve space"),tx(en,"Автомасштаб","Auto scale"),tx(en,"Скрыть панель Windows","Hide Windows taskbar"),tx(en,"Закрывать вне фокуса","Close on blur"),tx(en,"Поиск программ по Win","App search with Win"),tx(en,"Автозагрузка с Windows","Start with Windows")]
     let values = [false,o.apps,o.tray_icons,o.top,o.auto_hide,o.caps,o.reserve,o.autoscale,b.hide_taskbar,o.dismiss_on_blur,o.launcher,b.login]
     let room = workspace_width(v.width())
     let cols = if room >= 840.0 { 3u64 } else if room >= 590.0 { 2u64 } else { 1u64 }
     let view = std.num.max(120.0,v.height()-180.0-(if b.message.is_empty() { 0.0 } else { 38.0 }))
-    let count = (12+cols-1)/cols+(ids.len()-12+cols-1)/cols
-    let total = count.to_f32()*45.0+216.0+(if o.tray_icons { 43.0 } else { 0.0 })+(if tool_width(5,o.hidden_tools) > 0 { 43.0 } else { 0.0 })+(if o.autoscale { 0.0 } else { 43.0 })
+    let items = 11u64
+    let count = (items+cols-1)/cols+(ids.len()-items+cols-1)/cols
+    let total = count.to_f32()*45.0+146.0+(if o.tray_icons { 43.0 } else { 0.0 })+(if tool_width(5,o.hidden_tools) > 0 { 43.0 } else { 0.0 })+(if o.autoscale { 0.0 } else { 43.0 })
     let limit = std.num.max(0.0,total-view)
     let hint = v.style(ui.Style { color: .Some(color_of(t.dim)),font: ui.Font.sized(13.0,17) })
     let animate = use_motion(s)
@@ -236,13 +237,9 @@ priv fn desktop_preferences(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,normal:
                         else { tx(en,"Только оболочка  ·  Для возврата нажмите Ctrl+Alt+F10","Shell only  ·  Press Ctrl+Alt+F10 to restore Windows") }
                     } else { tx(en,"Сразу заменяет Explorer. Для остановки служб потребуется UAC.","Replaces Explorer immediately. Pausing services requires UAC.") }
                 v.text_box("modeHint",detail,.Fill,.Fixed(18.0),hint)
-                option_switch(mut v,78,tx(en,"Собственный трей Leaf","Leaf tray"),o.native_tray,ink,t,animate)
-                let tray_hint = if s.shell_active { tx(en,"Настройка для обычного режима. В эксперименте трей уже встроен.","For normal mode. The experimental shell includes its own tray.") }
-                    else { tx(en,"Принимать значки напрямую. Explorer продолжит работать. Нажмите «Применить».","Receive icons directly while Explorer runs. Click Apply.") }
-                v.text_box("trayHint",tray_hint,.Fill,.Fixed(18.0),hint)
                 for section in 0..2 {
-                    let start = if section == 0 { 0u64 } else { 12u64 }
-                    let end = if section == 0 { 12u64 } else { ids.len() }
+                    let start = if section == 0 { 0u64 } else { items }
+                    let end = if section == 0 { items } else { ids.len() }
                     v.text_box("section$section",if section == 0 { tx(en,"Элементы панели","Bar items") } else { tx(en,"Поведение","Behavior") },.Fill,.Fixed(24.0),hint)
                     for k in 0..((end-start+cols-1)/cols) {
                         v.row_ix(start+k,ui.Box { gap: 8.0,h: .Fixed(38.0) }) { mut v =>
