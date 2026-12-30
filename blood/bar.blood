@@ -541,14 +541,14 @@ priv fn available(area: Bounds,opts: DeskOptions,mut hover: Hover) -> u64 {
 }
 
 
-priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool) needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,mut displaced: bool) needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let ready = Ole.init(0) >= 0
     let reset = Desk.message_id(wide("TaskbarCreated"))
     let _ = Desk.subclass(hwnd,Desk.panel_proc().raw(),1,reset.to_u64())
     let preferred = runtime_options(desk_options())
     let standalone = host.slots != 0
     let explorer = !probe && !standalone
-    if standalone { preferred.launcher = true }
+    if standalone { preferred.launcher = true; if host.isolated { preferred.caps = false } }
     let panel = probe || standalone || enabled(preferred,5)
     let bookmarks = enabled(preferred,3)
     let diary = enabled(preferred,8)
@@ -652,9 +652,9 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool) 
             if e.message == 0x312 && e.wp == 0x518 { shell_task(43); continue }
             if e.message == 0x312 && e.wp == 0x519 { let _ = Win.shell(hwnd,0,wide("ms-settings:"),0,0,1); continue }
             if e.message == 0x312 && e.wp == 0x51a { e.message = 16 }
-            if e.message == 0x113 && e.wp == 1 && ((host.deadline != 0 && Desk.uptime_ms() >= host.deadline) || Desk.by_class(wide("Progman"),0) != 0 ||
-                Desk.by_class(wide("Shell_TrayWnd"),0) != host.tray || Desk.next_class(0,host.tray,wide("Shell_TrayWnd"),0) != 0) {
-                e.message = 16
+            if e.message == 0x113 && e.wp == 1 {
+                if !owns_shell(host,Desk.current_pid().to_u64()) { displaced = true }
+                if displaced || (host.deadline != 0 && Desk.uptime_ms() >= host.deadline) { e.message = 16 }
             }
         }
         if e.hwnd == hwnd {
@@ -778,15 +778,15 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool) 
                     let _ = Desk.thread_post(launcher.keys.id.value.to_u32(),0x8004,if opts.launcher { 1 } else { 0 },2)
                 } else { set_launch_keys(mut launcher.keys,hwnd,opts.launcher,true) }
             }
-            if Desk.uptime_ms() >= release_at { check_due(q.shell == 0); release_at = Desk.uptime_ms()+60000 }
-            if bookmarks && Desk.uptime_ms() >= queue_at { launch_checks(); queue_at = Desk.uptime_ms()+60000 }
+            if !standalone && Desk.uptime_ms() >= release_at { check_due(q.shell == 0); release_at = Desk.uptime_ms()+60000 }
+            if !host.isolated && bookmarks && Desk.uptime_ms() >= queue_at { launch_checks(); queue_at = Desk.uptime_ms()+60000 }
             let changed_apps = false
             for h in launcher.watches {
                 if Desk.wait_event(h,0) == 0 { let _ = Desk.reset_watch(h); changed_apps = true }
             }
             if changed_apps { next_index = Desk.uptime_ms()+500 }
             if next_index != 0 && Desk.uptime_ms() >= next_index { let _ = reindex_apps(); next_index = 0 }
-            if enabled(opts,9) { watch_records(mut watch) }
+            if !host.isolated && enabled(opts,9) { watch_records(mut watch) }
             if panel && tool_width(8,opts.hidden_tools) > 0 { sample_bar(mut strip.meter) }
         }
         if !panel {
@@ -1059,7 +1059,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool) 
                     if hide { start_taskbar(mut taskbar) } else { end_taskbar(mut taskbar) }
                 }
                 let fresh = runtime_options(desk_options())
-                if standalone { fresh.launcher = true }
+                if standalone { fresh.launcher = true; if host.isolated { fresh.caps = false } }
                 if keys && diary && (binding == 0 || preferred.key != fresh.key || preferred.mods != fresh.mods) {
                     if !bind_shortcut(hwnd,mut binding,fresh) {
                         fresh.key = preferred.key
@@ -1403,7 +1403,8 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool) 
 pub fn dock(probe: bool) -> u8 needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let pid = Desk.current_pid()
     let standalone = (std.sys.Env.arg(0) ?? "") == "--standalone-shell"
-    let lock = Win.mutex(0, 0, wide(if probe { "Local\\LeafBloodSoak-$pid" } else { "Local\\LeafBloodBarV1" }))
+    let isolated = standalone && (std.sys.Env.arg(2) ?? "") == "--isolated"
+    let lock = Win.mutex(0, 0, wide(if probe || isolated { "Local\\LeafBloodSoak-$pid" } else { "Local\\LeafBloodBarV1" }))
     let already = Win.error()
     if lock == 0 { return 1 }
     defer { let _ = Win.release(lock) }
@@ -1423,7 +1424,7 @@ pub fn dock(probe: bool) -> u8 needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.
     if hwnd == 0 { return 3 }
     brand(hwnd)
     defer { let _ = Win.close(hwnd) }
-    let host = ShellHost {}
+    let host = ShellHost { isolated }
     defer stop_shell(host)
     if standalone {
         if !start_shell(mut host) { return 74 }
@@ -1431,6 +1432,7 @@ pub fn dock(probe: bool) -> u8 needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.
         if seconds >= 15 && seconds <= 1800 { host.deadline = Desk.uptime_ms()+seconds*1000 }
     }
     let reload_session = true
-    while reload_session && Win.exists(hwnd) != 0 { reload_session = false; session(hwnd,probe,host,mut reload_session) }
-    0
+    let displaced = false
+    while reload_session && Win.exists(hwnd) != 0 { reload_session = false; session(hwnd,probe,host,mut reload_session,mut displaced) }
+    if displaced { 76 } else { 0 }
 }

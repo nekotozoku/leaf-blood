@@ -1551,7 +1551,8 @@ pub fn main() -> u8 {
         if std.os.target() is .Windows {
             provide { std.Unsafe } { provide { Win, Ole, Desk, TrayApi } {
                 if mode == "--try-standalone-shell" { return try_shell() }
-                if mode == "--test-shell-watch" { return watch_shell(std.sys.Process.self_path() ?? "",0,true) }
+                if mode == "--test-shell-watch" { return watch_shell(std.sys.Process.self_path() ?? "",0,true,"") }
+                if mode == "--test-shell-session" { return isolated_shell() }
                 if mode == "--test-standalone-shell" { return test_standalone() }
                 if mode == "--standalone-shell" {
                     if shell_busy() || !(std.sys.Fs.exists(rusty_path()) ?? false) { return 72 }

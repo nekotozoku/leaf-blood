@@ -1,7 +1,7 @@
 namespace leaf
 
 @derive(Copy)
-priv struct ShellHost { tray: u64 = 0,wall: u64 = 0,slots: u64 = 0,deadline: u64 = 0 }
+priv struct ShellHost { tray: u64 = 0,wall: u64 = 0,slots: u64 = 0,deadline: u64 = 0,isolated: bool = false }
 
 @target(os: "windows")
 @c_fn("leaf_ShellWindow")
@@ -71,6 +71,11 @@ priv fn stop_shell(h: ShellHost) needs { Win,Desk,Ole,std.Unsafe } {
 
 priv fn shell_busy() -> bool needs { Desk } {
     Desk.by_class(wide("Shell_TrayWnd"),0) != 0 || Desk.by_class(wide("Progman"),0) != 0
+}
+
+priv fn owns_shell(h: ShellHost,pid: u64) -> bool needs { Desk } {
+    native_owner(h.tray,pid) && native_owner(h.wall,pid) && Desk.by_class(wide("Progman"),0) == 0 &&
+        Desk.by_class(wide("Shell_TrayWnd"),0) == h.tray && Desk.next_class(0,h.tray,wide("Shell_TrayWnd"),0) == 0
 }
 
 priv fn start_shell(mut h: ShellHost) -> bool needs { Win,Desk,Ole,std.Unsafe } {
@@ -167,7 +172,19 @@ priv fn test_standalone() -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.
     if !tray(hwnd,0) { return 99 }
     host.deadline = Desk.uptime_ms()+2300
     let reload = false
-    session(bar,true,host,mut reload)
-    if reload || Desk.uptime_ms() < host.deadline || !tray(hwnd,2) { return 100 }
+    let displaced = false
+    session(bar,true,host,mut reload,mut displaced)
+    if displaced || reload || Desk.uptime_ms() < host.deadline || !tray(hwnd,2) { return 100 }
+    // A competing tray can be above or below Leaf in Z order. Exercise
+    // the shutdown path on this desktop only, with no Explorer involved.
+    if !owns_shell(host,pid.to_u64()) { return 102 }
+    let other = Win.create(0x08000080,wide("Shell_TrayWnd"),wide("Test competitor"),0x80000000,0,0,1,1,0,0,Win.module(0),0)
+    if other == 0 { return 103 }
+    defer { let _ = Win.close(other) }
+    if owns_shell(host,pid.to_u64()) { return 104 }
+    host.deadline = Desk.uptime_ms()+3500
+    let _ = Win.post(bar,0x113,1,0)
+    session(bar,true,host,mut reload,mut displaced)
+    if !displaced || reload { return 105 }
     0
 }
