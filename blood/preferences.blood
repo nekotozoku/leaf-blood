@@ -154,6 +154,15 @@ priv fn change_launcher(mut b: BarPreferences,item: u32,en: bool) needs { std.sy
     if bar != 0 { let _ = Win.post(bar,0x8063,0,0) }
 }
 
+// Only visibility controls map to bits. Other settings share the same
+// message type, including shell actions and the periodic status refresh.
+priv fn bar_tool_bit(item: u32) -> u32 {
+    match item {
+        34 | 35 | 36 | 37 | 38 | 39 | 41 | 77 | 79 => tool_bit(item-30)
+        _ => 0
+    }
+}
+
 priv fn changed_preference(mut b: BarPreferences,item: u32) {
     b.message = ""
     b.applied = false
@@ -173,9 +182,8 @@ priv fn changed_preference(mut b: BarPreferences,item: u32) {
         21 => b.values.tray_limit = std.num.min(99u32,b.values.tray_limit+1)
         22 => b.values.tray_limit = 99
         23 | 24 | 25 => b.values.terminal = item-23
-        34 | 35 | 36 | 37 | 38 | 39 | 41 | 77 | 79 => b.values.hidden_tools = b.values.hidden_tools ^ tool_bit(item-30)
         100 | 125 | 150 | 175 | 200 => { b.values.autoscale = false; b.values.scale = item }
-        _ => ()
+        _ => b.values.hidden_tools = b.values.hidden_tools ^ bar_tool_bit(item)
     }
 }
 

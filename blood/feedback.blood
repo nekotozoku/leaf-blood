@@ -27,6 +27,31 @@ priv fn arm_hint(mut gate: HintGate,hot: ui.Id) -> bool {
     !hot.is_none()
 }
 
+priv fn bar_control_hint(en: bool,item: u32,hidden: u32,active: bool,busy: bool) -> str {
+    if item == 890 {
+        if busy { return tx(en,"Дождитесь переключения оболочки","Wait for the shell to finish switching") }
+        if active { return tx(en,"Вернуть оболочку Windows    Ctrl+Alt+F10","Restore the Windows shell    Ctrl+Alt+F10") }
+        return tx(en,"Заменить Explorer оболочкой Leaf до конца сеанса","Replace Explorer with Leaf for this session")
+    }
+    let bit = bar_tool_bit(item)
+    if bit == 0 { return "" }
+    if hidden & bit == 0 { tx(en,"Скрыть элемент на панели","Hide this item on the bar") }
+    else { tx(en,"Показать элемент на панели","Show this item on the bar") }
+}
+
+test "shell hover and unrelated preferences never index the bar tool mask" {
+    assert bar_control_hint(false,890,0,false,false).contains("Explorer")
+    assert bar_control_hint(true,890,0,true,false).contains("Ctrl+Alt+F10")
+    assert bar_control_hint(true,890,0,false,true).contains("Wait")
+    for id in [12u32,29,40,891,999,4294967295] {
+        assert bar_control_hint(false,id,0,false,false).is_empty()
+    }
+    for id in [34u32,35,36,37,38,39,41,77,79] {
+        assert bar_control_hint(true,id,0,false,false).starts_with("Hide")
+        assert bar_control_hint(true,id,tool_bit(id-30),false,false).starts_with("Show")
+    }
+}
+
 // Only action metadata belongs in a tooltip. Do not copy document titles,
 // URLs, folder paths or the contents of the current selection.
 priv fn workspace_hint(mut v: ui.View<Msg>,s: State) -> str {
@@ -79,7 +104,7 @@ priv fn workspace_hint(mut v: ui.View<Msg>,s: State) -> str {
                 23 | 24 | 25 => tx(en,"Выбрать консоль для кнопки на панели","Set the terminal opened by the bar")
                 100 | 125 | 150 | 175 | 200 => tx(en,"Задать размер панели вручную","Set the bar scale manually")
                 0 => tx(en,"Вернуть сохранённые параметры","Restore saved preferences")
-                _ => if tool_width(item-30,s.settings_bar.values.hidden_tools) > 0 { tx(en,"Скрыть элемент на панели","Hide this item on the bar") } else { tx(en,"Показать элемент на панели","Show this item on the bar") }
+                _ => bar_control_hint(en,item,s.settings_bar.values.hidden_tools,s.shell_active,s.shell_busy)
             }
             .IconChoice { section,option } => if section == 3 { tx(en,"Вернуть исходные цвета и генераторы","Restore default colors and generators") } else if option < 3 { match option {
                 0 => tx(en,"Отражать узор слева направо","Mirror each pattern left to right")
