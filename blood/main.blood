@@ -147,6 +147,9 @@ pub struct State {
     help: HintGate = HintGate {}
     english: bool = false
     bar_watching: bool = false
+    shell_active: bool = false
+    shell_busy: bool = false
+    shell_reduced: bool = false
     settings_bar: BarPreferences = BarPreferences {}
     polish: PolishJob = PolishJob {}
     wall_tex: u64 = 0
@@ -557,6 +560,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
         .SavedReview => read_analysis(mut s,mut cmds)
         .BarCombo { value } => { s.settings_bar.hotkey = move value; s.settings_bar.message = "" }
         .SetBar { item } => {
+            if item == 890 || item == 891 {
+                if std.os.target() is .Windows && s.page is .Settings && s.settings_section == 5 { mode_action(mut s,item == 890) }
+                return
+            }
             if item >= 1000 {
                 change_module(mut s,(item-1000).to_u64())
                 if item == 1009 && enabled(s.settings_bar.values,9) { load_folder_preferences(mut s) }
@@ -1550,13 +1557,23 @@ pub fn main() -> u8 {
         if mode == "--audit" { return audit_file(std.sys.Env.arg(1) ?? "") }
         if std.os.target() is .Windows {
             provide { std.Unsafe } { provide { Win, Ole, Desk, TrayApi } {
-                if mode == "--try-standalone-shell" { return try_shell() }
+                if mode == "--try-standalone-shell" { return try_shell(false) }
+                if mode == "--guard-shell-services" { return guard_services() }
+                if mode == "--shell-mode" {
+                    let _ = Win.env(wide("LEAF_STANDALONE"),wide(""))
+                    let result = try_shell(true)
+                    if result == 71 { shell_notice("Explorer не отвечает. Откройте Диспетчер задач (Ctrl+Shift+Esc) и перезапустите Проводник.") }
+                    else if result == 67 { shell_notice("Закройте окна Проводника и добавления закладок, затем повторите попытку.") }
+                    else if result != 0 && result != 65 && result != 76 { shell_notice("Не удалось переключить оболочку. Код $result") }
+                    return result
+                }
                 if mode == "--test-shell-watch" { return watch_shell(std.sys.Process.self_path() ?? "",0,true,"") }
                 if mode == "--test-shell-session" { return isolated_shell() }
                 if mode == "--test-standalone-shell" { return test_standalone() }
                 if mode == "--standalone-shell" {
                     if shell_busy() || !(std.sys.Fs.exists(rusty_path()) ?? false) { return 72 }
-                    if Win.env(wide("LEAF_STANDALONE"),wide("1")) == 0 { return 73 }
+                    let managed = (std.sys.Env.arg(2) ?? "") == "--managed"
+                    if Win.env(wide("LEAF_STANDALONE"),wide(if managed { "managed" } else { "1" })) == 0 { return 73 }
                 }
                 desktop_faces()
                 if mode == "--test-display" { return check_display() }
@@ -1668,7 +1685,10 @@ pub fn main() -> u8 {
         defer {
             if move panel_lock is .Some(fd) { let _ = try std.sys.Fs.close(move fd) }
         }
-        if std.os.target() is .Windows { provide { std.Unsafe } { provide { Desk } { state.settings_bar = bar_preferences() } } }
+        if std.os.target() is .Windows { provide { std.Unsafe } { provide { Desk,Win } {
+            state.settings_bar = bar_preferences()
+            mode_action(mut state,false)
+        } } }
         else { state.settings_bar.values.marks = desk_options().marks }
         let runner = ui.app.Runner.open<Surface, Msg>()
         defer runner.close()
@@ -1895,6 +1915,9 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Surface,Msg>) {
         if s.polish.phase == 2 { sh.every("polish",std.time.millis(120),.Polish { step: 2 }) }
         if !(s.remote.op is .Idle) { sh.every("remote",std.time.millis(110),remote_msg(.Tick)) }
         if s.updates.installed { sh.every("updates",std.time.millis(if s.page is .Settings { 1500 } else { 10000 }),.Updates { action: 0 }) }
+        if std.os.target() is .Windows && s.page is .Settings && s.settings_section == 5 {
+            sh.every("shellMode",std.time.millis(750),.SetBar { item: 891 })
+        }
         if s.page is .Phone || device_settings(s) { sh.every("phone",std.time.millis(900),phone_msg(.Refresh)) }
         if !s.capture && (s.page is .Library || s.page is .Pins || s.page is .Note || s.page is .Knowledge) {
             sh.every("syncView",std.time.millis(if s.page is .Note { 1000 } else { 3000 }),.Refresh)

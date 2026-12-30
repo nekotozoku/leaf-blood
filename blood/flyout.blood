@@ -84,7 +84,7 @@ priv fn command_list(menu: BarMenu,page: u32) -> Vec<CommandRow> needs { Desk,Wi
         list.push(CommandRow { code: 17,caption: tx(menu.english,"Диспетчер задач","Task Manager"),glyph: "" })
         if Desk.by_class(wide("LeafWallpaper"),0) != 0 {
             list.push(CommandRow { code: 43,caption: "RustyFiles",key: "Win+E",glyph: "" })
-            list.push(CommandRow { code: 62,caption: tx(menu.english,"Завершить тест","End trial"),key: "Ctrl+Alt+F10",glyph: "",divider: true })
+            list.push(CommandRow { code: 62,caption: tx(menu.english,"Вернуть Windows","Restore Windows"),key: "Ctrl+Alt+F10",glyph: "",divider: true })
         }
     }
     list
@@ -105,7 +105,10 @@ priv fn menu_height(rows: Vec<CommandRow>) -> i32 {
     height
 }
 
-priv fn menu_width(m: BarMenu) -> i32 { if m.page == 100 { 238 } else { 318 } }
+priv fn menu_width(m: BarMenu) -> i32 {
+    if m.page != 100 || (!m.rows.is_empty() && m.rows[m.rows.len()-1].code == 62) { return 318 }
+    238
+}
 
 priv fn menu_hit(m: BarMenu,x: i32,y: i32) -> u64 {
     if x < 8 || x >= menu_width(m)-8 || y < 5 { return std.u64.MAX }
@@ -182,7 +185,7 @@ priv fn paint_menu(m: BarMenu) -> bool needs { Win,Desk } {
         menu_text(dc,face,row.caption,51,right,y,color,0)
         if row.code >= 100 { menu_text(dc,symbol,"",270,304,y,dim,1) }
         else if row.checked { menu_text(dc,symbol,"",270,304,y,accent,1) }
-        else if !row.key.is_empty() { menu_text(dc,hint,row.key,195,297,y,if row.disabled { color } else { dim },2) }
+        else if !row.key.is_empty() { menu_text(dc,hint,row.key,195,menu_width(m)-16,y,if row.disabled { color } else { dim },2) }
         y += 36
     }
     let _ = Win.select(dc,old)

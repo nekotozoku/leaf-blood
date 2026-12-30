@@ -5,8 +5,10 @@ namespace leaf
 // Hold only the experimental child's own handle, never reopen a PID.
 priv fn watch_shell(exe: str,seconds: u64,probe: bool,desktop: str) -> u8 needs { Desk,Win,Ole,std.Unsafe } {
     let isolated = !desktop.is_empty()
+    let managed = seconds == 0 && !probe && !isolated
     let args = if probe { "--test-standalone-shell" } else { "--standalone-shell $seconds" }
     if isolated { args.push(" --isolated") }
+    if managed { args.push(" --managed") }
     let command = wide("\"$exe\" $args")
     let length = command.len()
     let start = Vec.filled<u64>(13,0)
@@ -31,13 +33,23 @@ priv fn watch_shell(exe: str,seconds: u64,probe: bool,desktop: str) -> u8 needs 
     let ready = false
     let lost = false
     let waited = Desk.wait_event(child[0],100)
-    while waited == 258 && Desk.uptime_ms()-started < limit {
+    while waited == 258 && ((managed && ready) || Desk.uptime_ms()-started < limit) {
         if !probe {
             let bar = Win.find(0,wide("Leaf Blood Bar"))
             let h = ShellHost { tray: Desk.by_class(wide("Shell_TrayWnd"),0),wall: Desk.by_class(wide("LeafWallpaper"),0) }
             if owns_shell(h,owner) && native_owner(bar,owner) && Desk.visible(h.wall) != 0 {
-                if !ready && Desk.visible(bar) != 0 && responds(bar) && responds(h.tray) { ready = true }
-            } else if ready && Desk.wait_event(child[0],300) == 258 { lost = true }
+                if !ready && Desk.visible(bar) != 0 && responds(bar) && responds(h.tray) {
+                    ready = true
+                    if managed {
+                        let _ = Desk.terminal(0,wide("runas"),wide(exe),wide("--guard-shell-services $owner"),0,0)
+                    }
+                }
+            } else if ready {
+                lost = true
+                if native_owner(bar,owner) { let _ = Win.post(bar,16,0,0) }
+                waited = Desk.wait_event(child[0],8000)
+                break
+            }
         }
         waited = Desk.wait_event(child[0],if ready { 500 } else { 100 })
     }
@@ -91,15 +103,15 @@ priv fn explorer_ready(explorer: str) -> bool needs { Desk,Win } {
         responds(tray) && responds(desktop)
 }
 
-// Run in a separate, short-lived Blood process. Only this process requests
+// Run in a separate Blood process. Only this process requests
 // Explorer's exit. It stays alive while the experimental bar runs, including
 // its startup, and restores the previous shell even if the bar crashes.
-priv fn try_shell() -> u8 needs { Desk,Win,Ole,std.Unsafe,std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Clock } {
-    let seconds = std.num.parse_u64(std.sys.Env.arg(1) ?? "") ?? 0
+priv fn try_shell(managed: bool) -> u8 needs { Desk,Win,Ole,TrayApi,std.Unsafe,std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Clock } {
+    let seconds = if managed { 0u64 } else { std.num.parse_u64(std.sys.Env.arg(1) ?? "") ?? 0 }
     let root = std.sys.Env.var("SystemRoot") ?? ""
     let exe = std.sys.Process.self_path() ?? ""
-    if seconds < 15 || seconds > 1800 || root.is_empty() || exe.is_empty() || installed_copy() ||
-        standalone_mode() || !(std.sys.Fs.exists(rusty_path()) ?? false) { return 64 }
+    if (!managed && (seconds < 15 || seconds > 1800 || installed_copy())) || (managed && !auto_restart_off()) || root.is_empty() || exe.is_empty() ||
+        (!managed && standalone_mode()) || !(std.sys.Fs.exists(rusty_path()) ?? false) { return 64 }
     let lock = Win.mutex(0,0,wide("Local\\LeafBloodShellTrialV1"))
     if lock == 0 { return 65 }
     defer { let _ = Win.release(lock) }
@@ -108,21 +120,40 @@ priv fn try_shell() -> u8 needs { Desk,Win,Ole,std.Unsafe,std.sys.Env,std.sys.Pr
     let tray = Desk.by_class(wide("Shell_TrayWnd"),0)
     let pid = Tick {}
     if !explorer_ready(explorer) || Desk.window_pid(tray,mut pid) == 0 { return 66 }
-    let process = Desk.query_process(0x100000,0,pid.value.to_u32())
+    let process = Desk.query_process(if managed { 0x101001 } else { 0x100000 },0,pid.value.to_u32())
     if process == 0 { return 66 }
     defer { let _ = Win.release(process) }
-    let bar = update_window("Leaf Blood Bar")
-    if Win.find(0,wide("Leaf Blood Bar")) != bar || Win.find(0,wide("Leaf Bar · Blood")) != 0 ||
-        Win.find(0,wide("Bookmark · Leaf")) != 0 || Desk.by_class(wide("CabinetWClass"),0) != 0 { return 67 }
+    let bar = Win.find(0,wide("Leaf Blood Bar"))
+    let previous = installed_leaf()
+    if managed && bar != 0 {
+        let panel = Tick {}
+        if Desk.window_pid(bar,mut panel) == 0 { return 67 }
+        previous = process_path(panel.value.to_u32()).replace("\\","/")
+        if std.text.lower(previous) != std.text.lower(exe.replace("\\","/")) && std.text.lower(previous) != std.text.lower(installed_leaf()) { return 67 }
+    }
+    if (!managed && (bar != update_window("Leaf Blood Bar") || Win.find(0,wide("Leaf Bar · Blood")) != 0)) ||
+        Win.find(0,wide("Bookmark · Leaf")) != 0 || !explorer_windows_clear(pid.value,false) { return 67 }
     if !close_for_release(bar) { return 68 }
-    // Let Explorer save its own desktop state. Never terminate an Explorer
-    // process, never change Winlogon, and never fight an automatic restart.
+    // Always ask Explorer to save its state before leaving the desktop.
     let result: u8 = 69
     if native_owner(tray,pid.value) && Desk.by_class(wide("CabinetWClass"),0) == 0 &&
-        Win.post(tray,0x5b4,0,0) != 0 && Desk.wait_event(process,150000) == 0 {
+        Win.post(tray,0x5b4,0,0) != 0 {
+        let waited = Desk.wait_event(process,if managed { 15000 } else { 150000 })
+        if managed && waited == 258 {
+            for _i in 0..15 {
+                if Desk.wait_event(process,1000) != 258 { break }
+                if stalled_explorer(tray,pid.value) && Desk.wait_event(process,500) == 258 && stalled_explorer(tray,pid.value) {
+                    let _ = Desk.stop_child(process,0)
+                    break
+                }
+            }
+            waited = Desk.wait_event(process,3000)
+        }
         // Give Winlogon time to restart Explorer before claiming the tray.
-        std.sys.Clock.sleep(std.time.millis(1800))
-        if !shell_busy() { result = watch_shell(exe,seconds,false,"") }
+        if waited == 0 {
+            std.sys.Clock.sleep(std.time.millis(1800))
+            if !shell_busy() { result = watch_shell(exe,seconds,false,"") }
+        }
     }
     // Never launch a duplicate Explorer as long as the old process lives.
     // If Windows has already restarted it, wait for the new shell to respond.
@@ -137,6 +168,6 @@ priv fn try_shell() -> u8 needs { Desk,Win,Ole,std.Unsafe,std.sys.Env,std.sys.Pr
         }
         std.sys.Clock.sleep(std.time.millis(250))
     }
-    if bar != 0 && update_window("Leaf Blood Bar") == 0 && !detached(std.sys.command(installed_leaf())) { return 75 }
+    if bar != 0 && Win.find(0,wide("Leaf Blood Bar")) == 0 && !detached(std.sys.command(previous)) { return 75 }
     result
 }
