@@ -32,11 +32,6 @@ pub extern service Cocoa {
     @indirect fn text(fnptr: u64,obj: u64,selector: u64,@ptr value: [u8]) -> u64
 }
 
-priv fn c_name(s: str) -> Vec<u8> {
-    let b = s.clone().into_bytes()
-    b.push_byte(0)
-    b.into_vec()
-}
 
 priv fn ns(obj: u64,name: str) -> u64 needs { Cocoa } {
     Cocoa.get(Cocoa.send().raw(),obj,Cocoa.sel(c_name(name)))

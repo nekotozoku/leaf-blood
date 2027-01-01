@@ -1,62 +1,14 @@
 namespace leaf
 
 // Win64 IDropTarget, owned by the bar's single-threaded OLE apartment.
-// Object layout: vtable pointer, refcount, HWND, accepted, queued HGLOBAL, format, vtable[7].
+// Object layout: vtable pointer, refcount, HWND, accepted format, queued text,
+// URL format, vtable[7], other formats, preview kind, target flags, queued kind.
 @repr(C) @derive(Copy)
 pub struct Format { id: u32, pad: u32 = 0, target: u64 = 0, aspect: u32 = 1, index: i32 = -1, medium: u32 = 1, extra: u32 = 0 }
 @repr(C) @derive(Copy)
 pub struct Medium { kind: u32 = 0, pad: u32 = 0, handle: u64 = 0, release: u64 = 0 }
 
-pub extern service Ole {
-    fn task_free(p: u64) = "CoTaskMemFree"
-    fn clear_variant(mut item: PropVariant) -> i32 = "PropVariantClear"
-    @indirect fn audio_devices(fp: u64,obj: u64,flow: u32,state: u32,mut out: Tick) -> i32
-    @indirect fn audio_value(fp: u64,obj: u64,mut out: Tick) -> i32
-    @indirect fn audio_item(fp: u64,obj: u64,index: u32,mut out: Tick) -> i32
-    @indirect fn audio_property(fp: u64,obj: u64,@ptr key: [u32],mut out: PropVariant) -> i32
-    @indirect fn audio_cast(fp: u64,obj: u64,iid: Guid,mut out: Tick) -> i32
-    @indirect fn set_level(fp: u64,obj: u64,level: f32,context: u64) -> i32
-    @indirect fn choose_device(fp: u64,obj: u64,@ptr id: [u16],role: u32) -> i32
-    fn instance(cls: Guid,outer: u64,ctx: u32,iid: Guid,mut out: Tick) -> i32 = "CoCreateInstance"
-    @indirect fn default_device(fp: u64,provider: u64,flow: u32,role: u32,mut out: Tick) -> i32
-    @indirect fn open_device(fp: u64,device: u64,iid: Guid,ctx: u32,params: u64,mut out: Tick) -> i32
-    @indirect fn level(fp: u64,volume: u64,mut out: Scalar) -> i32
-    @indirect fn muted(fp: u64,volume: u64,mut out: Tick) -> i32
-    @indirect fn toggle_mute(fp: u64,volume: u64,mute: i32,ctx: u64) -> i32
-    @indirect fn step_volume(fp: u64,volume: u64,ctx: u64) -> i32
-    fn object(parent: u64, n: u32, items: u64, inner: u64, guid: Guid, @ptr mut out: [u64]) -> i32 = "SHCreateDataObject"
-    @indirect fn free_data(fp: u64, data: u64) -> u32
-    @indirect fn set_data(fp: u64, data: u64, fmt: Format, out: Medium, own: i32) -> i32
-    @indirect fn emit(fp: u64, obj: u64, data: u64, keys: u32, pt: u64, effect: u64) -> i32
-    fn init(reserved: u64) -> i32 = "OleInitialize"
-    fn end() = "OleUninitialize"
-    fn hook(hwnd: u64, obj: u64) -> i32 = "RegisterDragDrop"
-    fn unhook(hwnd: u64) -> i32 = "RevokeDragDrop"
-    fn cache(@ptr key: [u16]) -> u32 = "RegisterClipboardFormatW"
-    fn alloc(flags: u32, len: u64) -> u64 = "GlobalAlloc"
-    fn free(addr: u64) -> u64 = "GlobalFree"
-    fn size(h: u64) -> u64 = "GlobalSize"
-    fn lock(h: u64) -> u64 = "GlobalLock"
-    fn unlock(h: u64) -> i32 = "GlobalUnlock"
-    fn release(mut m: Medium) = "ReleaseStgMedium"
-    fn wake(hwnd: u64, id: u32, wp: u64, lp: u64) -> i32 = "PostMessageW"
-    @indirect fn fetch(fp: u64, data: u64, fmt: Format, mut out: Medium) -> i32
-    @indirect fn query(fp: u64, data: u64, fmt: Format) -> i32
-    @c_symbol("leaf_Query") fn qi() -> std.ffi.CFn<u64>
-    @c_symbol("leaf_AddRef") fn add() -> std.ffi.CFn<u64>
-    @c_symbol("leaf_Release") fn sub() -> std.ffi.CFn<u64>
-    @c_symbol("leaf_Enter") fn enter() -> std.ffi.CFn<u64>
-    @c_symbol("leaf_Over") fn over() -> std.ffi.CFn<u64>
-    @c_symbol("leaf_Leave") fn leave() -> std.ffi.CFn<u64>
-    @c_symbol("leaf_Drop") fn drop_cb() -> std.ffi.CFn<u64>
-}
 
-priv fn word(p: u64, index: u64) -> u64 needs { std.Unsafe } {
-    std.ffi.Ptr.from_raw<u64>(p).read_at(index)
-}
-priv fn put(p: u64, index: u64, value: u64) needs { std.Unsafe } {
-    std.ffi.MutPtr.from_raw<u64>(p).write_at(index, value)
-}
 
 priv fn incref(p: u64) -> u32 needs { std.Unsafe } {
     let count = word(p, 1) + 1
@@ -68,6 +20,7 @@ priv fn decref(p: u64) -> u32 needs { std.Unsafe, Ole } {
     let count = word(p, 1) - 1
     put(p, 1, count)
     if count == 0 {
+        clear_drop_preview(p)
         if word(p, 4) != 0 { let _ = Ole.free(word(p, 4)) }
         let _ = Ole.free(p)
     }
@@ -101,22 +54,89 @@ priv fn effect(addr: u64, ok: bool) needs { std.Unsafe } {
     }
 }
 
+priv fn plain_drop_kind(raw: str) -> u64 {
+    if raw.trim().is_empty() { return std.u64.MAX }
+    let (name,_value) = split_env_line(raw)
+    if !name.is_empty() || !guess_secret_service(raw).is_empty() { return 2 }
+    // Bare dotted strings can be credentials. Require a real web address,
+    // or a native URL format, before sending a selection to bookmarks.
+    if pasted("",raw).is_empty() { 2 } else { 0 }
+}
+
+test "drop routing keeps standalone secrets and connection strings out of bookmarks" {
+    assert plain_drop_kind("https://example.org/leaf") == 0
+    assert plain_drop_kind("sk-test-fixture") == 2
+    assert plain_drop_kind("aaab.bbbc.cccd") == 2
+    assert plain_drop_kind("SERVICE_URL=https://example.org") == 2
+    assert plain_drop_kind(" ") == std.u64.MAX
+}
+
+priv fn preview_drop_kind(ptr: u64,units: u64,bytes: bool) -> u64 needs { std.Unsafe } {
+    let sample: u64 = 0
+    let env = true
+    for i in 0..std.num.min(units,8192) {
+        let c = if bytes { std.ffi.Ptr.from_raw<u8>(ptr).read_at(i).to_u16() } else { std.ffi.Ptr.from_raw<u16>(ptr).read_at(i) }
+        if c == 0 { break }
+        if c == 61 && i >= 3 && i <= 64 && env { return 2 }
+        if !(c >= 65 && c <= 90 || c == 95 || i > 0 && c >= 48 && c <= 57) { env = false }
+        sample = (sample << 8) | (c.to_u64() & 255)
+        if sample == 0x68747470733a2f2f || (sample & 0xffffffffffffff) == 0x687474703a2f2f { return 0 }
+    }
+    2
+}
+
+priv fn clear_drop_preview(p: u64) needs { Ole,std.Unsafe } {
+    let copy = word(p,19)
+    put(p,19,0)
+    if copy != 0 { let _ = Ole.free(copy) }
+}
+
+priv fn drop_format(p: u64,data: u64) -> u32 needs { Ole,std.Unsafe } {
+    if data == 0 { return 0 }
+    let files = if word(p,16) == 1 { 15u32 } else { 0u32 }
+    for format in [files,word(p,5).to_u32(),word(p,13).to_u32(),word(p,14).to_u32(),13u32,word(p,18).to_u32(),1u32] {
+        if format != 0 && Ole.query(word(word(data,0),5),data,Format { id: format }) == 0 { return format }
+    }
+    0
+}
+
+priv fn wire_drop_kind(p: u64,format: u32) -> u64 needs { std.Unsafe } {
+    if format == 15 { return 3 }
+    if format.to_u64() == word(p,13) { return 1 }
+    if format.to_u64() == word(p,5) || format.to_u64() == word(p,14) { return 0 }
+    4
+}
+
+priv fn drop_allows(p: u64,kind: u64) -> bool needs { std.Unsafe } {
+    let target = word(p,16)
+    if kind == 4 { return target != 0 }
+    if target == 1 { return kind == 2 || kind == 3 }
+    if kind == 2 { return target & 2 != 0 }
+    (kind == 0 || kind == 1) && target & 4 != 0
+}
+
 @target(os: "windows")
 @c_fn("leaf_Enter")
 pub fn drop_enter(p: u64, data: u64, _keys: u32, _pt: u64, out: u64) -> i32 {
     provide { std.Unsafe } { provide { Ole } {
-        put(p, 3, 0)
-        if data != 0 {
-            let cb = word(word(data, 0), 5)
-            for format in [word(p,5).to_u32(),word(p,13).to_u32(),word(p,14).to_u32(),13u32] {
-                if format != 0 && Ole.query(cb, data, Format { id: format }) == 0 {
-                    put(p, 3, format.to_u64())
-                    break
-                }
+        clear_drop_preview(p)
+        let format = drop_format(p,data)
+        let kind = wire_drop_kind(p,format)
+        if format != 0 && kind == 4 {
+            let (copy,bytes) = copy_drop_selection(p,data,format)
+            if copy != 0 {
+                put(p,19,copy)
+                put(p,20,if bytes { 1 } else { 0 })
+                let size = Ole.size(copy)
+                kind = preview_drop_kind(copy,if bytes { size } else { size/2 },bytes)
             }
         }
-        effect(out, word(p, 3) != 0)
-        if word(p,3) != 0 { let _ = Ole.wake(word(p,2),0x8064,1,_pt) }
+        let ok = format != 0 && drop_allows(p,kind)
+        if !ok { clear_drop_preview(p) }
+        put(p,3,if ok { format.to_u64() } else { 0 })
+        put(p,15,kind)
+        effect(out, ok)
+        if ok && word(p,16) != 1 { let _ = Ole.wake(word(p,2),0x8064,if kind == 2 { 2 } else { 1 },_pt) }
         0
     } }
 }
@@ -124,8 +144,9 @@ pub fn drop_enter(p: u64, data: u64, _keys: u32, _pt: u64, out: u64) -> i32 {
 @c_fn("leaf_Over")
 pub fn drop_over(p: u64, _keys: u32, _pt: u64, out: u64) -> i32 {
     provide { std.Unsafe } { provide { Ole } {
-        effect(out,word(p,3) != 0)
-        if word(p,3) != 0 { let _ = Ole.wake(word(p,2),0x8064,1,_pt) }
+        let ok = word(p,3) != 0
+        effect(out,ok)
+        if ok && word(p,16) != 1 { let _ = Ole.wake(word(p,2),0x8064,if word(p,15) == 2 { 2 } else { 1 },_pt) }
     } }
     0
 }
@@ -133,59 +154,77 @@ pub fn drop_over(p: u64, _keys: u32, _pt: u64, out: u64) -> i32 {
 @c_fn("leaf_Leave")
 pub fn drop_leave(p: u64) -> i32 {
     provide { std.Unsafe } { provide { Ole } {
+        clear_drop_preview(p)
         put(p,3,0)
-        let _ = Ole.wake(word(p,2),0x8064,0,0)
+        put(p,15,0)
+        if word(p,16) != 1 { let _ = Ole.wake(word(p,2),0x8064,0,0) }
     } }
     0
 }
 
-// Copy only bounded UTF-16 data. No browser objects or pointers cross the message queue.
-priv fn enqueue(p: u64, data: u64,point: u64) -> bool needs { Ole, std.Unsafe } {
-    let format = word(p, 3).to_u32()
-    if data == 0 || format == 0 || word(p, 4) != 0 { return false }
+// Transfer only a bounded copy. OLE sources can render a selection just once.
+priv fn copy_drop_selection(p: u64,data: u64,format: u32) -> (u64,bool) needs { Ole,std.Unsafe } {
     let medium = Medium {}
-    if Ole.fetch(word(word(data, 0), 3), data, Format { id: format }, mut medium) != 0 { return false }
+    if Ole.fetch(word(word(data,0),3),data,Format { id: format },mut medium) != 0 { return (0,false) }
     defer Ole.release(mut medium)
-    if medium.kind != 1 || medium.handle == 0 { return false }
+    if medium.kind != 1 || medium.handle == 0 { return (0,false) }
     let size = Ole.size(medium.handle)
-    let units = std.num.min(size/2,1048577)
+    let bytes = format == 1 || format.to_u64() == word(p,14) || format.to_u64() == word(p,18)
+    let units = std.num.min(if bytes { size } else { size/2 },1048577)
     let input = Ole.lock(medium.handle)
-    if input == 0 { return false }
+    if input == 0 { return (0,false) }
     defer { let _ = Ole.unlock(medium.handle) }
-    if format.to_u64() == word(p,14) {
-        let buf: Vec<u8> = []
-        let ended = for i in 0..std.num.min(1048577,size) {
-            let val = std.ffi.Ptr.from_raw<u8>(input).read_at(i)
-            if val == 0 { break true }
-            buf.push(val)
-        } else { false }
-        if !ended && size > 1048576 { return false }
-        let text = std.text.from_utf8_lossy(buf)
-        if text.contains("�") { return false }
-        let uris = ""
-        for line in text.split("\n") { if !line.trim().starts_with("#") { uris.push(line); uris.push("\n") } }
-        let chars = wide(uris)
-        let out = Ole.alloc(64,chars.len()*2)
-        if out == 0 { return false }
-        for i in 0..chars.len() { std.ffi.MutPtr.from_raw<u16>(out).write_at(i,chars[i]) }
-        put(p,4,out)
-        if Ole.wake(word(p,2),0x8061,0,point) != 0 { return true }
-        put(p,4,0)
-        let _ = Ole.free(out)
-        return false
-    }
-    let copy = Ole.alloc(64, (units+1)*2)
-    if copy == 0 { return false }
+    let copy = Ole.alloc(64,(units+1)*(if bytes { 1 } else { 2 }))
+    if copy == 0 { return (0,false) }
     for i in 0..units {
-        let val = std.ffi.Ptr.from_raw<u16>(input).read_at(i)
-        if val == 0 {
-            put(p, 4, copy)
-            if Ole.wake(word(p,2),0x8061,if format.to_u64() == word(p,13) { 1 } else { 0 },point) != 0 { return true }
-            put(p, 4, 0)
-            break
+        if bytes {
+            let val = std.ffi.Ptr.from_raw<u8>(input).read_at(i)
+            if val == 0 { return (copy,true) }
+            std.ffi.MutPtr.from_raw<u8>(copy).write_at(i,val)
+        } else {
+            let val = std.ffi.Ptr.from_raw<u16>(input).read_at(i)
+            if val == 0 { return (copy,false) }
+            std.ffi.MutPtr.from_raw<u16>(copy).write_at(i,val)
         }
-        std.ffi.MutPtr.from_raw<u16>(copy).write_at(i, val)
     }
+    // Some browsers publish a counted UTF-8 selection without a terminator.
+    if bytes && size <= 1048576 { return (copy,true) }
+    let _ = Ole.free(copy)
+    (0,false)
+}
+
+priv fn enqueue(p: u64,data: u64,point: u64) -> bool needs { Ole,Desk,std.Unsafe } {
+    let format = word(p,3).to_u32()
+    if data == 0 || format == 0 || word(p,4) != 0 { return false }
+    let kind = wire_drop_kind(p,format)
+    if format == 15 {
+        let medium = Medium {}
+        if Ole.fetch(word(word(data,0),3),data,Format { id: 15 },mut medium) != 0 { return false }
+        defer Ole.release(mut medium)
+        if medium.kind != 1 || medium.handle == 0 { return false }
+        let path: [u16; 8194] = [0; 8194]
+        if Desk.query_folder(medium.handle,0xffffffff,mut path,8194) != 1 { return false }
+        let n = Desk.query_folder(medium.handle,0,mut path,8194)
+        if n < 4 || n > 8192 { return false }
+        let copy = Ole.alloc(64,(n.to_u64()+1)*2)
+        if copy == 0 { return false }
+        for i in 0..n.to_u64() { std.ffi.MutPtr.from_raw<u16>(copy).write_at(i,path[i]) }
+        return publish_drop(p,copy,kind,false,point)
+    }
+    let preview = word(p,19)
+    if preview != 0 {
+        put(p,19,0)
+        return publish_drop(p,preview,kind,word(p,20) != 0,point)
+    }
+    let (copy,bytes) = copy_drop_selection(p,data,format)
+    copy != 0 && publish_drop(p,copy,kind,bytes,point)
+}
+
+priv fn publish_drop(p: u64,copy: u64,kind: u64,bytes: bool,point: u64) -> bool needs { Ole,std.Unsafe } {
+    put(p,4,copy)
+    put(p,17,kind | (if bytes { 8 } else { 0 }))
+    if word(p,16) == 1 || Ole.wake(word(p,2),0x8061,kind,point) != 0 { return true }
+    put(p,4,0)
     let _ = Ole.free(copy)
     false
 }
@@ -193,11 +232,13 @@ priv fn enqueue(p: u64, data: u64,point: u64) -> bool needs { Ole, std.Unsafe } 
 @target(os: "windows")
 @c_fn("leaf_Drop")
 pub fn drop_receive(p: u64, data: u64, _keys: u32, _pt: u64, out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Ole } {
+    provide { std.Unsafe } { provide { Ole, Desk } {
         let ok = out != 0 && (std.ffi.Ptr.from_raw<u32>(out).read() & 1) == 1 && enqueue(p,data,_pt)
-        if !ok { let _ = Ole.wake(word(p,2),0x8064,0,0) }
+        clear_drop_preview(p)
+        if !ok && word(p,16) != 1 { let _ = Ole.wake(word(p,2),0x8064,0,0) }
         effect(out, ok)
         put(p, 3, 0)
+        put(p, 15, 0)
         0
     } }
 }
@@ -208,6 +249,21 @@ priv fn take_drop(p: u64) -> str needs { Ole, std.Unsafe } {
     if ptr == 0 { return "" }
     put(p,4,0)
     defer { let _ = Ole.free(ptr) }
+    if word(p,17) & 8 != 0 {
+        let raw = std.bytes.Bytes.new()
+        for i in 0..std.num.min(Ole.size(ptr),1048577) {
+            let c = std.ffi.Ptr.from_raw<u8>(ptr).read_at(i)
+            if c == 0 { break }
+            raw.push_byte(c)
+        }
+        let text = raw.to_str() ?? ""
+        if word(p,17) & 7 != 0 { return text }
+        let uris = ""
+        for line in text.split("\n") {
+            if !line.trim().starts_with("#") { uris.push(line); uris.push("\n") }
+        }
+        return uris
+    }
     let buf: Vec<u16> = []
     for i in 0..std.num.min(Ole.size(ptr)/2,1048577) {
         let c = std.ffi.Ptr.from_raw<u16>(ptr).read_at(i)
@@ -217,8 +273,8 @@ priv fn take_drop(p: u64) -> str needs { Ole, std.Unsafe } {
     std.sys.utf16_slice_to_utf8(buf) ?? ""
 }
 
-priv fn attach(hwnd: u64) -> u64 needs { Ole, std.Unsafe } {
-    let p = Ole.alloc(64, 120)
+priv fn attach_target(hwnd: u64,target: u64) -> u64 needs { Ole, std.Unsafe } {
+    let p = Ole.alloc(64,168)
     if p == 0 { return 0 }
     put(p, 0, p+48)
     put(p, 1, 1)
@@ -226,6 +282,9 @@ priv fn attach(hwnd: u64) -> u64 needs { Ole, std.Unsafe } {
     put(p, 5, Ole.cache(wide("UniformResourceLocatorW")).to_u64())
     put(p,13,Ole.cache(wide("text/x-moz-url")).to_u64())
     put(p,14,Ole.cache(wide("text/uri-list")).to_u64())
+    put(p,15,0)
+    put(p,16,target)
+    put(p,18,Ole.cache(wide("UTF8_STRING")).to_u64())
     put(p, 6, Ole.qi().raw())
     put(p, 7, Ole.add().raw())
     put(p, 8, Ole.sub().raw())
@@ -236,6 +295,39 @@ priv fn attach(hwnd: u64) -> u64 needs { Ole, std.Unsafe } {
     if Ole.hook(hwnd, p) < 0 { let _ = decref(p); return 0 }
     p
 }
+
+@derive(Copy)
+priv struct VaultDropHook {
+    window: u64 = 0
+    object: u64 = 0
+}
+
+priv fn update_vault_drop_hook(mut hook: VaultDropHook,window: u64,legacy_files: bool) needs { Ole,Desk,std.Unsafe } {
+    if hook.window == window { return }
+    if hook.object != 0 {
+        let _ = Ole.unhook(hook.window)
+        let _ = decref(hook.object)
+        if legacy_files { Desk.accept_folders(hook.window,1) }
+    }
+    hook.window = window
+    hook.object = if window != 0 { attach_target(window,1) } else { 0 }
+    if hook.object != 0 && legacy_files { Desk.accept_folders(window,0) }
+}
+
+priv fn vault_deliver_drop(mut s: State,p: u64) needs { Ole,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Random,VaultDevice } {
+    if p == 0 || word(p,4) == 0 { return }
+    let wire = word(p,17) & 7
+    let text = take_drop(p)
+    let kind = if wire == 4 { plain_drop_kind(text) } else { wire }
+    if kind == 2 { vault_save_dropped_secret(mut s,text) }
+    else if kind == 3 {
+        let local = local_location(text)
+        let path = lower(local)
+        if path.ends_with(".csv") || path.ends_with(".json") { vault_open_import_path(mut s,local) }
+        else { s.status = tx(s.english,"Выберите файл CSV или JSON","Choose a CSV or JSON file") }
+    }
+}
+
 // A real shell IDataObject on an isolated hidden window; no clipboard or input automation.
 @repr(C) @derive(Copy)
 pub struct Guid { a: u32, b: u32 = 0, c: u64 = 0x46000000000000c0 }
@@ -246,36 +338,67 @@ priv fn verify_drop() -> u8 needs { Win, Ole, std.Unsafe } {
     let h = Win.create(0, wide("STATIC"), wide("Drop test"), 0x80000000, 0, 0, 8, 8, 0, 0, 0, 0)
     if h == 0 { return 12 }
     defer { let _ = Win.close(h) }
-    let p = attach(h)
+    let p = attach_target(h,6)
     if p == 0 { return 13 }
     defer { let _ = Ole.unhook(h); let _ = decref(p) }
+    let link = verify_text_drop(p,"https://example.org/leaf",13,0)
+    if link != 0 { return 30+link }
+    let secret = verify_text_drop(p,"OPENAI_API_KEY=sk-proj-fixture",13,2)
+    if secret != 0 { return 50+secret }
+    let ansi = verify_text_drop(p,"example-fixture-token",1,2)
+    if ansi != 0 { return 70+ansi }
+    let workspace = Win.create(0,wide("STATIC"),wide("Vault drop test"),0x80000000,0,0,8,8,0,0,0,0)
+    if workspace == 0 { return 22 }
+    defer { let _ = Win.close(workspace) }
+    let target = attach_target(workspace,1)
+    if target == 0 { return 23 }
+    defer { let _ = Ole.unhook(workspace); let _ = decref(target) }
+    let unicode = verify_text_drop(target,"секрет-файл-проверка",13,2)
+    if unicode != 0 { return 90+unicode }
+    let reject = verify_text_drop(target,"https://example.org/leaf",13,std.u64.MAX)
+    if reject != 0 { return 110+reject }
+    0
+}
+
+priv fn verify_text_drop(p: u64,text: str,format: u32,kind: u64) -> u8 needs { Ole,std.Unsafe } {
     let result = Vec.filled<u64>(1,0)
-    if Ole.object(0, 0, 0, 0, Guid { a: 0x10e }, mut result.items.slice_mut(0,1)) < 0 || result[0] == 0 { return 14 }
+    if Ole.object(0,0,0,0,Guid { a: 0x10e },mut result.items.slice_mut(0,1)) < 0 || result[0] == 0 { return 1 }
     let data = result[0]
     let vt = word(data,0)
     defer { let _ = Ole.free_data(word(vt,2),data) }
-    let url = "https://example.org/leaf"
-    let bytes = wide(url)
-    let storage = Ole.alloc(66, bytes.len()*2)
-    if storage == 0 { return 15 }
+    let chars = wide(text)
+    let storage = Ole.alloc(66,if format == 13 { chars.len()*2 } else { text.len()+1 })
+    if storage == 0 { return 2 }
     let value = Ole.lock(storage)
-    if value == 0 { let _ = Ole.free(storage); return 16 }
-    for i in 0..bytes.len() { std.ffi.MutPtr.from_raw<u16>(value).write_at(i, bytes[i]) }
+    if value == 0 { let _ = Ole.free(storage); return 3 }
+    if format == 13 {
+        for i in 0..chars.len() { std.ffi.MutPtr.from_raw<u16>(value).write_at(i,chars[i]) }
+    } else {
+        for i in 0..text.len() { std.ffi.MutPtr.from_raw<u8>(value).write_at(i,text.byte(i)) }
+    }
     let _ = Ole.unlock(storage)
     let obj = Medium { kind: 1, handle: storage }
-    if Ole.set_data(word(vt,7), data, Format { id: 13 }, obj, 1) < 0 {
+    if Ole.set_data(word(vt,7),data,Format { id: format },obj,1) < 0 {
         let _ = Ole.free(storage)
-        return 17
+        return 4
     }
     let flag = Ole.alloc(64, 8)
-    if flag == 0 { return 18 }
+    if flag == 0 { return 5 }
     defer { let _ = Ole.free(flag) }
     put(flag, 0, 1)
     let _ = Ole.emit(word(word(p,0),3),p,data,0,0,flag)
-    if word(flag,0) != 1 { return 19 }
+    if kind == std.u64.MAX { return if word(flag,0) == 0 && take_drop(p).is_empty() { 0 } else { 6 } }
+    if word(flag,0) != 1 { return 7 }
+    if word(p,15) != kind { return 8 }
     let _ = Ole.emit(word(word(p,0),6),p,data,0,0,flag)
-    if word(flag,0) != 1 || take_drop(p) != url { return 20 }
-    0
+    if word(flag,0) != 1 { return 9 }
+    let wire = word(p,17) & 7
+    let got = take_drop(p)
+    if (if wire == 4 { plain_drop_kind(got) } else { wire }) != kind { return 10 }
+    if got == text { return 0 }
+    if got.is_empty() { return 11 }
+    if got.len() != text.len() { return 12 }
+    13
 }
 
 
@@ -292,7 +415,7 @@ priv fn take_folder_drop() -> str needs { Win,Desk } {
     if Desk.query_folder(drop,0xffffffff,mut path.items.slice_mut(0,8194),8194) != 1 { return "" }
     let n = Desk.query_folder(drop,0,mut path.items.slice_mut(0,8194),8194)
     if n < 4 || n > 8192 { return "" }
-    let selected = local_location(std.sys.utf16_slice_to_utf8(path) ?? "")
+    let selected = local_location(std.sys.utf16_slice_to_utf8(path.items.slice(0,n.to_u64()+1)) ?? "")
     if selected.len() < 4 { return "" }
     let root = std.text.upper(selected[0..3])
     if !connected_drives().contains(root) { return "" }

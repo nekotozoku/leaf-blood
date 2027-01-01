@@ -1,0 +1,151 @@
+namespace leaf
+
+// Neutral OS credential store primitives shared by the isolated credential
+// worker (--go-credentials) and the scoped VaultDevice layer. Never expose
+// OsKeyring itself to the UI loop; vault key access goes through VaultDevice.
+pub extern service OsKeyring {
+    fn read(@ptr target: [u16],kind: u32,flags: u32,mut out: Tick) -> i32 = "CredReadW"
+    fn last_error() -> u32 = "GetLastError"
+    fn write(credential: u64,flags: u32) -> i32 = "CredWriteW"
+    fn erase(@ptr target: [u16],kind: u32,flags: u32) -> i32 = "CredDeleteW"
+    fn release(credential: u64) = "CredFree"
+    fn lookup(chain: u64,n: u32,@ptr service_name: [u8],m: u32,@ptr account: [u8],mut size: Tick,mut data: Tick,mut item: Tick) -> i32 = "SecKeychainFindGenericPassword"
+    fn free_content(list: u64,data: u64) -> i32 = "SecKeychainItemFreeContent"
+    fn add(chain: u64,n: u32,@ptr service_name: [u8],m: u32,@ptr account: [u8],len: u32,@ptr bytes: [u8],item: u64) -> i32 = "SecKeychainAddGenericPassword"
+    fn change(item: u64,list: u64,len: u32,@ptr bytes: [u8]) -> i32 = "SecKeychainItemModifyAttributesAndData"
+    fn remove(item: u64) -> i32 = "SecKeychainItemDelete"
+    fn cf_release(item: u64) = "CFRelease"
+}
+
+@derive(Copy, Eq)
+priv enum KeyOp { Load, Store, Delete }
+
+priv struct KeySlot {
+    target: str = ""
+    account: str = ""
+    max_len: u64 = 2048
+}
+
+priv fn keyring_blob(ptr: u64,count: u64,max_len: u64) -> str needs { std.Unsafe } {
+    if ptr == 0 || count == 0 || count > max_len { return "" }
+    let bytes = std.bytes.Bytes.with_capacity(count)
+    for i in 0..count { bytes.push_byte(std.ffi.Ptr.from_raw<u8>(ptr).read_at(i)) }
+    let text = bytes.to_str() ?? ""
+    bytes.zeroize()
+    text
+}
+
+priv fn win_keyring(slot: KeySlot,op: KeyOp,secret: str) -> str needs { OsKeyring,Ole,std.Unsafe } {
+    let name = wide(slot.target)
+    if op is .Delete {
+        if OsKeyring.erase(name,1,0) != 0 { return "ok" }
+        return ""
+    }
+    if op is .Load {
+        let ref = Tick {}
+        if OsKeyring.read(name,1,0,mut ref) == 0 {
+            // ERROR_NOT_FOUND (1168): the credential is confirmed absent, not a transient failure.
+            if OsKeyring.last_error() == 1168 { return "missing" }
+            return ""
+        }
+        if ref.value == 0 { return "" }
+        defer OsKeyring.release(ref.value)
+        return keyring_blob(word(ref.value,5),dword(ref.value,32).to_u64(),slot.max_len)
+    }
+    if secret.is_empty() || secret.len() > slot.max_len { return "" }
+    // CREDENTIALW on x64, followed by the UTF-16 target and the UTF-8 blob.
+    let p = Ole.alloc(64,80+name.len()*2+secret.len())
+    if p == 0 { return "" }
+    defer { let _ = Ole.free(p) }
+    let label = p+80
+    let token = label+name.len()*2
+    for i in 0..name.len() { std.ffi.MutPtr.from_raw<u16>(label).write_at(i,name[i]) }
+    for i in 0..secret.len() { std.ffi.MutPtr.from_raw<u8>(token).write_at(i,secret.byte(i)) }
+    put(p,0,0x100000000)
+    put(p,1,label)
+    put(p,4,secret.len())
+    put(p,5,token)
+    put(p,6,2)
+    let ok = OsKeyring.write(p,0) != 0
+    for i in 0..secret.len() { std.ffi.MutPtr.from_raw<u8>(token).write_at(i,0) }
+    if ok { "ok" } else { "" }
+}
+
+priv fn mac_keyring(slot: KeySlot,op: KeyOp,secret: str) -> str needs { OsKeyring,std.Unsafe } {
+    let n = slot.target.len().to_u32()
+    let m = slot.account.len().to_u32()
+    let size = Tick {}
+    let data = Tick {}
+    let item = Tick {}
+    let rc = OsKeyring.lookup(0,n,c_name(slot.target),m,c_name(slot.account),mut size,mut data,mut item)
+    if rc == -25300 {
+        // errSecItemNotFound: confirmed absent, never a transient error.
+        if op is .Load { return "missing" }
+        if op is .Store {
+            if !secret.is_empty() && secret.len() <= slot.max_len && OsKeyring.add(0,n,c_name(slot.target),m,c_name(slot.account),secret.len().to_u32(),c_name(secret),0) == 0 { return "ok" }
+        }
+        return ""
+    }
+    if rc != 0 { return "" }
+    defer {
+        if item.value != 0 { OsKeyring.cf_release(item.value) }
+        if data.value != 0 { let _ = OsKeyring.free_content(0,data.value) }
+    }
+    if op is .Load { return keyring_blob(data.value,size.value,slot.max_len) }
+    if item.value == 0 { return "" }
+    if op is .Delete && OsKeyring.remove(item.value) == 0 { return "ok" }
+    if op is .Store && !secret.is_empty() && secret.len() <= slot.max_len && OsKeyring.change(item.value,0,secret.len().to_u32(),c_name(secret)) == 0 { return "ok" }
+    ""
+}
+
+priv fn os_keyring_op(slot: KeySlot,op: KeyOp,secret: str) -> str needs { OsKeyring,Ole,std.Unsafe } {
+    if std.os.target() is .Windows { return win_keyring(slot,op,secret) }
+    if std.os.target() is .MacOs { return mac_keyring(slot,op,secret) }
+    ""
+}
+
+// The vault device key lives in a fixed slot of the OS credential store. The
+// UI reaches it only through this narrow service: it can load or create the
+// key bytes, never enumerate, overwrite or delete arbitrary credentials.
+priv fn vault_key_slot() -> KeySlot {
+    KeySlot { target: "LeafBlood/SecretVault",account: "vault.leaf",max_len: 64 }
+}
+
+pub service VaultDevice {
+    fn load() -> Vec<u8>
+    fn acquire() -> Vec<u8>
+}
+
+// Create a device key only when the slot is confirmed absent. A transient
+// store error must never rotate the key: that would strand the vault.
+priv fn load_or_create_device_key() -> Vec<u8> needs { OsKeyring,Ole,std.Unsafe,std.sys.Random } {
+    let res = os_keyring_op(vault_key_slot(),.Load,"")
+    let existing = hex_bytes_32(res)
+    if existing.len() == 32 { return existing }
+    if res != "missing" { return [] }
+    let fresh = std.sys.Random.bytes(32) catch { std.os.Errno { .. } => return [] }
+    if fresh.len() != 32 { return [] }
+    let hex = bytes_to_lower_hex(fresh.view_of())
+    if os_keyring_op(vault_key_slot(),.Store,hex) != "ok" {
+        wipe_vec(mut fresh)
+        return []
+    }
+    // Read back before use: a key that cannot be reloaded would seal the vault shut.
+    let verify = hex_bytes_32(os_keyring_op(vault_key_slot(),.Load,""))
+    let same = verify == fresh
+    wipe_vec(mut fresh)
+    if same { return verify }
+    wipe_vec(mut verify)
+    []
+}
+
+pub layer VaultDevice.Live: VaultDevice needs { OsKeyring,Ole,std.Unsafe,std.sys.Random } {
+    fn load() -> Vec<u8> { hex_bytes_32(os_keyring_op(vault_key_slot(),.Load,"")) }
+    fn acquire() -> Vec<u8> { load_or_create_device_key() }
+}
+
+// Isolated key for tests: no OS credential store access at all.
+pub layer VaultDevice.Test: VaultDevice {
+    fn load() -> Vec<u8> { Vec.filled<u8>(32,7) }
+    fn acquire() -> Vec<u8> { Vec.filled<u8>(32,7) }
+}

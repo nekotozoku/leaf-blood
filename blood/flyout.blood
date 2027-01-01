@@ -79,6 +79,7 @@ priv fn command_list(menu: BarMenu,page: u32) -> Vec<CommandRow> needs { Desk,Wi
         if enabled(menu.options,3) { list.push(CommandRow { code: 54,caption: tx(menu.english,"Закладки","Bookmarks"),glyph: "" }) }
         if enabled(menu.options,8) { list.push(CommandRow { code: 59,caption: tx(menu.english,"Дневник","Diary"),glyph: "" }) }
         if enabled(menu.options,9) { list.push(CommandRow { code: 58,caption: tx(menu.english,"Записи","Records"),glyph: "" }) }
+        if enabled(menu.options,12) { list.push(CommandRow { code: 63,caption: "Vault",glyph: "" }) }
         list.push(CommandRow { code: 5,caption: tx(menu.english,"Настройки","Settings"),glyph: "" })
         list.push(CommandRow { code: 60,caption: tx(menu.english,"Панель управления","Control Panel"),glyph: "",divider: true })
         list.push(CommandRow { code: 17,caption: tx(menu.english,"Диспетчер задач","Task Manager"),glyph: "" })

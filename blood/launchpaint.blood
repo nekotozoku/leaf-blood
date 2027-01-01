@@ -50,10 +50,9 @@ priv fn app_image_step(mut p: LaunchPanel) -> bool needs { Desk,Ole } {
         let image = AppImage { target: link.target.clone(),icon: info[0] }
         if p.images.len() >= 48 {
             for j in 0..p.images.len() {
-                let used = false
-                for m in 0..(10+launch_capacity(p)) {
-                    if visible_app(p,m) is .Some(row) && row.target == p.images[j].target { used = true; break }
-                }
+                let used = for m in 0..(10+launch_capacity(p)) {
+                    if visible_app(p,m) is .Some(row) && row.target == p.images[j].target { break true }
+                } else { false }
                 if !used {
                     if p.images[j].icon != 0 { let _ = Desk.destroy_icon(p.images[j].icon) }
                     p.images[j] = move image

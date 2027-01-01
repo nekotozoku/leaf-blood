@@ -1,0 +1,138 @@
+namespace leaf
+
+// Shared platform primitives: the Win64 ABI surface, OLE drag-drop and
+// credential interop, plus the small unchecked-memory and encoding helpers
+// used across the Windows and macOS feature code. Feature logic stays in the
+// original modules; only these common primitives live here.
+
+@repr(C) @derive(Copy)
+pub struct Tick { value: u64 = 0 }
+pub extern service Win {
+    fn set_request(hwnd: u64,@ptr key: [u16],data: u64) -> i32 = "SetPropW"
+    fn take_request(hwnd: u64,@ptr key: [u16]) -> u64 = "RemovePropW"
+    fn select_range(hwnd: u64,message: u32,wp: u64,mut range: NativeRange) -> u64 = "SendMessageW"
+    fn rich_replace(hwnd: u64,message: u32,wp: u64,@ptr value: [u16]) -> u64 = "SendMessageW"
+    fn client(hwnd: u64,mut area: Bounds) -> i32 = "GetClientRect"
+    fn adjust_dpi(mut rect: Bounds,flags: u32,menu: i32,ex: u32,dpi: u32) -> i32 = "AdjustWindowRectExForDpi"
+    fn dark(hwnd: u64, attr: u32, mut value: Tick, bytes: u32) -> i32 = "DwmSetWindowAttribute"
+    fn own_thread() -> u32 = "GetCurrentThreadId"
+    fn clipboard(hwnd: u64) -> i32 = "OpenClipboard"
+    fn empty_clipboard() -> i32 = "EmptyClipboard"
+    fn write_clipboard(fmt: u32, handle: u64) -> u64 = "SetClipboardData"
+    fn end_clipboard() -> i32 = "CloseClipboard"
+    fn rich(@ptr file: [u16], reserved: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    fn unload(mod: u64) -> i32 = "FreeLibrary"
+    fn hot(hwnd: u64) -> u64 = "SetFocus"
+    fn key(code: i32) -> i16 = "GetKeyState"
+    fn set_title(hwnd: u64, @ptr s: [u16]) -> i32 = "SetWindowTextW"
+    fn read_text(hwnd: u64, @ptr mut out: [u16], capacity: i32) -> i32 = "GetWindowTextW"
+    fn length(hwnd: u64) -> i32 = "GetWindowTextLengthW"
+    fn cpu(mut idle: Tick, mut kernel: Tick, mut user: Tick) -> i32 = "GetSystemTimes"
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn icon(module: u64, resource: u64, kind: u32, width: i32, height: i32, flags: u32) -> u64 = "LoadImageW"
+    fn draw_icon(dc: u64, x: i32, y: i32, icon: u64, w: i32, h: i32, step: u32, brush: u64, flags: u32) -> i32 = "DrawIconEx"
+    fn shell(hwnd: u64, verb: u64, @ptr file: [u16], args: u64, cwd: u64, show: i32) -> u64 = "ShellExecuteW"
+    fn move_bar(hwnd: u64, order: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn get_attr(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW"
+    fn set_attr(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW"
+    fn find(cls: u64, @ptr title: [u16]) -> u64 = "FindWindowW"
+    fn post(hwnd: u64, msg: u32, wp: u64, lp: u64) -> i32 = "PostMessageW"
+    fn create(ex: u32, @ptr cls: [u16], @ptr title: [u16], flags: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, data: u64) -> u64 = "CreateWindowExW"
+    fn close(hwnd: u64) -> i32 = "DestroyWindow"
+    fn show(hwnd: u64, how: i32) -> i32 = "ShowWindow"
+    fn exists(hwnd: u64) -> i32 = "IsWindow"
+    fn signal(hwnd: u64, event: u32, wp: u64, lp: u64) -> u64 = "SendMessageW"
+    fn get(mut event: Event, hwnd: u64, low: u32, high: u32) -> i32 = "GetMessageW"
+    fn translate(event: Event) -> i32 = "TranslateMessage"
+    fn dispatch(event: Event) -> u64 = "DispatchMessageW"
+    fn timer(hwnd: u64, id: u64, ms: u32, cb: u64) -> u64 = "SetTimer"
+    fn hotkey(hwnd: u64, id: i32, mods: u32, key: u32) -> i32 = "RegisterHotKey"
+    fn offkey(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey"
+    fn mutex(attr: u64, own: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn error() -> u32 = "GetLastError"
+    fn release(handle: u64) -> i32 = "CloseHandle"
+    fn env(@ptr key: [u16], @ptr val: [u16]) -> i32 = "SetEnvironmentVariableW"
+    fn dpi() -> i32 = "SetProcessDPIAware"
+    fn work(action: u32, p: u32, mut box: Bounds, flags: u32) -> i32 = "SystemParametersInfoW"
+    fn memory(mut info: Ram) -> i32 = "GlobalMemoryStatusEx"
+    fn get_dc(hwnd: u64) -> u64 = "GetDC"
+    fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn buffer(dc: u64) -> u64 = "CreateCompatibleDC"
+    fn free_dc(dc: u64) -> i32 = "DeleteDC"
+    fn bitmap(dc: u64, w: i32, h: i32) -> u64 = "CreateCompatibleBitmap"
+    fn select(dc: u64, obj: u64) -> u64 = "SelectObject"
+    fn delete(obj: u64) -> i32 = "DeleteObject"
+    fn brush(color: u32) -> u64 = "CreateSolidBrush"
+    fn fill(dc: u64, r: Bounds, brush: u64) -> i32 = "FillRect"
+    fn text(dc: u64, @ptr s: [u16], len: i32, mut r: Bounds, fmt: u32) -> i32 = "DrawTextW"
+    fn ink(dc: u64, color: u32) -> u32 = "SetTextColor"
+    fn bg(dc: u64, mode: i32) -> i32 = "SetBkMode"
+    fn private_font(@ptr path: [u16],flags: u32,reserved: u64) -> i32 = "AddFontResourceExW"
+    fn font(h: i32, w: i32, angle: i32, orientation: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, family: u32, @ptr name: [u16]) -> u64 = "CreateFontW"
+    fn round(x: i32, y: i32, w: i32, h: i32, ew: i32, eh: i32) -> u64 = "CreateRoundRectRgn"
+    fn mask_window(hwnd: u64, rgn: u64, repaint: i32) -> i32 = "SetWindowRgn"
+    fn menu() -> u64 = "CreatePopupMenu"
+    fn append(m: u64, flags: u32, id: u64, @ptr label: [u16]) -> i32 = "AppendMenuW"
+    fn track(m: u64, flags: u32, x: i32, y: i32, reserved: i32, hwnd: u64, rect: u64) -> u32 = "TrackPopupMenu"
+    fn free_menu(m: u64) -> i32 = "DestroyMenu"
+    fn focused() -> u64 = "GetFocus"
+    fn focus(hwnd: u64) -> i32 = "SetForegroundWindow"
+}
+priv fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
+pub extern service Ole {
+    fn task_free(p: u64) = "CoTaskMemFree"
+    fn clear_variant(mut item: PropVariant) -> i32 = "PropVariantClear"
+    @indirect fn audio_devices(fp: u64,obj: u64,flow: u32,state: u32,mut out: Tick) -> i32
+    @indirect fn audio_value(fp: u64,obj: u64,mut out: Tick) -> i32
+    @indirect fn audio_item(fp: u64,obj: u64,index: u32,mut out: Tick) -> i32
+    @indirect fn audio_property(fp: u64,obj: u64,@ptr key: [u32],mut out: PropVariant) -> i32
+    @indirect fn audio_cast(fp: u64,obj: u64,iid: Guid,mut out: Tick) -> i32
+    @indirect fn set_level(fp: u64,obj: u64,level: f32,context: u64) -> i32
+    @indirect fn choose_device(fp: u64,obj: u64,@ptr id: [u16],role: u32) -> i32
+    fn instance(cls: Guid,outer: u64,ctx: u32,iid: Guid,mut out: Tick) -> i32 = "CoCreateInstance"
+    @indirect fn default_device(fp: u64,provider: u64,flow: u32,role: u32,mut out: Tick) -> i32
+    @indirect fn open_device(fp: u64,device: u64,iid: Guid,ctx: u32,params: u64,mut out: Tick) -> i32
+    @indirect fn level(fp: u64,volume: u64,mut out: Scalar) -> i32
+    @indirect fn muted(fp: u64,volume: u64,mut out: Tick) -> i32
+    @indirect fn toggle_mute(fp: u64,volume: u64,mute: i32,ctx: u64) -> i32
+    @indirect fn step_volume(fp: u64,volume: u64,ctx: u64) -> i32
+    fn object(parent: u64, n: u32, items: u64, inner: u64, guid: Guid, @ptr mut out: [u64]) -> i32 = "SHCreateDataObject"
+    @indirect fn free_data(fp: u64, data: u64) -> u32
+    @indirect fn set_data(fp: u64, data: u64, fmt: Format, out: Medium, own: i32) -> i32
+    @indirect fn emit(fp: u64, obj: u64, data: u64, keys: u32, pt: u64, effect: u64) -> i32
+    fn init(reserved: u64) -> i32 = "OleInitialize"
+    fn end() = "OleUninitialize"
+    fn hook(hwnd: u64, obj: u64) -> i32 = "RegisterDragDrop"
+    fn unhook(hwnd: u64) -> i32 = "RevokeDragDrop"
+    fn cache(@ptr key: [u16]) -> u32 = "RegisterClipboardFormatW"
+    fn alloc(flags: u32, len: u64) -> u64 = "GlobalAlloc"
+    fn free(addr: u64) -> u64 = "GlobalFree"
+    fn size(h: u64) -> u64 = "GlobalSize"
+    fn lock(h: u64) -> u64 = "GlobalLock"
+    fn unlock(h: u64) -> i32 = "GlobalUnlock"
+    fn release(mut m: Medium) = "ReleaseStgMedium"
+    fn wake(hwnd: u64, id: u32, wp: u64, lp: u64) -> i32 = "PostMessageW"
+    @indirect fn fetch(fp: u64, data: u64, fmt: Format, mut out: Medium) -> i32
+    @indirect fn query(fp: u64, data: u64, fmt: Format) -> i32
+    @c_symbol("leaf_Query") fn qi() -> std.ffi.CFn<u64>
+    @c_symbol("leaf_AddRef") fn add() -> std.ffi.CFn<u64>
+    @c_symbol("leaf_Release") fn sub() -> std.ffi.CFn<u64>
+    @c_symbol("leaf_Enter") fn enter() -> std.ffi.CFn<u64>
+    @c_symbol("leaf_Over") fn over() -> std.ffi.CFn<u64>
+    @c_symbol("leaf_Leave") fn leave() -> std.ffi.CFn<u64>
+    @c_symbol("leaf_Drop") fn drop_cb() -> std.ffi.CFn<u64>
+}
+priv fn word(p: u64, index: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u64>(p).read_at(index)
+}
+priv fn put(p: u64, index: u64, value: u64) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<u64>(p).write_at(index, value)
+}
+priv fn dword(base: u64,offset: u64) -> u32 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u32>(base+offset).read()
+}
+priv fn c_name(s: str) -> Vec<u8> {
+    let b = s.clone().into_bytes()
+    b.push_byte(0)
+    b.into_vec()
+}

@@ -224,6 +224,7 @@ priv fn open_records(mut s: State,index: u64) needs { std.sys.Fs,std.sys.Env } {
     if !s.books.ready {
         let path = index_file(folder(),s.books.view.generation)
         let .Ok { value: data } = (try record_shelf(path)) else { s.status = "Индекс недоступен. Обновите папку."; return }
+        apply_record_titles(mut data,folder())
         data.sort_by_key { row =>
             let key = std.text.lower(row.parent)
             key.push("\n")
@@ -263,6 +264,7 @@ priv fn read_record(mut s: State,index: u64) needs { std.sys.Fs,std.sys.Env } {
         let (title,article) = row
         if title == s.books.rows[index].label {
             let .Ok { value: doc } = (try document_card(mut db,s.books.rows[index].id)) else { s.status = tx(s.english,"Не удалось прочитать запись","Could not read record"); return }
+            doc.title = s.books.rows[index].card.title.clone()
             s.books.doc = move doc
             s.books.opened = index
             s.books.article = record_article(s.books.rows[index].path,article)

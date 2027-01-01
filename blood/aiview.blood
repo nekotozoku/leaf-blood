@@ -7,6 +7,7 @@ priv struct AiPanel {
     choosing: bool = false
     model: str = ""
     has_key: bool = false
+    key_mask: str = ""
     preview: bool = false
     blocked: bool = false
     roots: Vec<str> = []
@@ -18,7 +19,9 @@ priv fn go_setup(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Process,st
     let view = reference_index(base)
     let roots = if view.edition >= 2 { view.settings.roots.clone() } else { [] }
     let retry = std.num.parse_i64(std.sys.Fs.read_text("$base/go-cooldown") ?? "") ?? 0
-    s.ai = AiPanel { model: go_model(),roots,grants: go_load(base),has_key: go_pipe("status") == "ok",blocked: retry > std.sys.Clock.wall().ns }
+    let has_key = go_pipe("status") == "ok"
+    let key_mask = if has_key { go_pipe("mask") } else { "" }
+    s.ai = AiPanel { model: go_model(),roots,grants: go_load(base),has_key,key_mask,blocked: retry > std.sys.Clock.wall().ns }
 }
 
 priv fn ai_action(mut s: State,what: AiAction) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,ui.WindowHost } {
@@ -113,6 +116,7 @@ priv fn ai_settings(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
             v.col("model",ui.Box { w: .Fill,gap: 4.0 }) { mut v =>
                 v.text("chosen",a.model,ink)
                 v.text("state",label,dim)
+                if a.has_key && !a.key_mask.is_empty() { v.text("key",tx(en,"Ключ: ${a.key_mask}","Key: ${a.key_mask}"),dim) }
             }
             v.button_styled("models",if a.choosing { tx(en,"Свернуть","Collapse") } else { tx(en,"Модель","Model") },normal,ai_button(.Models))
             if a.has_key { v.button_styled("remove",tx(en,"Удалить ключ","Delete key"),normal,ai_button(.Remove)) }

@@ -3,6 +3,9 @@ namespace leaf
 priv fn use_picked(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
     if (s.page is .Knowledge || (s.page is .Settings && s.settings_section == 3)) && !s.books.path.is_empty() && !s.picker.opened { book_action(mut s,.Append,0) }
     else if s.page is .Import && !s.source.is_empty() && !s.picker.opened { start_scan(mut s,s.import_kind == 3) }
+    else if s.page is .Vault && enabled(s.settings_bar.values,12) && !s.vault.import_path.is_empty() && !s.picker.opened {
+        vault_open_import_path(mut s,s.vault.import_path.clone())
+    }
 }
 
 priv fn source_card(mut v: ui.View<Msg>,s: State,id: u64,ink: ui.StyleId,dim: ui.StyleId,frame: ui.StyleId) {

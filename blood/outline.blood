@@ -1,10 +1,5 @@
 namespace leaf
 
-priv fn clip(s: str, limit: u64) -> str {
-    if s.len() <= limit { return s.clone() }
-    let end = std.text.floor_char_boundary(s,limit)
-    s[0..end].clone()
-}
 
 priv fn local_outline(raw: str) -> str {
     let todo = ""

@@ -2,11 +2,13 @@ namespace leaf
 
 // Keep the OLE window and its hit area fixed. Moving or clipping that window
 // under the pointer would cause DragLeave and immediately cancel the drop.
+@derive(Copy)
 priv struct InkDrop {
     x: i32 = 0
     start: u64 = 0
     finish: u64 = 0
     landed: bool = false
+    secret: bool = false
 }
 
 priv fn ink_width(width: i32) -> i32 {
@@ -41,10 +43,10 @@ priv fn ink_pool(dc: u64,width: i32,h: Hover,now: u64) needs { Win,Desk } {
     let wave = if h.motion { ((now/42)%120).to_i32() } else { 0 }
     let left = (target-spread)*fold/100
     let right = width-(width-target-spread)*fold/100
-    let dark = Win.brush(bgr(0x57121e))
-    let red = Win.brush(bgr(blood_red()))
-    let mid = Win.brush(bgr(0x982c40))
-    let glint = Win.brush(bgr(0xe86a79))
+    let dark = Win.brush(bgr(if h.ink.secret { 0x10284c } else { 0x57121e }))
+    let red = Win.brush(bgr(if h.ink.secret { 0x2563eb } else { blood_red() }))
+    let mid = Win.brush(bgr(if h.ink.secret { 0x1d4ed8 } else { 0x982c40 }))
+    let glint = Win.brush(bgr(if h.ink.secret { 0x93c5fd } else { 0xe86a79 }))
     defer { let _ = Win.delete(dark); let _ = Win.delete(red); let _ = Win.delete(mid); let _ = Win.delete(glint) }
     let x = 5
     while x < width-5 {

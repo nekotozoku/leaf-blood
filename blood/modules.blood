@@ -2,7 +2,7 @@ namespace leaf
 
 // Stable section numbers double as bits. Missing bits keep old profiles enabled.
 priv fn module_section(id: u64) -> bool {
-    id == 3 || id == 5 || (id >= 7 && id <= 11)
+    id == 3 || id == 5 || (id >= 7 && id <= 12)
 }
 
 priv fn enabled(o: DeskOptions,id: u64) -> bool {
@@ -24,12 +24,13 @@ priv fn allowed_page(o: DeskOptions,p: Page) -> bool {
         .Library | .Pins | .Add | .Import => enabled(o,3)
         .Note | .Calendar | .History => enabled(o,8)
         .Knowledge => enabled(o,9)
+        .Vault => enabled(o,12)
         _ => true
     }
 }
 
 priv fn landing(o: DeskOptions) -> Page {
-    if enabled(o,3) { .Library } else if enabled(o,8) { .Note } else if enabled(o,9) { .Knowledge } else { .Settings }
+    if enabled(o,3) { .Library } else if enabled(o,8) { .Note } else if enabled(o,9) { .Knowledge } else if enabled(o,12) { .Vault } else { .Settings }
 }
 
 priv fn allowed_mode(o: DeskOptions,m: str) -> bool {
@@ -37,6 +38,7 @@ priv fn allowed_mode(o: DeskOptions,m: str) -> bool {
     if m == "--screenshot" || m == "--screenshot-display" { return enabled(o,10) }
     if m == "--quick" || m == "--note" || m == "--calendar" || m == "--history" { return enabled(o,8) }
     if m == "--records" || m.starts_with("--reference-job=") { return enabled(o,9) }
+    if m == "--vault" { return enabled(o,12) }
     if m == "--check-library" || m == "--sidebar-counts" || m == "--tidy-library" || m == "--search" || m == "--pins" || m == "--library" || m == "--add" || m == "--import" || m.starts_with("--scan-") || m.starts_with("--bookmark=") || m.starts_with("--edit-") || m.starts_with("--inspect-site=") || m.starts_with("--refresh-site=") { return enabled(o,3) }
     true
 }
@@ -49,13 +51,14 @@ priv fn module_hint(en: bool,id: u64) -> str {
         8 => tx(en,"Ежедневные записи и быстрая заметка.","Daily entries and quick notes.")
         9 => tx(en,"Наблюдение за папками, индексация и поиск по файлам.","Folder monitoring, indexing and document search.")
         10 => tx(en,"Захват области или экрана с копированием в буфер.","Capture a region or screen to the clipboard.")
+        12 => tx(en,"Зашифрованные записи хранятся на устройстве.","Encrypted items stay on this device.")
         _ => tx(en,"Глобальные сочетания Windows и переключение раскладки.","Windows-wide shortcuts and input switching.")
     }
 }
 
 priv fn module_group(id: u64) -> u64 { if id == 8 || id == 9 { 3 } else { id } }
 
-priv fn change_module(mut s: State,id: u64) needs { Desk,Win,std.sys.Fs,std.sys.Env,std.sys.Process } {
+priv fn change_module(mut s: State,id: u64) needs { Desk,Win,ui.WindowHost,std.sys.Fs,std.sys.Env,std.sys.Process } {
     if !(s.page is .Settings) || !module_section(id) || s.settings_section != module_group(id) { return }
     let disk = desk_options()
     if disk != s.settings_bar.original { s.settings_bar.message = tx(s.english,"Настройки изменились. Заново откройте раздел.","Settings changed. Reopen this section."); return }
@@ -65,6 +68,7 @@ priv fn change_module(mut s: State,id: u64) needs { Desk,Win,std.sys.Fs,std.sys.
     s.settings_bar.original.disabled = disk.disabled
     s.settings_bar.message = ""
     if id == 9 && !enabled(disk,9) { stop_book(mut s.books); s.books = BookUI {} }
+    if id == 12 && !enabled(disk,12) { clear_vault_clipboard(mut s); lock_secret_vault(mut s.vault) }
     if id == 3 && enabled(disk,3) {
         let base = folder()
         if !base.is_empty() {
@@ -79,6 +83,14 @@ priv fn change_module(mut s: State,id: u64) needs { Desk,Win,std.sys.Fs,std.sys.
         s.offer = ""
         s.pending = []
     }
+    if !(std.os.target() is .Windows) {
+        // macOS keeps live options in the rail: sync both preference copies
+        // from disk and never touch the Windows-only bar window messaging.
+        s.settings_bar.original = disk
+        s.settings_bar.values = disk
+        s.rail.apps.options.disabled = disk.disabled
+        return
+    }
     let hwnd = Win.find(0,wide("Leaf Blood Bar"))
     if hwnd != 0 { let _ = Win.post(hwnd,0x8063,0,0) }
     else if enabled(disk,id) {
@@ -89,7 +101,7 @@ priv fn change_module(mut s: State,id: u64) needs { Desk,Win,std.sys.Fs,std.sys.
 
 test "individual module switches preserve preferences and separate background duties" {
     let raw = DeskOptions { launcher: true }
-    for id in [3u64,5,7,8,9,10,11] {
+    for id in [3u64,5,7,8,9,10,11,12] {
         let o = runtime_options(DeskOptions { disabled: 1u32 << id.to_u32(),..raw })
         assert !enabled(o,id) && allowed_page(o,landing(o))
         assert o.caps == (id != 11)
@@ -99,6 +111,7 @@ test "individual module switches preserve preferences and separate background du
         assert allowed_mode(o,"--check-library") == (id != 3)
         assert allowed_mode(o,"--quick") == (id != 8)
         assert allowed_mode(o,"--screenshot") == (id != 10)
+        assert allowed_mode(o,"--vault") == (id != 12)
     }
-    assert landing(DeskOptions { disabled: 4095 }) is .Settings
+    assert landing(DeskOptions { disabled: 8191 }) is .Settings
 }

@@ -22,6 +22,9 @@ priv fn exercise_references(path: str,root: str,amount: u64) needs { std.sys.Fs,
         }
     }
     let sample = Library { note: "Keep" }
+    let local = "$root/Private"
+    if !save_record_title(local,"$root/Geology.md","Первое название") ||
+       !save_record_title(local,"$root/Geology.md","Моя геология") { fail bsqlite.Error.Io }
     if indexed.len() != amount+2 || !record_publish(mut sample,indexed,Set.new<str>()) || !record_publish(mut sample,indexed,Set.new<str>()) { fail bsqlite.Error.Corrupt }
     if sample.note != "Keep" || !sample.notes.is_empty() || sample.links.len() != 1 || sample.links[0].pinned || sample.links[0].origins.len() != 2 { fail bsqlite.Error.Corrupt }
     let unchanged = ReferencePlan { settings: source.clone() }
@@ -40,6 +43,14 @@ priv fn exercise_references(path: str,root: str,amount: u64) needs { std.sys.Fs,
        (try std.sys.Fs.remove("$root/Flowers.md")).is_err() { fail bsqlite.Error.Io }
     let two = ReferencePlan { settings: source.clone() }
     build_references(path,mut two,false)?
+    let rebuilt = record_shelf(path)?
+    apply_record_titles(mut rebuilt,local)
+    let renamed = false
+    for row in rebuilt {
+        if row.path == "$root/Geology.md" { renamed = row.named && row.card.title == "Моя геология" }
+        else if row.named { fail bsqlite.Error.Corrupt }
+    }
+    if !renamed { fail bsqlite.Error.Corrupt }
     if two.stats.added != 1 || two.stats.removed != 1 || two.stats.reused != amount { fail bsqlite.Error.Transaction }
     mut_hits.clear()
     find_references(path,"бальзам",mut mut_hits)?
@@ -75,7 +86,7 @@ priv fn check_references(large: bool) -> u8 needs { std.sys.Env,std.sys.Fs,std.s
         return 66
     }
     for i in 0..n { if (try std.sys.Fs.remove("$root/note-$i.md")).is_err() { return 67 } }
-    for file in ["$root/Private/Excluded.md","$root/Geology.md",path.clone()] {
+    for file in ["$root/Private/Excluded.md","$root/Private/record-titles.json","$root/Private/write.lock","$root/Geology.md",path.clone()] {
         if (try std.sys.Fs.remove(file)).is_err() { return 68 }
     }
     0

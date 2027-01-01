@@ -129,21 +129,27 @@ priv fn go_decode(raw: str,items: Vec<GoFragment>,count: u64) -> Vec<str> fails 
 
 // The worker owns this bounded request. Neither credentials nor fragments
 // appear in the command line, settings, job files, stderr or a debug log.
-priv fn go_request(payload: str,key: str) -> str needs { std.sys.Process,std.sys.Env } {
-    if !go_key_valid(key) || payload.is_empty() || payload.len() > 32768 { return "" }
+priv fn go_request_with(payload: str,key: str,timeout_secs: u64,max_bytes: u64) -> str needs { std.sys.Process,std.sys.Env } {
+    if !go_key_valid(key) || payload.is_empty() || payload.len() > 9000000 { return "" }
     let binary = system_curl()
     if binary.is_empty() { return "" }
     let body = payload.replace("\\","\\\\").replace("\"","\\\"")
     // Each Leaf operation is an independent single-turn conversation.
     let session = std.perf.now_ns()
-    let config = "user-agent = \"LeafBlood/0.9.22\"\nheader = \"x-opencode-session: leaf-$session\"\nheader = \"Authorization: Bearer $key\"\nheader = \"Content-Type: application/json\"\ndata-binary = \"$body\"\n"
+    let config = "user-agent = \"LeafBlood/0.9.24\"\nheader = \"x-opencode-session: leaf-$session\"\nheader = \"Authorization: Bearer $key\"\nheader = \"Content-Type: application/json\"\ndata-binary = \"$body\"\n"
     let cmd = std.sys.command(binary)
-    cmd.timeout_ns = 26000000000
-    cmd.args = ["-q","--silent","--fail","--globoff","--proto","=https","--noproxy","*","--max-filesize","65536","--max-time","22","--connect-timeout","5","--config","-","--url","https://opencode.ai/inference/go/openai/v1/chat/completions"]
+    cmd.timeout_ns = (timeout_secs+5)*1000000000
+    let limit = "$max_bytes"
+    let max_time = "$timeout_secs"
+    cmd.args = ["-q","--silent","--fail","--globoff","--proto","=https","--noproxy","*","--max-filesize",limit,"--max-time",max_time,"--connect-timeout","5","--config","-","--url","https://opencode.ai/inference/go/openai/v1/chat/completions"]
     let .Some(child) = pipe_config(cmd,config) else { return "" }
     let result = child.close() catch { std.sys.IoError { .. } => return "" }
-    if result.timed_out || !(result.status is .Code { code: 0 }) || result.stdout.len() > 65536 { return "" }
+    if result.timed_out || !(result.status is .Code { code: 0 }) || result.stdout.len() > max_bytes { return "" }
     result.stdout
+}
+
+priv fn go_request(payload: str,key: str) -> str needs { std.sys.Process,std.sys.Env } {
+    go_request_with(payload,key,22,65536)
 }
 
 priv fn records_topics(paths: Vec<str>,titles: Vec<str>,excerpts: Vec<str>) -> Vec<str> needs { std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Process } {

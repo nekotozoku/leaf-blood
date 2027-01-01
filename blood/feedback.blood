@@ -2,6 +2,7 @@ namespace leaf
 
 // Read the committed hover target after routing. A single delayed message
 // checks the generation, so moving to another control cancels the old tip.
+@derive(Copy)
 priv struct HintGate {
     hot: ui.Id = ui.Id.none()
     seq: u64 = 0
@@ -69,7 +70,7 @@ priv fn workspace_hint(mut v: ui.View<Msg>,s: State) -> str {
             .Trash { index } => if index < s.data.links.len() && front_visible(s.data.links[index]) { tx(en,"Переместить в корзину","Move to trash") } else { tx(en,"Вернуть в библиотеку","Restore to library") }
             .Section { what: .Begin { id } } => if id == 0 { tx(en,"Создать раздел закладок","Create bookmark section") } else { tx(en,"Переименовать или удалить раздел","Rename or delete section") }
             .SetBar { item } => match item {
-                1003 | 1005 | 1007 | 1008 | 1009 | 1010 | 1011 => if enabled(s.settings_bar.values,(item-1000).to_u64()) { tx(en,"Остановить модуль и сохранить его настройки","Stop this module and keep its settings") } else { tx(en,"Запустить модуль с сохранёнными настройками","Start this module with its saved settings") }
+                1003 | 1005 | 1007 | 1008 | 1009 | 1010 | 1011 | 1012 => if enabled(s.settings_bar.values,(item-1000).to_u64()) { tx(en,"Остановить модуль и сохранить его настройки","Stop this module and keep its settings") } else { tx(en,"Запустить модуль с сохранёнными настройками","Start this module with its saved settings") }
                 300 => tx(en,"Учитывать недавние запуски в выдаче и на главном экране","Use recent launches on the home screen and in search ranking")
                 301 => tx(en,"Проверять запрос в русской и английской раскладках","Search using both Russian and English keyboard layouts")
                 302 => tx(en,"Например, ntp найдёт Notepad","For example, ntp finds Notepad")

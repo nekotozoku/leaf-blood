@@ -4,6 +4,19 @@ priv fn valid_external(url: str) -> bool {
     !url.is_empty() && address(url) == url
 }
 
+// Shared safe opener for user-facing links: normalize bare hosts to https,
+// validate through the same rules as bookmark addresses, then hand the URL to
+// the system browser. No other scheme ever reaches the shell.
+priv fn open_default_web(raw: str) -> bool needs { Win,std.sys.Process } {
+    let t = raw.trim()
+    if t.is_empty() { return false }
+    let candidate = if t.contains("://") { t.clone() } else { "https://$t" }
+    let url = address(candidate)
+    if url.is_empty() { return false }
+    if std.os.target() is .Windows { return Win.shell(0,0,wide(url),0,0,1) > 32 }
+    open_default_mac(url)
+}
+
 priv fn open_default_mac(url: str) -> bool needs { std.sys.Process } {
     if !valid_external(url) || !(std.os.target() is .MacOs) { return false }
     let command = std.sys.command("/usr/bin/open")

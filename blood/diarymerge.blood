@@ -1,0 +1,310 @@
+namespace leaf
+
+@derive(Eq)
+pub enum DiaryAct {
+    ToggleSelect
+    SelectDay { date: str }
+    CancelSelect
+    Merge
+    Cancel
+    Tick
+}
+
+@derive(std.Json)
+priv struct DiaryMergeSource {
+    date: str = ""
+    text: str = ""
+}
+
+priv struct DiaryMergeJob {
+    // 0 idle, 2 in flight, 3 ready, 4 failed, 5 key required
+    phase: u64 = 0
+    revision: u64 = 0
+    dates: Vec<str> = []
+    payload: str = ""
+    nonce: u64 = 0
+    result_path: str = ""
+    submitted: bool = false
+    started: u64 = 0
+}
+
+priv fn diary_msg(move what: DiaryAct) -> Msg { .DiaryMerge { what } }
+
+priv fn diary_merge_limit() -> u64 { 4000000 }
+
+priv fn diary_selected(s: State,date: str) -> bool {
+    diary_date_in(s.diary_sel,date)
+}
+
+priv fn diary_date_in(dates: Vec<str>,date: str) -> bool {
+    dates.contains(date)
+}
+
+priv fn diary_reset_choice(mut s: State) needs { std.sys.Fs } {
+    s.diary_selecting = false
+    s.diary_sel = []
+    if s.diary_merge.phase != 0 {
+        diary_merge_clear_file(mut s)
+        s.diary_merge = DiaryMergeJob {}
+    }
+}
+
+priv fn diary_merge_target(lib: Library,dates: Vec<str>,today: str) -> str {
+    let occupied = for entry in lib.notes {
+        if entry.date == today && !diary_date_in(dates,entry.date) && (!entry.body.trim().is_empty() || framed(entry)) { break true }
+    } else { false }
+    if !occupied { return today.clone() }
+    let target = ""
+    for date in dates { if date > target { target = date.clone() } }
+    target
+}
+
+priv fn diary_merge_next(lib: Library,dates: Vec<str>,result: str,today: str) -> Option<Library> {
+    if dates.len() < 2 || result.trim().is_empty() { return .None }
+    let target = diary_merge_target(lib,dates,today)
+    if target.is_empty() { return .None }
+    let picked = Set.new<str>()
+    for date in dates { if !picked.insert(date.clone()) { return .None } }
+    let next = lib.clone()
+    next.notes.retain { day => day.date != target && !picked.contains(day.date) }
+    next.notes.push(Entry { date: target.clone(),body: result.clone() })
+    next.notes.sort_by_key { entry => entry.date.clone() }
+    .Some(move next)
+}
+
+priv fn diary_action(mut s: State,what: DiaryAct,mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,ui.WindowHost } {
+    let en = s.english
+    match what {
+        .ToggleSelect => {
+            if s.diary_merge.phase == 2 { return }
+            s.diary_selecting = !s.diary_selecting
+            if !s.diary_selecting { s.diary_sel = [] }
+            s.status = ""
+        }
+        .CancelSelect => {
+            if s.diary_merge.phase == 2 { return }
+            s.diary_selecting = false
+            s.diary_sel = []
+            s.status = ""
+        }
+        .SelectDay { date } => {
+            if !s.diary_selecting || s.diary_merge.phase == 2 { return }
+            if diary_selected(s,date) {
+                let kept: Vec<str> = []
+                for picked in s.diary_sel { if picked != date { kept.push(picked.clone()) } }
+                s.diary_sel = move kept
+                s.status = ""
+                return
+            }
+            s.diary_sel.push(date.clone())
+            s.status = ""
+        }
+        .Merge => {
+            if s.diary_merge.phase == 2 { return }
+            if s.diary_sel.len() < 2 {
+                if s.diary_sel.is_empty() && !s.diary_selecting {
+                    s.diary_selecting = true
+                    s.status = tx(en,"Отметьте записи для слияния","Mark entries to merge")
+                } else {
+                    s.status = tx(en,"Выберите минимум две записи","Select at least two entries")
+                }
+                return
+            }
+            let picked = Set.new<str>()
+            for day in s.diary_sel { let _ = picked.insert(day.clone()) }
+            let sources: Vec<DiaryMergeSource> = []
+            let dates: Vec<str> = []
+            for i in 0..s.data.notes.len() {
+                let date = s.data.notes[i].date
+                if !picked.contains(date) { continue }
+                let text = s.data.notes[i].body
+                if text.trim().is_empty() { continue }
+                sources.push(DiaryMergeSource { date: date.clone(),text: text.clone() })
+                dates.push(date.clone())
+            }
+            if sources.len() < 2 {
+                s.status = tx(en,"Выберите минимум две непустые записи","Select at least two non-empty entries")
+                return
+            }
+            sources.sort_by_key { item => item.date.clone() }
+            let payload = std.json.encode(sources)
+            if payload.len() > diary_merge_limit() {
+                s.status = tx(en,"Слишком много текста. Выберите меньше записей.","Too much text. Select fewer entries.")
+                return
+            }
+            let base = folder()
+            if base.is_empty() {
+                s.status = tx(en,"Нет доступа к профилю","No profile access")
+                return
+            }
+            let nonce = std.perf.now_ns()
+            let result_path = "$base/merge-$nonce.tmp"
+            s.diary_merge = DiaryMergeJob { phase: 2,revision: s.data.revision,dates: move dates,payload: move payload,nonce,result_path }
+            s.status = tx(en,"Объединяю записи через OpenCode Go…","Merging entries through OpenCode Go…")
+        }
+        .Cancel => {
+            if s.diary_merge.phase == 2 {
+                s.status = tx(en,"Слияние отменено","Merge cancelled")
+            }
+            diary_merge_clear_file(mut s)
+            s.diary_merge = DiaryMergeJob {}
+        }
+        .Tick => {
+            if s.diary_merge.phase == 3 {
+                diary_merge_finish(mut s)
+            } else if s.diary_merge.phase == 4 {
+                diary_merge_clear_file(mut s)
+                s.status = tx(en,"Не удалось объединить записи. Проверьте сеть и ключ OpenCode Go.","Could not merge entries. Check the network and OpenCode Go key.")
+                s.diary_merge = DiaryMergeJob {}
+            } else if s.diary_merge.phase == 5 {
+                diary_merge_clear_file(mut s)
+                s.status = tx(en,"Добавьте ключ OpenCode Go в настройках","Add your OpenCode Go key in settings")
+                s.diary_merge = DiaryMergeJob {}
+            }
+        }
+    }
+}
+
+priv fn diary_merge_clear_file(mut s: State) needs { std.sys.Fs } {
+    let path = s.diary_merge.result_path
+    if !path.is_empty() { let _removed = try std.sys.Fs.remove(path) }
+}
+
+priv fn merge_result_content(raw: str) -> str fails { std.json.Bad } {
+    let choice = std.json.Cursor.new(raw).field("choices")?.index(0)?
+    if choice.field("finish_reason")?.as_str()? != "stop" { return "" }
+    let content = choice.field("message")?.field("content")?.as_str()?.trim()
+    if content.is_empty() || content.len() > 400000 || valid_text(content) != content { return "" }
+    content.clone()
+}
+
+priv fn pump_diary_merge(mut job: DiaryMergeJob,move active: Option<std.sys.IoChild>) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    if job.phase != 2 { finish_transport(move active); return .None }
+    match move active {
+        .None => {
+            if job.submitted { job.phase = 4; return .None }
+            let exe = std.sys.Process.self_path() ?? ""
+            if exe.is_empty() { job.phase = 4; return .None }
+            let cmd = std.sys.command(exe)
+            cmd.args = ["--go-credentials"]
+            cmd.timeout_ns = 620000000000
+            job.submitted = true
+            job.started = std.perf.now_ns()
+            let body = job.payload.clone()
+            job.payload = ""
+            let nonce = job.nonce
+            pipe_config(cmd,"merge $nonce $body")
+        }
+        .Some(process) => {
+            let child = move process
+            job.phase = 4
+            if std.perf.now_ns()-job.started > 610000000000 { child.abort(); return .None }
+            let done = child.wait_within(1000000) catch { std.sys.IoError { .. } => { child.abort(); return .None } }
+            if done is .None { job.phase = 2; return .Some(move child) }
+            let reply = child.close() catch { std.sys.IoError { .. } => return .None }
+            if reply.status is .Code { code: 14 } { job.phase = 5; return .None }
+            if !reply.timed_out && reply.status is .Code { code: 0 } { job.phase = 3 }
+            .None
+        }
+    }
+}
+
+priv fn diary_merge_finish(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    let en = s.english
+    let dates = s.diary_merge.dates.clone()
+    let path = s.diary_merge.result_path.clone()
+    let raw = if path.is_empty() { "" } else { std.sys.Fs.read_text(path) ?? "" }
+    diary_merge_clear_file(mut s)
+    let result = merge_result_content(raw) ?? ""
+    let revision = s.diary_merge.revision
+    if result.is_empty() {
+        s.status = tx(en,"Ответ ИИ пустой или неполный. Исходные записи сохранены.","The AI response was empty or incomplete. Original entries were kept.")
+        s.diary_merge = DiaryMergeJob {}
+        return
+    }
+    if s.dirty || s.data.revision != revision || dates.len() < 2 {
+        s.status = tx(en,"Записи изменились. Слияние не применено.","Entries changed. The merge was not applied.")
+        s.diary_merge = DiaryMergeJob {}
+        return
+    }
+    // A large bookmark library keeps only a compact catalog in memory, and
+    // whole-library commits are intentionally rejected in that mode. Load
+    // the complete matching revision before writing the merged diary entry.
+    if !materialize(mut s) {
+        s.diary_merge = DiaryMergeJob {}
+        return
+    }
+    let today = today()
+    let next = diary_merge_next(s.data,dates,result,today)
+    let .Some(next_lib) = next else {
+        s.status = tx(en,"Не удалось подготовить объединённую запись","Could not prepare the merged entry")
+        s.diary_merge = DiaryMergeJob {}
+        return
+    }
+    let target = diary_merge_target(s.data,dates,today)
+    let count = dates.len()
+    let base = folder()
+    if !base.is_empty() {
+        let history = load_diary_activity(base)
+        if update_diary_activity(mut history,s.data.notes) { save_diary_activity(base,history) }
+    }
+    let saved = commit_as(mut s, move next_lib, tx(en,"Записи объединены","Entries merged"), .Save)
+    s.diary_merge = DiaryMergeJob {}
+    if !saved { return }
+    let message = tx(en,"Объединено записей: $count. Исходные записи сохранены в «Копиях и черновиках».","Merged entries: $count. Original entries are kept in Backups and drafts.")
+    s.diary_selecting = false
+    s.diary_sel = []
+    s.journal_rev = std.u64.MAX
+    s.time_revision = std.u64.MAX
+    s.feed_epoch += 1
+    s.flow = Flow {}
+    s.note_cursor = 0
+    s.diary_query = ""
+    if s.page is .Note {
+        s.show_feed = false
+        s.editing_entry = true
+        s.date = target.clone()
+        s.now = today.clone()
+        s.follow_day = target == today
+        let body = daily(s.data,target)
+        load_day_text(mut s,move body,true)
+    }
+    s.status = message
+}
+
+test "diary merge rejects duplicate dates and preserves an annotated day" {
+    let lib = Library { notes: [
+        Entry { date: "2026-01-01",body: "one" },
+        Entry { date: "2026-01-02",body: "two" },
+        Entry { date: "2026-01-03",body: "",frame: DayFrame { prefix: "metadata" } }
+    ] }
+    assert diary_merge_next(lib,["2026-01-01","2026-01-01"],"merged","2026-01-03") is .None
+    assert diary_merge_target(lib,["2026-01-01","2026-01-02"],"2026-01-03") == "2026-01-02"
+}
+
+test "diary merge creates one new entry and removes selected old entries" {
+    let lib = Library { notes: [
+        Entry { date: "2026-01-01",body: "one" },
+        Entry { date: "2026-01-02",body: "two" },
+        Entry { date: "2026-01-03",body: "keep" }
+    ] }
+    let .Some(next) = diary_merge_next(lib,["2026-01-01","2026-01-02"],"# Итог\nТекст","2026-02-01") else { assert false; return }
+    assert next.notes.len() == 2
+    assert daily(next,"2026-02-01") == "# Итог\nТекст"
+    assert daily(next,"2026-01-03") == "keep"
+    assert daily(next,"2026-01-01").is_empty()
+    assert daily(next,"2026-01-02").is_empty()
+}
+
+test "diary merge keeps an unselected today entry and uses the latest selected date" {
+    let lib = Library { notes: [
+        Entry { date: "2026-01-01",body: "one" },
+        Entry { date: "2026-01-02",body: "two" },
+        Entry { date: "2026-02-01",body: "today" }
+    ] }
+    let .Some(next) = diary_merge_next(lib,["2026-01-01","2026-01-02"],"merged","2026-02-01") else { assert false; return }
+    assert daily(next,"2026-02-01") == "today"
+    assert daily(next,"2026-01-02") == "merged"
+    assert daily(next,"2026-01-01").is_empty()
+    assert next.notes.len() == 2
+}

@@ -7,6 +7,10 @@ priv fn side_width(width: f32) -> f32 {
 priv fn workspace_width(width: f32) -> f32 { std.num.max(260.0,width-side_width(width)-1.0) }
 
 priv fn side_link(mut v: ui.View<Msg>,s: State,id: u64,title: str,icon: u64,on: bool,move msg: Msg) {
+    counted_link(mut v,s,id,title,icon,on,"",move msg)
+}
+
+priv fn counted_link(mut v: ui.View<Msg>,s: State,id: u64,title: str,icon: u64,on: bool,caption: str,move msg: Msg) {
     let t = tints(s.data.theme)
     let emphasis = icon < 20
     let drop = s.moving.target != 0 && s.moving.target == id
@@ -21,7 +25,7 @@ priv fn side_link(mut v: ui.View<Msg>,s: State,id: u64,title: str,icon: u64,on: 
         hover_bg: .Some(color_of(if on { t.mark } else { t.hover })),
         pressed_bg: .Some(color_of(t.mark)),radius: 9.0,transition: fast_transition(use_motion(s))
     })
-    let counter = ""
+    let counter = caption.clone()
     if id >= 10 && id <= 15 && s.tally.revision == s.data.revision {
         let n = s.tally.totals[id-10]
         counter = "$n"
@@ -66,10 +70,10 @@ priv fn side_link(mut v: ui.View<Msg>,s: State,id: u64,title: str,icon: u64,on: 
     v.describe_click_label(title)
 }
 
-priv fn pref_ids() -> Vec<u64> { [1u64,5,7,3,10,11,6,2,4] }
+priv fn pref_ids() -> Vec<u64> { [1u64,5,7,3,12,10,11,6,2,4] }
 
 priv fn pref_names(english: bool) -> Vec<str> {
-    [tx(english,"Общие","General"),"Leaf Bar",tx(english,"Лаунчер","Launcher"),tx(english,"Библиотека","Library"),tx(english,"Скриншотер","Screenshots"),tx(english,"Горячие клавиши","Hotkeys"),"OpenCode Go",tx(english,"Обои","Wallpaper"),tx(english,"Устройства","Devices")]
+    [tx(english,"Общие","General"),"Leaf Bar",tx(english,"Лаунчер","Launcher"),tx(english,"Библиотека","Library"),"Vault",tx(english,"Скриншотер","Screenshots"),tx(english,"Горячие клавиши","Hotkeys"),"OpenCode Go",tx(english,"Обои","Wallpaper"),tx(english,"Устройства","Devices")]
 }
 
 // Five-bit rows for B L O D E I T N. The two I glyphs occupy three columns.
@@ -146,6 +150,7 @@ priv fn sidebar(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,nor
         if enabled(s.settings_bar.values,3) { side_link(mut v,s,0,tx(en,"Закладки","Bookmarks"),0,books || s.page is .Add,.Go { page: .Library }) }
         if enabled(s.settings_bar.values,8) { side_link(mut v,s,1,tx(en,"Дневник","Diary"),6,diary,.Go { page: .Note }) }
         if enabled(s.settings_bar.values,9) { side_link(mut v,s,2,tx(en,"Записи","Records"),2,s.page is .Knowledge,.Go { page: .Knowledge }) }
+        if enabled(s.settings_bar.values,12) { side_link(mut v,s,4,"Vault",14,s.page is .Vault,.Go { page: .Vault }) }
         side_link(mut v,s,3,tx(en,"Настройки","Settings"),10,prefs || s.page is .Import,.Go { page: .Settings })
         let phase = if use_motion(s) && s.wave_start != 0 { s.wave_ms.to_f32()/420.0 } else { 1.0 }
         let length = w-2.0*pad
@@ -197,6 +202,21 @@ priv fn sidebar(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId,nor
                             }
                         }
                     }
+                } else if s.page is .Vault {
+                    let (all,logins,secrets,favs) = vault_counts(s.vault.store)
+                    let counts = [all,logins,secrets,favs]
+                    let names = [tx(en,"Все записи","All items"),tx(en,"Логины","Logins"),tx(en,"Секреты","Secrets"),tx(en,"Избранное","Favorites")]
+                    for i in 0..4 {
+                        let tab = i.to_u32()
+                        let n = counts[i]
+                        let text = if vault_is_unlocked(s.vault) { "$n" } else { "" }
+                        counted_link(mut v,s,50+i,names[i],20,!(s.vault.view is .Import) && s.vault.filter == tab,text,vault_msg(.Filter { tab }))
+                    }
+                    side_link(mut v,s,54,tx(en,"Импорт","Import"),20,s.vault.view is .Import,vault_msg(.OpenImport))
+                    if vault_is_unlocked(s.vault) && s.vault.mode == "password" {
+                        side_link(mut v,s,56,tx(en,"Заблокировать","Lock"),14,false,vault_msg(.Lock))
+                    }
+                    side_link(mut v,s,55,tx(en,"Настройки Vault","Vault settings"),20,false,.Pref { section: 12 })
                 }
             }
         }

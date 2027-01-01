@@ -20,7 +20,7 @@ priv fn prefs_screen(mut v: ui.View<Msg>,s: State,heading: ui.StyleId,ink: ui.St
         let name = for i in 0..ids.len() { if group == ids[i] { break names[i].clone() } } else { "" }
         let en = s.english
         let options = s.settings_bar.values
-        if group != 3 && module_section(group) && std.os.target() is .Windows {
+        if group != 3 && module_section(group) && (std.os.target() is .Windows || group == 12) {
             let on = enabled(options,group)
             v.row("module",ui.Box { gap: 12.0,align: .Center }) { mut v =>
                 v.text_box("header",name,.Fill,.Fixed(36.0),heading)
@@ -28,11 +28,12 @@ priv fn prefs_screen(mut v: ui.View<Msg>,s: State,heading: ui.StyleId,ink: ui.St
                     option_switch(mut v,1000+group.to_u32(),if on { tx(en,"Включено","Enabled") } else { tx(en,"Выключено","Disabled") },on,ink,t,use_motion(s))
                 }
             }
-            if !on || group == 5 { site_lines(mut v,module_hint(en,group),workspace_width(v.width())-66.0,dim,14.0) }
+            if !on || group == 5 || group == 12 { site_lines(mut v,module_hint(en,group),workspace_width(v.width())-66.0,dim,14.0) }
             if !s.settings_bar.message.is_empty() && group != 5 { v.text("status",notice(en,s.settings_bar.message),dim) }
             if !on { return }
         } else { v.text("header",name,heading) }
         if group == 6 { ai_settings(mut v,s,ink,dim,normal,active,primary) }
+        else if group == 12 { draw_vault_settings(mut v,s,ink,dim,card,primary,normal) }
         else if group == 5 && std.os.target() is .Windows { desktop_preferences(mut v,s,ink,normal,active,primary) }
         else {
         let motion = enter_style(mut v,use_motion(s),0.16,4.0)
@@ -233,9 +234,10 @@ priv fn desktop_preferences(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,normal:
                 option_switch(mut v,890,label,s.shell_active,ink,t,animate)
                 let detail = if s.shell_busy { tx(en,"Дождитесь запуска панели","Waiting for the bar") }
                     else if s.shell_active {
-                        if s.shell_reduced { tx(en,"Службы приостановлены  ·  Для возврата нажмите Ctrl+Alt+F10","Services paused  ·  Press Ctrl+Alt+F10 to restore Windows") }
+                        let n = s.shell_paused
+                        if n > 0 { tx(en,"Остановлено $n из 4 служб  ·  Ctrl+Alt+F10 — вернуть Windows","$n of 4 services stopped  ·  Restore Windows with Ctrl+Alt+F10") }
                         else { tx(en,"Только оболочка  ·  Для возврата нажмите Ctrl+Alt+F10","Shell only  ·  Press Ctrl+Alt+F10 to restore Windows") }
-                    } else { tx(en,"Сразу заменяет Explorer. Для остановки служб потребуется UAC.","Replaces Explorer immediately. Pausing services requires UAC.") }
+                    } else { tx(en,"Заменяет Explorer. С правами администратора временно остановит до 4 служб.","Replaces Explorer. Admin approval temporarily stops up to 4 services.") }
                 v.text_box("modeHint",detail,.Fill,.Fixed(18.0),hint)
                 for section in 0..2 {
                     let start = if section == 0 { 0u64 } else { items }

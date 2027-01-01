@@ -65,7 +65,7 @@ priv fn record_list(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
     removal_prompt(mut v,s,normal,ink)
     // Keep the full scroll extent but build controls only near the viewport.
     let surface = list_surface(mut v,s,false)
-    let width = std.num.max(80.0,workspace_width(v.width())-308.0)
+    let width = std.num.max(80.0,workspace_width(v.width())-350.0)
     let key = v.scope_id().child("resultsList").bits
     let at = for p in s.panes { if p.key == key { break p.flow.at } } else { 0.0f32 }
     let offsets: Vec<f32> = [0.0f32]
@@ -98,8 +98,9 @@ priv fn record_list(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
             let summary = if !b.filter.trim().is_empty() { record_summary(b,row,s.data.compact) } else if s.data.compact { "" } else { brief_text(mut v,row.card.summary,std.num.min(520.0,width),2) }
             let height = offsets[j-b.start+1]-offsets[j-b.start]-12.0
             v.row_ix(i,ui.Box { h: .Fixed(height),align: .Center,style: surface,pad: ui.Insets.xy(11.0,if s.data.compact { 4.0 } else { 10.0 }),gap: 8.0 }) { mut v =>
-                shelf_entry(mut v,s,row.label,row.card.title,summary,row.parent,width,ink,0.0,.Book { what: .Read,index: i })
+                shelf_entry(mut v,s,row.label,width,ink,row.card.title,summary,row.parent,0.0,.Book { what: .Read,index: i },std.u64.MAX)
                 v.button_box("read",tx(s.english,"Открыть","Open"),.Fixed(80.0),.Fixed(36.0),plain,.Book { what: .Read,index: i })
+                bookmark_tool(mut v,s,"rename",6,tx(s.english,"Изменить название","Rename"),plain,.RenameTitle { index: i })
                 bookmark_tool(mut v,s,"trashFile",4,tx(s.english,"Удалить файл","Delete file"),plain,.RemoveEntry { op: .Source { index: i } })
             }
         }
@@ -136,8 +137,9 @@ priv fn knowledge_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.Styl
     else if b.opened < b.rows.len() {
         v.row("head",ui.Box { gap: 12.0,align: .Center }) { mut v =>
             v.button_styled("back",tx(s.english,"Назад","Back"),normal,.Book { what: .Back,index: 0 })
+            v.button_styled("rename",tx(s.english,"Изменить название","Rename"),normal,.RenameTitle { index: b.opened })
             let path = b.rows[b.opened].parent.clone()
-            v.col("title",ui.Box { w: .Fill }) { mut v => site_lines(mut v,path,workspace_width(v.width())-184.0,dim,13.0) }
+            v.col("title",ui.Box { w: .Fill }) { mut v => site_lines(mut v,path,workspace_width(v.width())-360.0,dim,13.0) }
         }
         reference_reader(mut v,s,ink,dim,normal,active,card)
     } else { record_list(mut v,s,ink,dim,normal,active) }

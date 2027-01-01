@@ -188,12 +188,11 @@ priv fn app_layout(q: str) -> str {
     let ru = "йцукенгшщзхъфывапролджэячсмитьбю"
     let out = ""
     for c in q.chars() {
-        let done = false
-        for i in 0..latin.len() {
-            if c == latin.byte(i).to_u32() { out.push(ru[i*2..i*2+2]); done = true; break }
+        let done = for i in 0..latin.len() {
+            if c == latin.byte(i).to_u32() { out.push(ru[i*2..i*2+2]); break true }
             let cp = (ru.byte(i*2).to_u32() & 31)*64+(ru.byte(i*2+1).to_u32() & 63)
-            if c == cp { out.push(latin[i..i+1]); done = true; break }
-        }
+            if c == cp { out.push(latin[i..i+1]); break true }
+        } else { false }
         if !done { out.push(" ") }
     }
     out

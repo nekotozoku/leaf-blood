@@ -13,10 +13,40 @@ pub struct ServiceStatus {
     hint: u32 = 0
 }
 
-priv fn shell_services() -> Vec<str> { ["InventorySvc","whesvc","DPS","StorSvc"] }
+// DPS may spend several seconds in STOP_PENDING. Request it last so that
+// the other services can stop independently.
+priv fn shell_services() -> Vec<str> { ["InventorySvc","whesvc","StorSvc","DPS"] }
 
 priv fn can_pause_service(s: ServiceStatus) -> bool {
     s.state == 4 && (s.controls & 1) != 0
+}
+
+priv fn confirmed_stop(requested: u64,index: u64,status: ServiceStatus) -> bool {
+    (requested & (1u64 << index)) != 0 && status.state == 1
+}
+
+// A guard can stay alive after Windows restarts a service. Query only the
+// services this bar asked to stop, and only while its settings are visible.
+priv fn stopped_services(owner: u64) -> u64 needs { Desk,Win } {
+    if owner == 0 { return 0 }
+    let bar = Win.find(0,wide("Leaf Blood Bar"))
+    if !native_owner(bar,owner) { return 0 }
+    let requested = Desk.property(bar,wide("Leaf.ServiceStops"))
+    if requested == 0 { return 0 }
+    let manager = Desk.services(0,0,1)
+    if manager == 0 { return 0 }
+    defer { let _ = Desk.service_close(manager) }
+    let names = shell_services()
+    let count = 0u64
+    let status = ServiceStatus {}
+    for i in 0..names.len() {
+        if (requested & (1u64 << i)) == 0 { continue }
+        let svc = Desk.service(manager,wide(names[i]),4)
+        if svc == 0 { continue }
+        if Desk.service_status(svc,mut status) != 0 && confirmed_stop(requested,i,status) { count += 1 }
+        let _ = Desk.service_close(svc)
+    }
+    count
 }
 
 priv fn service_running(handle: u64) -> bool needs { Desk,std.sys.Clock } {
@@ -75,13 +105,19 @@ priv fn guard_services() -> u8 needs { Desk,Win,std.sys.Env,std.sys.Process,std.
     let restore: Vec<u64> = []
     let labels: Vec<str> = []
     let status = ServiceStatus {}
-    for name in shell_services() {
+    let bar = Win.find(0,wide("Leaf Blood Bar"))
+    let names = shell_services()
+    let requested = 0u64
+    for i in 0..names.len() {
         if Desk.wait_event(process,0) != 258 || mode_owner() != pid { break }
+        let name = names[i]
         let svc = Desk.service(manager,wide(name),0x34)
         if svc == 0 { continue }
         if Desk.service_status(svc,mut status) != 0 && can_pause_service(status) && Desk.service_control(svc,1,mut status) != 0 {
             restore.push(svc)
             labels.push(name.clone())
+            requested = requested | (1u64 << i)
+            if native_owner(bar,pid) { let _ = Win.set_request(bar,wide("Leaf.ServiceStops"),requested) }
         } else { let _ = Desk.service_close(svc) }
     }
     if restore.is_empty() { return 0 }
@@ -105,8 +141,8 @@ priv fn auto_restart_off() -> bool needs { Desk } {
     Desk.reg_num(key.value,0,wide("AutoRestartShell"),16,0,mut value,mut size) == 0 && size.value == 4 && value.value == 0
 }
 
-priv fn empty_island(cls: str,r: Bounds) -> bool {
-    cls == "XamlExplorerHostIslandWindow_WASDK" && (r.left == r.right || r.top == r.bottom)
+priv fn empty_shell_surface(cls: str,r: Bounds) -> bool {
+    (cls == "XamlExplorerHostIslandWindow_WASDK" || cls == "DummyDWMListenerWindow") && (r.left == r.right || r.top == r.bottom)
 }
 
 // Explorer can keep its progress host hidden after the last transfer.
@@ -121,6 +157,7 @@ priv fn explorer_window_blocker(cls: str,visible: bool,exiting: bool) -> u8 {
 priv fn shell_blocker(pid: u64,exiting: bool) -> u8 needs { Desk,Win,TrayApi } {
     if Win.find(0,wide("Bookmark · Leaf")) != 0 { return 80 }
     if Desk.by_class(wide("CabinetWClass"),0) != 0 { return 81 }
+    if pid == 0 { return 0 }
     let w = Desk.top_window(0)
     for _n in 0..4096 {
         if w == 0 { return 0 }
@@ -133,7 +170,7 @@ priv fn shell_blocker(pid: u64,exiting: bool) -> u8 needs { Desk,Win,TrayApi } {
             if reason != 0 { return reason }
             if exiting && visible && !(cls == "Xaml_WindowedPopupClass" && Desk.hung(w) != 0) {
                 let bounds = Bounds {}
-                if Desk.rect(w,mut bounds) == 0 || !empty_island(cls,bounds) { return 84 }
+                if Desk.rect(w,mut bounds) == 0 || !empty_shell_surface(cls,bounds) { return 84 }
             }
         }
         w = Desk.relative(w,2)
@@ -154,7 +191,7 @@ priv fn mode_action(mut s: State,click: bool) needs { Desk,Win,std.sys.Fs,std.sy
     let busy = mode_lock("Local\\LeafBloodShellTrialV1")
     s.shell_active = owner != 0
     s.shell_busy = busy && owner == 0
-    s.shell_reduced = s.shell_active && mode_lock("Global\\LeafBloodMinimalTrialV1")
+    s.shell_paused = stopped_services(owner)
     if !click || s.shell_busy { return }
     let en = s.english
     if owner != 0 {
@@ -167,7 +204,7 @@ priv fn mode_action(mut s: State,click: bool) needs { Desk,Win,std.sys.Fs,std.sy
     if !auto_restart_off() { s.settings_bar.message = tx(en,"Включён автоперезапуск Explorer","Explorer auto-restart is enabled"); return }
     if Desk.by_class(wide("CabinetWClass"),0) != 0 { s.settings_bar.message = tx(en,"Закройте окна Проводника","Close Explorer folders"); return }
     let cmd = std.sys.command(std.sys.Process.self_path() ?? "")
-    cmd.args = ["--shell-mode"]
+    cmd.args = ["--shell-mode","--pause-services"]
     if !detached(cmd) { s.settings_bar.message = tx(en,"Не удалось запустить режим","Could not start the shell"); return }
     s.settings_bar.message = ""
     s.shell_busy = true
@@ -183,16 +220,26 @@ test "hidden progress only permits a graceful Explorer exit" {
     }
 }
 
-test "only a zero-area XAML island is safe to ignore on Explorer shutdown" {
-    assert empty_island("XamlExplorerHostIslandWindow_WASDK",Bounds {})
-    assert !empty_island("XamlExplorerHostIslandWindow_WASDK",Bounds { right: 1,bottom: 1 })
-    assert !empty_island("#32770",Bounds {})
-    assert !empty_island("CabinetWClass",Bounds {})
+test "only known zero-area shell surfaces are ignored on Explorer shutdown" {
+    assert empty_shell_surface("XamlExplorerHostIslandWindow_WASDK",Bounds {})
+    assert !empty_shell_surface("XamlExplorerHostIslandWindow_WASDK",Bounds { right: 1,bottom: 1 })
+    assert empty_shell_surface("DummyDWMListenerWindow",Bounds {})
+    assert !empty_shell_surface("DummyDWMListenerWindow",Bounds { right: 1,bottom: 1 })
+    assert !empty_shell_surface("#32770",Bounds {})
+    assert !empty_shell_surface("CabinetWClass",Bounds {})
 }
 
 test "shell service selection never includes Search or inactive services" {
-    assert shell_services() == ["InventorySvc","whesvc","DPS","StorSvc"]
+    assert shell_services() == ["InventorySvc","whesvc","StorSvc","DPS"]
     assert can_pause_service(ServiceStatus { state: 4,controls: 3 })
     assert !can_pause_service(ServiceStatus { state: 1,controls: 1 })
     assert !can_pause_service(ServiceStatus { state: 4,controls: 0 })
+}
+
+test "shell settings exclude pending stops, restarts and previously inactive services" {
+    assert confirmed_stop(9,0,ServiceStatus { state: 1 })
+    assert confirmed_stop(9,3,ServiceStatus { state: 1 })
+    assert !confirmed_stop(9,1,ServiceStatus { state: 1 })
+    assert !confirmed_stop(9,3,ServiceStatus { state: 3 })
+    assert !confirmed_stop(9,3,ServiceStatus { state: 4 })
 }

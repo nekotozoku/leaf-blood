@@ -8,8 +8,8 @@ priv fn pixel_seed(key: str) -> u64 {
 
 @derive(std.Json,Copy,Eq)
 priv struct PixelStyle {
-    shape: u64 = 0
-    tint: u64 = 0
+    shape: u8 = 0
+    tint: u8 = 0
 }
 
 @derive(std.Json,Copy,Eq)
@@ -59,7 +59,7 @@ priv fn blood_pixel(code: u64,x: u64,y: u64,style: PixelStyle) -> u32 {
         if dx > 1 && dx < span && noise%3 == 0 { return 0 }
         if dx == 1 && dy == 1 && (code & 1) != 0 { return 0 }
     }
-    icon_tone(style.tint,level)
+    icon_tone(style.tint.to_u64(),level)
 }
 
 priv fn native_mark(dc: u64,left: i32,top: i32,key: str,style: PixelStyle) needs { Win } {
@@ -116,10 +116,10 @@ priv fn icon_choices(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleI
                 v.text_box("title",categories[i],.Fill,.Fixed(22.0),ink)
                 for k in 0..9 {
                     if k == 3 { v.spacer("gap",.Fixed(if narrow { 3.0 } else { 16.0 }),.Fixed(1.0)) }
-                    let selected = if k < 3 { choice.shape == k } else { choice.tint == k-3 }
+                    let selected = if k < 3 { choice.shape.to_u64() == k } else { choice.tint.to_u64() == k-3 }
                     let box = v.style(ui.Style { bg: .Some(color_of(t.side)),hover_bg: .Some(color_of(t.hover)),radius: 8.0,border_w: 1.4,border: .Some(color_of(if selected { t.dim } else { t.side })),transition: fast_transition(use_motion(s)) })
                     v.col_ix(k,ui.Box { w: .Fixed(size),h: .Fixed(size),style: box,align: .Center,justify: .Center }) { mut v =>
-                        if k < 3 { pixel_icon(mut v,sample[i],PixelStyle { shape: k,tint: choice.tint }) }
+                        if k < 3 { pixel_icon(mut v,sample[i],PixelStyle { shape: k.to_u8(),tint: choice.tint }) }
                         else {
                             let swatch = v.style(ui.Style { bg: .Some(color_of(icon_tone(k-3,1))),radius: 8.0 })
                             v.rect("swatch",ui.Box { w: .Fixed(16.0),h: .Fixed(16.0),style: swatch })
@@ -132,4 +132,11 @@ priv fn icon_choices(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleI
             }
         }
     }
+}
+
+test "existing JSON icon settings round trip with compact palette indices" {
+    let raw = r#"{"shape":2,"tint":5}"#
+    let style = std.json.decode<PixelStyle>(raw) ?? PixelStyle {}
+    assert style == PixelStyle { shape: 2,tint: 5 }
+    assert std.json.encode(style) == raw
 }

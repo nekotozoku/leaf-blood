@@ -63,7 +63,7 @@ else
 fi
 codesign --verify --strict "$app"
 if [ "$checks" = 1 ]; then
-    for check in --test-vault --test-knowledge --test-apple; do
+    for check in --test-secret-vault --test-vault --test-knowledge --test-apple; do
         HOME="$work/profile" "$entry" "$check"
     done
 fi

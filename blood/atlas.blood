@@ -13,6 +13,7 @@ priv struct Atlas {
     hover: u64 = std.u64.MAX
     ask: u64 = std.u64.MAX
 }
+@derive(Copy)
 priv struct SiteTile { index: u64, box: ui.Rect }
 
 priv fn map_host(url: str) -> str {

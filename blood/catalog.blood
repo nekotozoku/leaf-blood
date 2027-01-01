@@ -167,8 +167,7 @@ priv fn catalog_query(data: Library,catalog: Catalog,page: Page,filter: u64,q: s
             if q.is_empty() {
                 rows.push(value)
             } else {
-                let offset = std.num.min(key.len(),(key.find("\n") ?? 0)+1)
-                if key[1..key.len()].starts_with(exact) || key[offset..key.len()].starts_with(exact) { rows.push(value) }
+                if exact_search_key(key[1..key.len()],exact) { rows.push(value) }
                 else if (flags & 1) != 0 { promoted.push(value) }
                 else { rest.push(value) }
             }

@@ -103,6 +103,7 @@ pub fn launch_key_loop(owner: u64) -> u32 {
     } }
 }
 
+// Intentionally move-only. The shutdown path releases the thread handle once.
 priv struct LaunchKeys { thread: u64 = 0,id: Tick = Tick {} }
 
 priv fn set_launch_keys(mut keys: LaunchKeys,bar: u64,launcher: bool,caps: bool) needs { Desk,Win } {

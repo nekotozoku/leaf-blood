@@ -1,7 +1,7 @@
 namespace leaf
 
 @derive(Copy,Eq)
-pub enum ChoosePath { File, Folder, Books, Shots }
+pub enum ChoosePath { File, Folder, Books, Shots, Vault }
 
 priv struct ChosenPath { path: str = "",failed: bool = false }
 
@@ -11,6 +11,7 @@ priv fn choose_caption(target: ChoosePath) -> str {
         .Folder => "Выберите архив или папку дневника"
         .Shots => "Папка для снимков"
         .Books => "Выберите папку Markdown или Obsidian"
+        .Vault => "Выберите файл экспорта macOS Passwords или Bitwarden"
     }
 }
 
@@ -18,6 +19,13 @@ priv fn choose_result(mut s: State,target: ChoosePath,move result: ChosenPath) n
     if result.failed { s.status = "Не удалось открыть системный диалог"; return }
     if result.path.is_empty() { return }
     if !clean(result.path) || result.path.len() > 8192 { s.status = "Выберите другой путь"; return }
+    if target is .Vault {
+        if !(s.page is .Vault) || !enabled(s.settings_bar.values,12) || !vault_is_unlocked(s.vault) { return }
+        s.vault.import_path = result.path.clone()
+        s.vault.view = .Import
+        s.status = ""
+        return
+    }
     if target is .Shots {
         let path = local_location(result.path)
         if path.is_empty() { s.settings_bar.message = tx(s.english,"Выберите локальную папку","Choose a local folder"); return }
@@ -44,10 +52,11 @@ priv fn apple_chooser(kind: ChoosePath) -> ChosenPath needs { Cocoa,std.Unsafe }
     defer Cocoa.pop(pool)
     let panel = ns(Cocoa.cls(c_name("NSOpenPanel")),"openPanel")
     if panel == 0 { return ChosenPath { failed: true } }
+    let is_file = kind is .File || kind is .Vault
     let _ = ns_arg(panel,"setTitle:",ns_string(choose_caption(kind)))
     let _ = ns_arg(panel,"setPrompt:",ns_string("Выбрать"))
-    let _ = ns_arg(panel,"setCanChooseFiles:",if kind is .File { 1 } else { 0 })
-    let _ = ns_arg(panel,"setCanChooseDirectories:",if kind is .File { 0 } else { 1 })
+    let _ = ns_arg(panel,"setCanChooseFiles:",if is_file { 1 } else { 0 })
+    let _ = ns_arg(panel,"setCanChooseDirectories:",if is_file { 0 } else { 1 })
     let _ = ns_arg(panel,"setCanCreateDirectories:",0)
     let _ = ns_arg(panel,"setAllowsMultipleSelection:",0)
     if ns(panel,"runModal") != 1 { return ChosenPath {} }

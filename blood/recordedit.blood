@@ -171,7 +171,8 @@ priv fn save_source(mut s: State) needs { Desk,std.sys.Fs,std.sys.Env,std.sys.Pr
         return
     }
     let saved = record_card(row.label,valid_text(raw))
-    s.books.rows[i].card = RecordCard { title: saved.title.clone(),summary: saved.summary.clone() }
+    let title = if row.named { row.card.title.clone() } else { saved.title.clone() }
+    s.books.rows[i].card = RecordCard { title: move title,summary: saved.summary.clone() }
     s.books.batch = 0
     s.books.edit = RecordEdit {}
     leave_source(mut s)

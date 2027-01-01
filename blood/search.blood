@@ -18,6 +18,25 @@ priv fn search_keys(data: Library) -> Vec<str> {
     keys
 }
 
+// The index starts with the folded title and URL, one per line.
+priv fn exact_search_key(key: str,exact: str) -> bool {
+    if key.starts_with(exact) { return true }
+    let split = key.find("\n") ?? key.len()
+    split < key.len() && key[split+1..key.len()].starts_with(exact)
+}
+
+test "exact title and URL precede pinned partial matches, tags stay partial" {
+    let lib = Library { links: [
+        Link { title: "Test link",url: "https://a.org",pinned: true },
+        Link { title: "Tag",url: "https://b.org",pinned: false,tags: "test" },
+        Link { title: "TEST",url: "https://c.org",pinned: false }
+    ] }
+    let keys = search_keys(lib)
+    assert query(lib,.Library,0,"test","",keys) == [2u64,0,1]
+    assert exact_search_key(keys[0],"https://a.org\n")
+    assert !exact_search_key(keys[0],"https://a\n")
+}
+
 priv fn refresh_results(mut s: State) {
     if !s.visible || s.capture || !(s.page is .Library || s.page is .Pins || s.page is .History) { return }
     if s.cache.ready && s.cache.page == s.page && s.cache.filter == s.filter && s.cache.q == s.query && s.cache.scope == s.scope { return }

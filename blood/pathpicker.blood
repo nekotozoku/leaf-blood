@@ -75,7 +75,8 @@ priv fn open_directory(mut p: LocalPicker,base: str) needs { std.sys.Fs } {
         if target.is_empty() { p.warning = "Укажите полный путь на локальном диске"; return }
         let list = std.sys.Fs.list(target) catch { std.sys.IoError { .. } => { p.warning = "Нет доступа к папке или путь не существует"; return } }
         for item in list {
-            if !(item.kind is .Dir) && (!(p.kind is .File) || !(item.kind is .File)) { continue }
+            let wants_file = p.kind is .File || p.kind is .Vault
+            if !(item.kind is .Dir) && (!wants_file || !(item.kind is .File)) { continue }
             let name = item.name.clone()
             if !clean(name) || name.starts_with(".") || name.starts_with("$") || name.starts_with("~") { continue }
             next.push(LocationRow { folder: item.kind is .Dir,folded: std.text.lower(name),name })
@@ -95,7 +96,7 @@ priv fn open_directory(mut p: LocalPicker,base: str) needs { std.sys.Fs } {
 
 priv fn select_local(mut s: State,target: ChoosePath,move drives: Vec<str>) needs { std.sys.Fs,std.sys.Env } {
     let p = LocalPicker { kind: target,opened: true,drives }
-    let current = if target is .Shots { local_location(shot_location(s.shots)) } else if target is .Books { local_location(s.books.path) } else { local_location(s.source) }
+    let current = if target is .Shots { local_location(shot_location(s.shots)) } else if target is .Books { local_location(s.books.path) } else if target is .Vault { local_location(s.vault.import_path) } else { local_location(s.source) }
     let base = current.clone()
     if !base.is_empty() {
         let stat = try std.sys.Fs.stat(base)
@@ -131,7 +132,7 @@ priv fn picker_action(mut s: State,what: PathAction,index: u64) needs { std.sys.
             if s.picker.paths[index].folder { open_directory(mut s.picker,file); return }
         }
         .Use => {
-            if s.picker.kind is .File || s.picker.location.is_empty() { return }
+            if s.picker.kind is .File || s.picker.kind is .Vault || s.picker.location.is_empty() { return }
             file = s.picker.location.clone()
         }
         .Go => {
@@ -141,7 +142,8 @@ priv fn picker_action(mut s: State,what: PathAction,index: u64) needs { std.sys.
     }
     let meta = std.sys.Fs.stat(file) catch { std.sys.IoError { .. } => { s.picker.warning = "Файл или папка недоступны"; return } }
     if meta.kind is .Dir && !(what is .Use) { open_directory(mut s.picker,file); return }
-    if (s.picker.kind is .File && !(meta.kind is .File)) || (!(s.picker.kind is .File) && !(meta.kind is .Dir)) {
+    let wants_file = s.picker.kind is .File || s.picker.kind is .Vault
+    if (wants_file && !(meta.kind is .File)) || (!wants_file && !(meta.kind is .Dir)) {
         s.picker.warning = "Выберите подходящий источник"
         return
     }

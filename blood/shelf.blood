@@ -4,7 +4,7 @@ priv fn shelf_title(mut v: ui.View<Msg>,s: State,title: str,n: u64,start: u64,he
     let t = tints(s.data.theme)
     let number = v.style(ui.Style { color: .Some(color_of(t.dim)),font: ui.Font.sized(12.0,16),bg: .Some(color_of(t.panel)),radius: 7.0,pad: ui.Insets.xy(8.0,4.0) })
     let records = s.page is .Knowledge
-    let sort = if records { s.books.order } else { s.list_order }
+    let sort = if records { s.books.order } else if s.page is .Vault { s.vault.order } else { s.list_order }
     let label = if sort == 1 { tx(s.english,"А–Я","A–Z") } else if sort == 2 { tx(s.english,"Недавние","Recent") } else if records { tx(s.english,"По папкам","By folder") } else { tx(s.english,"По порядку","Default") }
     v.row("results",ui.Box { gap: 10.0,align: .Center }) { mut v =>
         let first = start+1
@@ -24,15 +24,18 @@ priv fn shelf_title(mut v: ui.View<Msg>,s: State,title: str,n: u64,start: u64,he
     }
 }
 
-priv fn shelf_entry(mut v: ui.View<Msg>,s: State,key: str,title: str,summary: str,meta: str,width: f32,ink: ui.StyleId,limit: f32,move action: Msg) {
+priv fn shelf_entry(mut v: ui.View<Msg>,s: State,key: str,width: f32,ink: ui.StyleId,title: str,summary: str,meta: str,limit: f32,move action: Msg,vault_index: u64) {
     let t = tints(s.data.theme)
     let badge = v.style(ui.Style { bg: .Some(color_of(t.panel)),radius: 9.0 })
     let title_style = v.style(ui.Style { color: .Some(color_of(t.ink)),font: ui.Font.sized(14.0,17) })
     let dim = v.style(ui.Style { color: .Some(color_of(t.dim)),font: ui.Font.sized(12.0,16) })
     v.row("select",ui.Box { w: .Fill,align: .Center,gap: 13.0 }) { mut v =>
         v.col("badge",ui.Box { w: .Fixed(34.0),h: .Fixed(34.0),align: .Center,justify: .Center,style: badge }) { mut v =>
-            let texture = if s.page is .Knowledge { 0u64 } else { site_image(s,key) }
-            if texture != 0 { v.image("favicon",ui.Size { w: 22.0,h: 22.0 },ui.ImageId { raw: texture.to_u32() }) }
+            let texture = if s.page is .Knowledge || s.page is .Vault { 0u64 } else { site_image(s,key) }
+            if s.page is .Vault && vault_index < s.vault.store.items.len() {
+                let item = s.vault.store.items[vault_index]
+                draw_vault_badge(mut v,"service",vault_badge_color(item),vault_effective_glyph(item),30.0)
+            } else if texture != 0 { v.image("favicon",ui.Size { w: 22.0,h: 22.0 },ui.ImageId { raw: texture.to_u32() }) }
             else { pixel_icon(mut v,key,if s.page is .Knowledge { s.settings_bar.values.marks.records } else { s.settings_bar.values.marks.bookmarks }) }
         }
         v.col("label",ui.Box { w: .Fill,gap: 2.0 }) { mut v =>

@@ -4,6 +4,37 @@ priv fn journal_terms(value: str) -> str {
     std.text.lower(value).replace("ё","е").replace("\n"," ").replace("\t"," ")
 }
 
+priv fn load_diary_activity(base: str) -> Map<str,u64> needs { std.sys.Fs } {
+    let clean = Map.new<str,u64>()
+    if base.is_empty() { return clean }
+    let raw = std.sys.Fs.read_text("$base/diary-activity.json") ?? ""
+    if raw.len() < 2 || raw.len() > 2000000 { return clean }
+    let loaded = std.json.decode<Map<str,u64>>(raw) ?? Map.new<str,u64>()
+    for (date, volume) in loaded.entries() {
+        if valid_day(date) && volume > 0 { let _ = clean.insert(date.clone(),volume) }
+    }
+    clean
+}
+
+priv fn save_diary_activity(base: str,activity: Map<str,u64>) needs { std.sys.Fs } {
+    if base.is_empty() { return }
+    let _saved = try replace_text("$base/diary-activity.json",std.json.encode(activity))
+}
+
+// Activity is diary history, not a projection of the current note files:
+// merged or removed days keep the volume they had when they were written.
+priv fn update_diary_activity(mut activity: Map<str,u64>,notes: Vec<Entry>) -> bool {
+    let changed = false
+    for entry in notes {
+        let volume = entry.body.trim().char_count()
+        if volume > 0 && (activity.get(entry.date) ?? 0) != volume {
+            let _ = activity.insert(entry.date.clone(),volume)
+            changed = true
+        }
+    }
+    changed
+}
+
 // Cache only the visible page. Reading the local Markdown timestamp once on
 // navigation keeps file IO out of rendering and leaves plain notes untouched.
 priv fn note_times(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
@@ -15,13 +46,10 @@ priv fn note_times(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } 
     let term = journal_terms(s.diary_query.trim()).split(" ")
     if s.journal_rev != s.data.revision || s.journal_en != s.english {
         s.journal_en = s.english
-        s.activity = Map.new<str,u64>()
+        let base = folder()
+        s.activity = load_diary_activity(base)
+        if update_diary_activity(mut s.activity,s.data.notes) { save_diary_activity(base,s.activity) }
         s.journal_index = []
-        for day in s.data.notes {
-            let date = day.date
-            let volume = day.body.trim().char_count()
-            if volume > 0 { let _ = s.activity.insert(date.clone(),volume) }
-        }
         s.journal_rev = s.data.revision
     }
     // Building a folded copy of every entry is only useful for a text query.
@@ -38,7 +66,7 @@ priv fn note_times(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } 
     }
     for i in 0..count {
         let entry = s.data.notes[i]
-        if !s.activity.contains(entry.date) || !valid_day(entry.date) { continue }
+        if entry.body.trim().is_empty() || !valid_day(entry.date) { continue }
         let found = for part in term {
             if !part.is_empty() && !s.journal_index[i].contains(part) { break false }
         } else { true }
@@ -202,10 +230,43 @@ priv fn day_excerpt(body: str,query: str) -> str {
     clip(pick,1300).replace("**","").replace("## ","").replace("# ","").replace("\n"," ").trim()
 }
 
+priv fn diary_tool(mut v: ui.View<Msg>,s: State,key: str,kind: u64,active: bool,caption: str,move action: Msg) {
+    let t = tints(s.data.theme)
+    let hot = v.is_hovered(v.scope_id().child(key))
+    let color = color_of(if active { t.accent } else if hot { t.ink } else { t.dim })
+    let tile = v.style(ui.Style { hover_bg: .Some(color_of(t.hover)),radius: 8.0,transition: fast_transition(use_motion(s)) })
+    v.row(key,ui.Box { w: .Fixed(34.0),h: .Fixed(34.0),align: .Center,justify: .Center,style: tile }) { mut v =>
+        v.canvas_static("icon",ui.Size { w: 18.0,h: 18.0 }) { mut c => library_symbol(mut c,kind,color) }
+        v.decorative()
+    }
+    v.on_click(move action)
+    v.describe_click_label(caption)
+    v.describe(0,caption)
+}
+
+priv fn diary_check_mark(mut v: ui.View<Msg>,selected: bool,t: Tints) {
+    let ink = color_of(if selected { t.accent } else { t.dim })
+    v.col("pick",ui.Box { w: .Fixed(20.0),h: .Fixed(20.0),align: .Center,justify: .Center }) { mut v =>
+        v.canvas_static("mark",ui.Size { w: 18.0,h: 18.0 }) { mut c =>
+            let st = ui.canvas.StrokeStyle { width: if selected { 2.0 } else { 1.4 },ink,caps: 1 }
+            stroke(mut c,3.0,3.0,15.0,3.0,st)
+            stroke(mut c,15.0,3.0,15.0,15.0,st)
+            stroke(mut c,15.0,15.0,3.0,15.0,st)
+            stroke(mut c,3.0,15.0,3.0,3.0,st)
+            if selected {
+                stroke(mut c,5.5,9.0,8.0,11.5,st)
+                stroke(mut c,8.0,11.5,12.5,6.5,st)
+            }
+        }
+        v.decorative()
+    }
+}
+
 priv fn chronology(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.StyleId) {
     let t = tints(s.data.theme)
     let head = v.style(ui.Style { color: .Some(color_of(t.ink)),font: ui.Font.sized(14.0,17) })
     let surface = list_surface(mut v,s,false)
+    let picked_surface = list_surface(mut v,s,true)
     let count = s.feed.len()
     let start = std.num.min(s.note_cursor,count)
     let end = std.num.min(count,start+s.feed_limit)
@@ -218,6 +279,7 @@ priv fn chronology(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.Style
             if j >= s.data.notes.len() { continue }
             let entry = s.data.notes[j]
             let date = entry.date
+            let picked = s.diary_selecting && diary_selected(s,date)
             let text = if s.diary_query.trim().is_empty() { brief_text(mut v,s.excerpts.get(date) ?? "",std.num.min(width,525.0),1) } else { s.excerpts.get(date) ?? "" }
             let rows = fit_rows(mut v,text,width,ui.Font.sized(15.0,17))
             let label = friendly_day(s.english,date)
@@ -225,7 +287,8 @@ priv fn chronology(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.Style
             let stamp = daily_field(entry.frame,"updated_at")
             let timed = s.times.get(date) ?? ""
             let clock = if !timed.is_empty() { timed.clone() } else if stamp.len() >= 16 && stamp.byte(10) == 84 && stamp.byte(13) == 58 && stamp.byte(15) < 128 { stamp[11..16].clone() } else { "" }
-            v.row_at("entry",j,ui.Box { style: surface,gap: 12.0,pad: ui.Insets.xy(16.0,14.0) }) { mut v =>
+            v.row_at("entry",j,ui.Box { style: if picked { picked_surface } else { surface },gap: 12.0,pad: ui.Insets.xy(16.0,14.0) }) { mut v =>
+                if s.diary_selecting { diary_check_mark(mut v,picked,t) }
                 pixel_icon(mut v,date,s.settings_bar.values.marks.days)
                 v.col("post",ui.Box { w: .Fill,gap: 7.0 }) { mut v =>
                     v.row("stamp",ui.Box { gap: 12.0,align: .Center }) { mut v =>
@@ -234,15 +297,20 @@ priv fn chronology(mut v: ui.View<Msg>,s: State,dim: ui.StyleId,normal: ui.Style
                         v.spacer("air",.Fill,.Fixed(1.0))
                         let volume = s.activity.get(date) ?? 0
                         v.text("volume",tx(s.english,"$volume зн.","$volume chars"),dim)
-                        bookmark_tool(mut v,s,"trashDay",4,tx(s.english,"Удалить запись","Delete entry"),trash,.RemoveEntry { op: .Day { date: date.clone() } })
+                        if !s.diary_selecting { bookmark_tool(mut v,s,"trashDay",4,tx(s.english,"Удалить запись","Delete entry"),trash,.RemoveEntry { op: .Day { date: date.clone() } }) }
                     }
                     if !s.diary_query.trim().is_empty() { fragment_lines(mut v,text,s.diary_query,width,t) }
                     else { v.col("text",ui.Box { w: .Fill }) { mut v => feed_text(mut v,text,rows,t,s.italic) } }
                     v.spacer("gap",.Fixed(1.0),.Fixed(3.0))
                 }
             }
-            v.on_click(.Date { date: date.clone() })
-            v.describe_click_label(tx(s.english,"Открыть запись целиком","Open the full entry"))
+            if s.diary_selecting {
+                v.on_click(diary_msg(.SelectDay { date: date.clone() }))
+                v.describe_click_label(if picked { tx(s.english,"Снять выбор","Deselect") } else { tx(s.english,"Выбрать запись","Select entry") })
+            } else {
+                v.on_click(.Date { date: date.clone() })
+                v.describe_click_label(tx(s.english,"Открыть запись целиком","Open the full entry"))
+            }
         }
         if count == 0 { v.text("none",if s.diary_query.is_empty() { tx(s.english,"Пока нет записей","No entries yet") } else { tx(s.english,"Совпадений нет","No matches") },dim) }
         if end < count { v.button_styled("older",tx(s.english,"Показать ещё","Load more"),normal,.MoreDays) }
@@ -259,7 +327,9 @@ priv fn diary_index(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
     let width = side_width(v.width())-(if v.width() < 670.0 { 14.0 } else { 26.0 })
     let stride = (width+3.0)/7.0
     let cell = stride-3.0
-    let room = v.height()-427.0
+    // Reserve room for the version footer and each enabled navigation row.
+    let room = v.height()-314.0
+    for id in [3u64,8,9,12] { if enabled(s.settings_bar.values,id) { room -= 47.0 } }
     if room < 75.0 { return }
     let weeks = std.num.clamp((room/stride).to_u64(),3u64,53u64)
     let h = std.num.min(room/weeks.to_f32()-3.0,cell+4.0)
@@ -275,7 +345,9 @@ priv fn diary_index(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
     let m1 = months[monday.month.to_u64()-1]
     let m2 = months[(std.num.parse_u64(end[5..7]) ?? 1)-1]
     let year = end[0..4]
-    let period = if first[0..7] == end[0..7] { month_name(s.english,end) } else { "$m1 – $m2   $year" }
+    let start_year = first[0..4]
+    let period = if start_year != year { "$m1 $start_year – $m2 $year" }
+        else if first[0..7] == end[0..7] { month_name(s.english,end) } else { "$m1 – $m2   $year" }
     v.text_box("period",period,.Fill,.Fixed(22.0),ink)
     v.row("days",ui.Box { gap: 3.0,h: .Fixed(16.0) }) { mut v =>
         for k in 0..7 {
@@ -293,11 +365,12 @@ priv fn diary_index(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
                     let volume = s.activity.get(date) ?? 0
                     let level: u64 = if volume == 0 { 0 } else if volume < 100 { 1 } else if volume < 400 { 2 } else if volume < 1000 { 3 } else if volume < 2500 { 4 } else { 5 }
                     let start = s.diary_slots.get(date) ?? std.u64.MAX
+                    let available = start != std.u64.MAX || !s.diary_query.trim().is_empty()
                     let focus = s.show_feed && start == s.note_cursor && level > 0
                     let day = d.day.to_u64()
                     let current = date == s.now
                     let tile = v.style(ui.Style { bg: .Some(if level == 0 { color_of(t.panel) } else { blood_ink(intensity[level]) }),radius: 5.0,
-                        hover_bg: if level > 0 { .Some(color_of(t.accent_hover)) } else { .None },
+                        hover_bg: if level > 0 && available { .Some(color_of(t.accent_hover)) } else { .None },
                         border: if current || focus { .Some(color_of(if focus { t.ink } else { blood_red() })) } else { .None },
                         border_w: if current || focus { 1.4 } else { 0.0 },transition: fast_transition(use_motion(s)) })
                     let label = v.style(ui.Style { color: .Some(color_of(if level > 0 { 0xffffff } else if current || day == 1 { blood_red() } else { t.dim })),font: datefont })
@@ -306,7 +379,7 @@ priv fn diary_index(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
                         v.decorative()
                     }
                     if level > 0 {
-                        v.on_click(.Timeline { date: date.clone() })
+                        if available { v.on_click(.Timeline { date: date.clone() }) }
                         let text = tx(s.english,"$date   ·   символов $volume","$date   ·   characters $volume")
                         v.describe_click_label(text)
                         v.describe(0,text)
@@ -328,6 +401,20 @@ priv fn daily_workspace(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.Sty
         v.row("tabs",ui.Box { align: .Center,gap: 6.0 }) { mut v =>
             v.button_box("write",if s.editing_entry { tx(en,"Правка записи","Edit entry") } else { tx(en,"Сегодня","Today") },.Fixed(142.0),.Fixed(38.0),if feed { normal } else { active },.DiaryTab { feed: false,search: false })
             v.button_box("feed",tx(en,"Таймлайн","Timeline"),.Fixed(124.0),.Fixed(38.0),if feed { active } else { normal },.DiaryTab { feed: true,search: false })
+            if feed {
+                v.spacer("tools-gap",.Fill,.Fixed(1.0))
+                if s.diary_selecting {
+                    let n = s.diary_sel.len()
+                    v.text_box("selected",tx(en,"Выбрано: $n","Selected: $n"),.Fixed(128.0),.Fixed(22.0),dim)
+                }
+                if s.diary_merge.phase == 2 {
+                    v.text_box("merging",tx(en,"Объединяю…","Merging…"),.Fixed(130.0),.Fixed(22.0),dim)
+                    v.button_styled("stop",tx(en,"Остановить","Stop"),normal,.DiaryMerge { what: .Cancel })
+                } else {
+                    diary_tool(mut v,s,"merge",8,s.diary_sel.len() >= 2,tx(en,"Слить выбранные записи с помощью ИИ","Merge selected entries with AI"),diary_msg(.Merge))
+                    diary_tool(mut v,s,"select",9,s.diary_selecting,tx(en,"Выбрать записи","Select entries"),diary_msg(.ToggleSelect))
+                }
+            }
         }
         v.col("editor",ui.Box { w: .Fill,h: .Fill,gap: 8.0 }) { mut v =>
             if feed {
@@ -344,6 +431,17 @@ priv fn daily_workspace(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.Sty
             v.key(.Char { ch: 'h' },by,.DiaryTab { feed: true,search: true })
         }
     }
+}
+
+test "diary activity keeps removed dates and updates current notes" {
+    let prior = Map.new<str,u64>()
+    let _ = prior.insert("2026-01-01",500)
+    let notes: Vec<Entry> = [Entry { date: "2026-01-02",body: "abc" }]
+    assert update_diary_activity(mut prior,notes)
+    assert !update_diary_activity(mut prior,notes)
+    let next = move prior
+    assert (next.get("2026-01-01") ?? 0) == 500
+    assert (next.get("2026-01-02") ?? 0) == 3
 }
 
 test "today editor reads quick notes once and protects unsaved text on refresh" {

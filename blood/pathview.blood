@@ -8,8 +8,8 @@ priv fn picker_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
     let tone = tints(s.data.theme)
     let line = v.style(ui.Style { hover_bg: .Some(color_of(tone.hover)),radius: 8.0,transition: fast_transition(use_motion(s)) })
     v.row("pickHead",ui.Box { gap: 8.0,align: .Center }) { mut v =>
-        v.text_box("caption",if p.kind is .Shots { tx(s.english,"Папка для снимков","Screenshots folder") } else if p.kind is .Books { tx(s.english,"Папка для записей","Records folder") } else { choose_caption(p.kind) },.Fill,.Fixed(28.0),ink)
-        v.button_styled("cancel",tx(s.english,"Отмена   Esc","Cancel   Esc"),normal,pick_command(.Cancel))
+        v.text_box("caption",if p.kind is .Shots { tx(s.english,"Папка для снимков","Screenshots folder") } else if p.kind is .Books { tx(s.english,"Папка для записей","Records folder") } else if p.kind is .Vault { tx(s.english,"Файл экспорта","Export file") } else { choose_caption(p.kind) },.Fill,.Fixed(28.0),ink)
+        v.button_styled("cancel",tx(s.english,"Отмена","Cancel"),normal,pick_command(.Cancel))
     }
     v.row("location",ui.Box { gap: 8.0,align: .Center }) { mut v =>
         v.button_styled("drives",tx(s.english,"Диски","Drives"),normal,pick_command(.Drives))
@@ -29,9 +29,10 @@ priv fn picker_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
             let i = p.matches[j]
             let name = p.paths[i].name.clone()
             let folder = p.paths[i].folder
-            v.row_ix(i,ui.Box { style: line,h: .Fixed(38.0),align: .Center,pad: ui.Insets.xy(12.0,5.0),gap: 12.0 }) { mut v =>
+            v.row_ix(i,ui.Box { style: line,h: if p.kind is .Vault { .Hug } else { .Fixed(38.0) },align: .Center,pad: ui.Insets.xy(12.0,5.0),gap: 12.0 }) { mut v =>
                 symbol(mut v,if folder { 2 } else { 6 },folder,tone)
-                v.text_box("name",name,.Fill,.Fixed(24.0),ink)
+                if p.kind is .Vault { vault_lines(mut v,"name",name,v.width()-215.0,ink,ui.Font.sized(14.0,16),14.0) }
+                else { v.text_box("name",name,.Fill,.Fixed(24.0),ink) }
                 v.text("action",if folder { tx(s.english,"Далее","Next") } else { tx(s.english,"Выбрать","Choose") },dim)
             }
             v.on_click(.Path { what: .Open,index: i })
@@ -43,7 +44,7 @@ priv fn picker_view(mut v: ui.View<Msg>,s: State,ink: ui.StyleId,dim: ui.StyleId
         v.text_box("summary",if !p.warning.is_empty() { p.warning.clone() } else { tx(s.english,"$start–$last из $n","$start–$last of $n") },.Fill,.Fixed(22.0),dim)
         if p.offset > 0 { v.button_styled("prev",tx(s.english,"Назад","Back"),normal,.Path { what: .Page,index: p.offset-32 }) }
         if n > last { v.button_styled("next",tx(s.english,"Далее","Next"),normal,.Path { what: .Page,index: last }) }
-        if !(p.kind is .File) && !p.location.is_empty() {
+        if !(p.kind is .File || p.kind is .Vault) && !p.location.is_empty() {
             v.button_styled("use",tx(s.english,"Выбрать эту папку","Use this folder"),primary,pick_command(.Use))
         }
     }

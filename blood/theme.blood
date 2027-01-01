@@ -176,6 +176,16 @@ priv fn glyph(mut c: ui.canvas.Ctx,id: u64,color: ui.Color) {
             stroke(mut c,12.0,12.0,16.0,16.0,st)
             c.arc(ui.canvas.Pt.new(7.5,7.5),6.0,0.0,6.284,st)
         }
+        14 => {
+            stroke(mut c,9.0,2.0,15.0,4.5,st)
+            stroke(mut c,15.0,4.5,14.5,10.5,st)
+            stroke(mut c,14.5,10.5,9.0,16.0,st)
+            stroke(mut c,9.0,16.0,3.5,10.5,st)
+            stroke(mut c,3.5,10.5,3.0,4.5,st)
+            stroke(mut c,3.0,4.5,9.0,2.0,st)
+            c.arc(ui.canvas.Pt.new(9.0,8.2),1.5,0.0,6.284,st)
+            stroke(mut c,9.0,9.8,9.0,12.2,st)
+        }
         _ => ()
     }
 }

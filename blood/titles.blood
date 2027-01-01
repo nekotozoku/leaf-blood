@@ -1,0 +1,84 @@
+namespace leaf
+
+priv struct TitleEdit {
+    id: u64 = 0
+    path: str = ""
+    title: str = ""
+}
+
+// File paths survive index rebuilds; database row numbers do not.
+@derive(std.Json)
+priv struct RecordName { path: str,title: str }
+
+@derive(std.Json)
+priv struct RecordNames { entries: Vec<RecordName> = [] }
+
+priv fn record_names(dir: str) -> Option<RecordNames> needs { std.sys.Fs } {
+    if dir.is_empty() { return .None }
+    let path = "$dir/record-titles.json"
+    if !(std.sys.Fs.exists(path) ?? true) { return .Some(RecordNames {}) }
+    let raw = std.sys.Fs.read_text(path) ?? ""
+    let .Ok { value: names } = (try std.json.decode<RecordNames>(raw)) else { return .None }
+    .Some(move names)
+}
+
+priv fn apply_record_titles(mut rows: Vec<RecordRow>,dir: str) needs { std.sys.Fs } {
+    let .Some(names) = record_names(dir) else { return }
+    if names.entries.is_empty() { return }
+    let by_path = Map.new<str,str>()
+    for entry in names.entries { let _ = by_path.insert(entry.path.clone(),entry.title.clone()) }
+    for i in 0..rows.len() {
+        let title = by_path.get(rows[i].path) ?? ""
+        if !title.is_empty() {
+            rows[i].card.title = move title
+            rows[i].named = true
+        }
+    }
+}
+
+priv fn save_record_title(dir: str,path: str,title: str) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() || path.is_empty() { return false }
+    let fd = std.sys.Fs.open("$dir/write.lock",.ReadWriteCreate) catch { std.sys.IoError { .. } => return false }
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    if (try std.sys.Fs.lock(fd,.ExclusiveNonBlocking)).is_err() { return false }
+    let .Some(names) = record_names(dir) else { return false }
+    let found = for i in 0..names.entries.len() {
+        if names.entries[i].path == path {
+            names.entries[i].title = title.clone()
+            break true
+        }
+    } else { false }
+    if !found { names.entries.push(RecordName { path: path.clone(),title: title.clone() }) }
+    !(try replace_text("$dir/record-titles.json",std.json.encode(names))).is_err()
+}
+
+priv fn save_title(mut s: State) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    let title = s.rename.title.trim()
+    if title.is_empty() || !clean(title) || title.len() > 512 {
+        s.status = tx(s.english,"Проверьте название","Check the title")
+        return
+    }
+    let saved = tx(s.english,"Название сохранено","Title saved")
+    if s.page is .Knowledge && !s.rename.path.is_empty() {
+        let index = for i in 0..s.books.rows.len() { if s.books.rows[i].path == s.rename.path { break i } } else { std.u64.MAX }
+        if index >= s.books.rows.len() || !save_record_title(folder(),s.rename.path,title) {
+            s.status = tx(s.english,"Не удалось сохранить название","Could not save title")
+            return
+        }
+        s.books.rows[index].card.title = title.clone()
+        s.books.rows[index].named = true
+        if index == s.books.opened { s.books.doc.title = title.clone() }
+        let query = s.books.filter.clone()
+        records_search(mut s,move query)
+        s.status = saved
+    } else if (s.page is .Library || s.page is .Pins) && s.rename.id != 0 {
+        if !materialize(mut s) { return }
+        let index = full_index(s.data,s.rename.id)
+        if index >= s.data.links.len() || !front_visible(s.data.links[index]) { return }
+        let next = s.data.clone()
+        next.links[index].title = title.clone()
+        next.links[index].batch = 0
+        if !commit(mut s,move next,saved) { return }
+    }
+    s.rename = TitleEdit {}
+}

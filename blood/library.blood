@@ -39,54 +39,6 @@ pub struct Library {
     notes: Vec<Entry> = []
 }
 
-// Fold only ASCII in the authority. Never change case in paths or fragments.
-pub fn lower(text: str) -> str {
-    let b = std.bytes.Bytes.new()
-    for i in 0..text.len() { b.push_byte(std.text.ascii_lower(text.byte(i))) }
-    b.to_str() ?? ""
-}
-
-pub fn clean(text: str) -> bool {
-    for ch in text.chars() {
-        if ch < 32 || ch == 127 || (ch >= 8234 && ch <= 8238) || (ch >= 8294 && ch <= 8297) { return false }
-    }
-    true
-}
-
-pub fn address(raw: str) -> str {
-    let url = raw.trim()
-    if url.len() > 8192 || !clean(url) || url.contains(" ") || url.contains("\\") || url.contains("\"") { return "" }
-    if !url.contains("://") { return "" }
-    let scheme = lower(url.split("://")[0])
-    if scheme != "https" && scheme != "http" { return "" }
-    let start = scheme.len() + 3
-    if start >= url.len() { return "" }
-    let tail = url[start..url.len()].clone()
-    let end = tail.len()
-    for c in ["/", "?", "#"] { end = std.num.min(end, tail.find(c) ?? end) }
-    let auth = lower(tail[0..end])
-    let pieces = auth.split(":")
-    let host = pieces[0].clone()
-    if host.is_empty() || host.starts_with(".") || host.contains("..") || pieces.len() > 2 { return "" }
-    for i in 0..host.len() {
-        let c = host.byte(i)
-        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 46 || c >= 128) { return "" }
-    }
-    if pieces.len() == 2 {
-        for j in 0..pieces[1].len() {
-            if pieces[1].byte(j) < 48 || pieces[1].byte(j) > 57 { return "" }
-        }
-        let port = std.num.parse_u64(pieces[1]) ?? 0
-        if port == 0 || port > 65535 { return "" }
-        if !(scheme == "https" && port == 443 || scheme == "http" && port == 80) {
-            host.push(":$port")
-        }
-    }
-    let path = tail[end..tail.len()].clone()
-    let slash = if path.starts_with("/") { "" } else { "/" }
-    "$scheme://$host$slash$path"
-}
-
 pub fn add(mut lib: Library, raw: str, title: str, pin: bool) -> bool {
     let url = bookmark_address(raw)
     if url.is_empty() || !clean(title) || title.len() > 512 { return false }

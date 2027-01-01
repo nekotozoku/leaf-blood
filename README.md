@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.22 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
+  <strong>WINDOWS 11 x64 &nbsp; / &nbsp; 0.9.24 &nbsp; / &nbsp; BLOOD 0.0.25</strong>
 </p>
 
 <p align="center">
@@ -18,9 +18,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.22/Leaf-Blood-0.9.22-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.22/Leaf-Blood-0.9.22-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
-  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.22/Leaf-Blood-0.9.22-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.24/Leaf-Blood-0.9.24-win-x64.msi"><strong>Windows installer</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.24/Leaf-Blood-0.9.24-win-x64.zip">Portable ZIP</a> &nbsp; · &nbsp;
+  <a href="https://github.com/nekotozoku/leaf-blood/releases/download/v0.9.24/Leaf-Blood-0.9.24-win-x64.sha256">SHA-256</a> &nbsp; · &nbsp;
   <a href="https://github.com/nekotozoku/leaf-blood/releases/latest">All releases</a>
   <br><sub>macOS version in development</sub>
 </p>
@@ -39,10 +39,10 @@ https://github.com/user-attachments/assets/7317b3e4-82f8-47f0-88de-5670d42adfbd
 
 ## First minute
 
-1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.22-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages share your local profile. Check the SHA-256 file before installing. The Windows builds have no Authenticode signature. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.22.en.md#upgrade)
+1. **Start Leaf.** Run the per-user `Leaf-Blood-0.9.24-win-x64.msi` or extract the entire portable ZIP and open `Leaf.exe`. Both packages share your local profile. Check the SHA-256 file before installing. The Windows builds have no Authenticode signature. [Build from source](docs/blood/BUILD.md) · [Upgrade notes](docs/blood/RELEASE-0.9.24.en.md#upgrade)
 2. **Pin a site.** Drop a URL on the bar. Click the red leaf, find the saved site and click the bookmark icon on its row. Drag pins to reorder them. Unpinning keeps the bookmark.
 3. **Set up startup and the bar.** Press `F7` and open **General**. To launch Leaf at sign-in, enable **Start with Windows** and select **Apply**. Under **Leaf Bar**, choose your tools, visible tray icon count and Windows taskbar behavior.
-4. **Tray icons.** Leaf receives icons directly by default while Explorer stays running. Change their visibility in **Settings → Leaf Bar → Tray icons**. **Leaf shell · experimental** separately replaces Explorer for the session. Press **Ctrl+Alt+F10** to restore Windows.
+4. **Tray icons.** Leaf receives icons directly by default while Explorer stays running. Change their visibility in **Settings → Leaf Bar → Tray icons**. **Leaf shell · experimental** replaces Explorer for the session. Approving the Windows administrator prompt lets Leaf temporarily stop up to four services. Decline to replace only Explorer. Press **Ctrl+Alt+F10** to restore Windows.
 
 **Updates.** Leaf Bar checks GitHub every 12 hours. After download, release signature and MSI checksum verification, **Update** appears beside your version at the bottom of the sidebar. Use **Settings → General** to check now, disable checks or allow installation with all Leaf windows closed. Portable ZIP updates are manual.
 
@@ -147,7 +147,7 @@ AI removes repeated messages, sender labels and chat timestamps while keeping de
 - **Website description translation** translates descriptions of checked bookmarks into your interface language.
 - **Group records automatically** finds shared topics across selected folders, including Obsidian vaults. Select folders and choose **Allow grouping**. Your files stay where they are. Do not enable online grouping for confidential material.
 
-**What leaves your PC.** Formatting sends the note or record text to OpenCode Go before names and timestamps are removed. Translation sends the site description. Grouping sends titles and excerpts from approved folders. Requests use your OpenCode Go quota. Search, imports, editing and link checks work without an AI key.
+**What leaves your PC.** Formatting sends the note or record text to OpenCode Go before names and timestamps are removed. Merging diary entries sends the selected dates and text to OpenCode Go. Translation sends the site description. Grouping sends titles and excerpts from approved folders. Requests use your OpenCode Go quota. Search, imports, editing and link checks work without an AI key.
 
 ## Appearance and wallpaper
 
@@ -179,10 +179,11 @@ Both packages include the **5120 × 1440** Blood ultrawide wallpaper. Press `F7`
 
 ## What stays on your PC
 
-The Windows profile lives in `%LOCALAPPDATA%\LeafBlood`. **Profile files are unencrypted.** Close the bar and all Leaf windows before copying the folder. Back up connected documents separately. Keep profiles, keys, screenshots and exports private.
+The Windows profile lives in `%LOCALAPPDATA%\LeafBlood`. **General profile files are unencrypted**, except the optional Vault (`vault.leaf`), which is encrypted locally with AES-256-GCM (using an OS Credential Manager key by default or an optional Argon2id master password). Close the bar and all Leaf windows before copying the folder. Back up connected documents separately. Keep profiles, keys, screenshots and exports private.
 
 | Feature | How Leaf uses data |
 | --- | --- |
+| Vault | Stores logins, API keys and secrets locally in an AES-256-GCM encrypted `vault.leaf` file. Supports offline imports from macOS Passwords CSV and Bitwarden JSON/CSV. Can be disabled in **Settings → Vault**. |
 | Local search and folder indexing | Search runs locally. Leaf does not store launcher queries. You can turn off or clear the local history of recent launches. |
 | Link previews | Leaf contacts eligible public sites for status, metadata and favicons, and the GitHub API for repository descriptions. You can disable background checks in Data. |
 | OpenCode Go | The key stays in the OS credential store. [What the AI service receives](#ai) |
@@ -194,7 +195,7 @@ Leaf renders visible rows, loads document details on demand and reuses the bar b
 
 **The macOS version is in development.** Windows 11 x64 is available now. Safari and Dock integration still need validation on Apple Silicon.
 
-[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.22](docs/blood/RELEASE-0.9.22.en.md)
+[Build instructions](docs/blood/BUILD.md) · [Release notes for 0.9.24](docs/blood/RELEASE-0.9.24.en.md)
 
 ## License
 

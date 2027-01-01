@@ -8,6 +8,7 @@ priv struct RecordFolder {
 }
 
 priv struct RecordRow {
+    named: bool = false
     id: u64
     changed: i64 = 0
     parent: str = ""

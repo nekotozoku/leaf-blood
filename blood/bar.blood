@@ -17,81 +17,6 @@ pub struct Ram {
     page_avail: u64 = 0, virt: u64 = 0, virt_avail: u64 = 0, ext: u64 = 0
 }
 
-@repr(C) @derive(Copy)
-pub struct Tick { value: u64 = 0 }
-
-pub extern service Win {
-    fn set_request(hwnd: u64,@ptr key: [u16],data: u64) -> i32 = "SetPropW"
-    fn take_request(hwnd: u64,@ptr key: [u16]) -> u64 = "RemovePropW"
-    fn select_range(hwnd: u64,message: u32,wp: u64,mut range: NativeRange) -> u64 = "SendMessageW"
-    fn rich_replace(hwnd: u64,message: u32,wp: u64,@ptr value: [u16]) -> u64 = "SendMessageW"
-    fn client(hwnd: u64,mut area: Bounds) -> i32 = "GetClientRect"
-    fn adjust_dpi(mut rect: Bounds,flags: u32,menu: i32,ex: u32,dpi: u32) -> i32 = "AdjustWindowRectExForDpi"
-    fn dark(hwnd: u64, attr: u32, mut value: Tick, bytes: u32) -> i32 = "DwmSetWindowAttribute"
-    fn own_thread() -> u32 = "GetCurrentThreadId"
-    fn clipboard(hwnd: u64) -> i32 = "OpenClipboard"
-    fn empty_clipboard() -> i32 = "EmptyClipboard"
-    fn write_clipboard(fmt: u32, handle: u64) -> u64 = "SetClipboardData"
-    fn end_clipboard() -> i32 = "CloseClipboard"
-    fn rich(@ptr file: [u16], reserved: u64, flags: u32) -> u64 = "LoadLibraryExW"
-    fn unload(mod: u64) -> i32 = "FreeLibrary"
-    fn hot(hwnd: u64) -> u64 = "SetFocus"
-    fn key(code: i32) -> i16 = "GetKeyState"
-    fn set_title(hwnd: u64, @ptr s: [u16]) -> i32 = "SetWindowTextW"
-    fn read_text(hwnd: u64, @ptr mut out: [u16], capacity: i32) -> i32 = "GetWindowTextW"
-    fn length(hwnd: u64) -> i32 = "GetWindowTextLengthW"
-    fn cpu(mut idle: Tick, mut kernel: Tick, mut user: Tick) -> i32 = "GetSystemTimes"
-    fn module(name: u64) -> u64 = "GetModuleHandleW"
-    fn icon(module: u64, resource: u64, kind: u32, width: i32, height: i32, flags: u32) -> u64 = "LoadImageW"
-    fn draw_icon(dc: u64, x: i32, y: i32, icon: u64, w: i32, h: i32, step: u32, brush: u64, flags: u32) -> i32 = "DrawIconEx"
-    fn shell(hwnd: u64, verb: u64, @ptr file: [u16], args: u64, cwd: u64, show: i32) -> u64 = "ShellExecuteW"
-    fn move_bar(hwnd: u64, order: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
-    fn get_attr(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW"
-    fn set_attr(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW"
-    fn find(cls: u64, @ptr title: [u16]) -> u64 = "FindWindowW"
-    fn post(hwnd: u64, msg: u32, wp: u64, lp: u64) -> i32 = "PostMessageW"
-    fn create(ex: u32, @ptr cls: [u16], @ptr title: [u16], flags: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, data: u64) -> u64 = "CreateWindowExW"
-    fn close(hwnd: u64) -> i32 = "DestroyWindow"
-    fn show(hwnd: u64, how: i32) -> i32 = "ShowWindow"
-    fn exists(hwnd: u64) -> i32 = "IsWindow"
-    fn signal(hwnd: u64, event: u32, wp: u64, lp: u64) -> u64 = "SendMessageW"
-    fn get(mut event: Event, hwnd: u64, low: u32, high: u32) -> i32 = "GetMessageW"
-    fn translate(event: Event) -> i32 = "TranslateMessage"
-    fn dispatch(event: Event) -> u64 = "DispatchMessageW"
-    fn timer(hwnd: u64, id: u64, ms: u32, cb: u64) -> u64 = "SetTimer"
-    fn hotkey(hwnd: u64, id: i32, mods: u32, key: u32) -> i32 = "RegisterHotKey"
-    fn offkey(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey"
-    fn mutex(attr: u64, own: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
-    fn error() -> u32 = "GetLastError"
-    fn release(handle: u64) -> i32 = "CloseHandle"
-    fn env(@ptr key: [u16], @ptr val: [u16]) -> i32 = "SetEnvironmentVariableW"
-    fn dpi() -> i32 = "SetProcessDPIAware"
-    fn work(action: u32, p: u32, mut box: Bounds, flags: u32) -> i32 = "SystemParametersInfoW"
-    fn memory(mut info: Ram) -> i32 = "GlobalMemoryStatusEx"
-    fn get_dc(hwnd: u64) -> u64 = "GetDC"
-    fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC"
-    fn buffer(dc: u64) -> u64 = "CreateCompatibleDC"
-    fn free_dc(dc: u64) -> i32 = "DeleteDC"
-    fn bitmap(dc: u64, w: i32, h: i32) -> u64 = "CreateCompatibleBitmap"
-    fn select(dc: u64, obj: u64) -> u64 = "SelectObject"
-    fn delete(obj: u64) -> i32 = "DeleteObject"
-    fn brush(color: u32) -> u64 = "CreateSolidBrush"
-    fn fill(dc: u64, r: Bounds, brush: u64) -> i32 = "FillRect"
-    fn text(dc: u64, @ptr s: [u16], len: i32, mut r: Bounds, fmt: u32) -> i32 = "DrawTextW"
-    fn ink(dc: u64, color: u32) -> u32 = "SetTextColor"
-    fn bg(dc: u64, mode: i32) -> i32 = "SetBkMode"
-    fn private_font(@ptr path: [u16],flags: u32,reserved: u64) -> i32 = "AddFontResourceExW"
-    fn font(h: i32, w: i32, angle: i32, orientation: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, family: u32, @ptr name: [u16]) -> u64 = "CreateFontW"
-    fn round(x: i32, y: i32, w: i32, h: i32, ew: i32, eh: i32) -> u64 = "CreateRoundRectRgn"
-    fn mask_window(hwnd: u64, rgn: u64, repaint: i32) -> i32 = "SetWindowRgn"
-    fn menu() -> u64 = "CreatePopupMenu"
-    fn append(m: u64, flags: u32, id: u64, @ptr label: [u16]) -> i32 = "AppendMenuW"
-    fn track(m: u64, flags: u32, x: i32, y: i32, reserved: i32, hwnd: u64, rect: u64) -> u32 = "TrackPopupMenu"
-    fn free_menu(m: u64) -> i32 = "DestroyMenu"
-    fn focused() -> u64 = "GetFocus"
-    fn focus(hwnd: u64) -> i32 = "SetForegroundWindow"
-}
-
 priv fn brand(hwnd: u64) needs { Win } {
     let dark = Tick { value: 1 }
     let _ = Win.dark(hwnd,20,mut dark,4)
@@ -129,7 +54,6 @@ priv fn copy_url(hwnd: u64,url: str) -> bool needs { Win, Ole, std.Unsafe } {
     true
 }
 
-priv fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
 
 priv fn label(dc: u64, text: str, x: i32, width: i32, color: u32) needs { Win } {
     let area = Bounds { left: x + 3, top: 0, right: x + width - 3, bottom: 56 }
@@ -268,7 +192,7 @@ priv fn paint(strip: Strip,hwnd: u64, width: i32, pins: Vec<Link>, scale: u32, h
             let _ = Desk.origin(dc,pixels(at*fold/100,scale)*2,pixels(39*fold/100,scale)*2,0)
             let _ = Desk.viewport(dc,pixels(span,scale)*2,pixels(high,scale)*2,0)
         }
-        block(dc,0,0,width,56,bgr(blood_red()))
+        block(dc,0,0,width,56,bgr(if hover.ink.secret && (hover.outside || wet) { 0x2563eb } else { blood_red() }))
         round_box(dc,1,1,width-2,54,30,0x0b0909)
         rail_content(dc,face,strip,width,pins,hover,note)
         if fold > 0 { let _ = Desk.origin(dc,0,0,0) }
@@ -422,7 +346,7 @@ priv fn focus_workspace(page: str) -> bool needs { Win,Desk } {
             "--history" => 115
             "--import" => 117
             "--settings" | "--panel-options" => 118
-            "--folders" => 119
+            "--vault" => 119
             "--records" => 120
             "--note" => 121
             "--search" => 114 // F3 focuses the library search. F11 toggles native fullscreen.
@@ -458,6 +382,7 @@ priv fn bar_menu(opts: DeskOptions,english: bool,hwnd: u64, x: i32, y: i32, pin:
         if enabled(opts,3) { let _ = Win.append(menu,0,54,wide(tx(english,"Закладки","Bookmarks"))) }
         if enabled(opts,8) { let _ = Win.append(menu,0,59,wide(tx(english,"Дневник","Diary"))) }
         if enabled(opts,9) { let _ = Win.append(menu,0,58,wide(tx(english,"Записи","Records"))) }
+        if enabled(opts,12) { let _ = Win.append(menu,0,63,wide("Vault")) }
         let _ = Win.append(menu,0,5,wide(tx(english,"Настройки","Settings")))
         let _ = Win.append(menu,0x800,0,wide(""))
         let _ = Win.append(menu,0,60,wide(tx(english,"Панель управления","Control Panel")))
@@ -536,28 +461,29 @@ priv fn available(area: Bounds,opts: DeskOptions,mut hover: Hover) -> u64 {
 }
 
 
-priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,mut displaced: bool) needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,mut displaced: bool) needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, VaultDevice } {
     let ready = Ole.init(0) >= 0
     let reset = Desk.message_id(wide("TaskbarCreated"))
     let _ = Desk.subclass(hwnd,Desk.panel_proc().raw(),1,reset.to_u64())
     let preferred = runtime_options(desk_options())
     let standalone = host.slots != 0
     let explorer = !probe && !standalone
-    if standalone { preferred.launcher = true; if host.isolated { preferred.caps = false } }
+    if standalone { preferred.launcher = enabled(preferred,7); if host.isolated { preferred.caps = false } }
     let panel = probe || standalone || enabled(preferred,5)
     let bookmarks = enabled(preferred,3)
+    let vault_on = enabled(preferred,12)
     let diary = enabled(preferred,8)
     let apps = enabled(preferred,7)
-    let keys = enabled(preferred,11)
+    let keys = !host.isolated && enabled(preferred,11)
     // Listen before tray discovery and bookmark I/O. An early Win release
     // waits on the bar queue while its initial frame is being prepared.
     let launcher = LaunchPanel {}
-    if !probe { set_launch_keys(mut launcher.keys,hwnd,preferred.launcher,preferred.caps) }
+    if !probe && !host.isolated { set_launch_keys(mut launcher.keys,hwnd,preferred.launcher,preferred.caps) }
     defer {
         for id in [1u64,5,6,7,18,20,0x519] { let _ = Desk.stop_timer(hwnd,id) }
         if panel { let _ = Win.show(hwnd,0) }
     }
-    let drop = if ready && panel && bookmarks { attach(hwnd) } else { 0 }
+    let drop = if ready && panel && (bookmarks || vault_on) { attach_target(hwnd,(if bookmarks { 4 } else { 0 })+(if vault_on { 2 } else { 0 })) } else { 0 }
     defer {
         if drop != 0 { let _ = Ole.unhook(hwnd); let _ = decref(drop) }
         if ready { Ole.end() }
@@ -606,13 +532,13 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
     let width = if panel { bar_size(mut strip,hwnd,pins.len()+(if hover.extra > 0 { 1 } else { 0 }), area, opts) } else { 0 }
     let _ = Win.timer(hwnd, 1, 1500, 0)
     if panel && explorer { let _ = Win.timer(hwnd,18,350,0) }
-    if standalone && !probe {
+    if standalone && !probe && !host.isolated {
         let _ = Win.hotkey(hwnd,0x518,0x4008,69)
         let _ = Win.hotkey(hwnd,0x519,0x4008,73)
         let _ = Win.hotkey(hwnd,0x51a,0x4003,0x79)
     }
     defer {
-        if standalone && !probe {
+        if standalone && !probe && !host.isolated {
             let _ = Win.offkey(hwnd,0x518)
             let _ = Win.offkey(hwnd,0x519)
             let _ = Win.offkey(hwnd,0x51a)
@@ -625,11 +551,11 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
     let press_kind: u32 = 0
     let binding: i32 = 0
     let bound = probe || !keys || !diary || bind_shortcut(hwnd,mut binding,opts)
-    if panel { paint(strip,hwnd,width,pins,opts.scale,hover, if bookmarks && drop == 0 { "Нет доступа" } else if !bound { "Сочетание занято" } else if reserved.failed { "Нет места для панели" } else { "" }) }
+    if panel { paint(strip,hwnd,width,pins,opts.scale,hover, if (bookmarks || vault_on) && drop == 0 { "Нет доступа" } else if !bound { "Сочетание занято" } else if reserved.failed { "Нет места для панели" } else { "" }) }
     if panel && (!probe || standalone) { let _ = Win.show(hwnd,4) }
     let q = FastNote {}
     let next_index: u64 = 0
-    if !probe && apps {
+    if !probe && apps && !host.isolated {
         load_programs(mut launcher)
         let roots = program_roots()
         for i in 0..roots.len() {
@@ -911,12 +837,19 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
             let cell = hover.slot
             let was = hover.outside
             let old_x = hover.ink.x
+            let old_secret = hover.ink.secret
             hover.keyboard = false
-            if e.wp == 1 { drag_target(mut hover,position_from(hwnd,e.lp,opts.scale),pins) }
-            else { clear_target(mut hover) }
-            if !was && hover.outside { hover.ink = InkDrop { x: hover.ink.x,start: Desk.uptime_ms() } }
+            if e.wp == 1 || e.wp == 2 {
+                let is_secret = e.wp == 2
+                drag_target(mut hover,position_from(hwnd,e.lp,opts.scale),pins)
+                hover.ink.secret = is_secret
+                if !was && hover.outside { hover.ink = InkDrop { x: hover.ink.x,start: Desk.uptime_ms(),secret: is_secret } }
+            } else {
+                clear_target(mut hover)
+                if !hover.ink.landed { hover.ink.secret = false }
+            }
             if was && !hover.outside { hover.ink.finish = Desk.uptime_ms() }
-            if gap != hover.gap || was != hover.outside || cell != hover.slot || (!hover.motion && old_x != hover.ink.x) {
+            if gap != hover.gap || was != hover.outside || cell != hover.slot || old_secret != hover.ink.secret || (!hover.motion && old_x != hover.ink.x) {
                 hover.camera = 0
                 hover.tool = 0
                 strip.hover = std.u64.MAX
@@ -997,10 +930,33 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
             continue
         }
         if e.message == 0x8061 {
-            if !bookmarks || drop == 0 { continue }
+            if drop == 0 { continue }
             let raw = take_drop(drop)
-            let urls = drop_urls(raw,e.wp == 1)
-            let title = drop_label(raw,e.wp == 1)
+            let kind = if e.wp == 4 { plain_drop_kind(raw) } else { e.wp }
+            if kind == 2 {
+                clear_target(mut hover)
+                hover.ink.finish = 0
+                if !vault_on {
+                    hover.ink.secret = false
+                    paint(strip,hwnd,width,pins,opts.scale,hover,tx(hover.english,"Vault отключён","Vault disabled"))
+                    continue
+                }
+                let (saved_secret,note,_id) = save_dropped_secret(folder(),raw,hover.english)
+                if saved_secret {
+                    hover.ink.secret = true
+                    hover.ink.finish = Desk.uptime_ms()
+                    hover.ink.landed = true
+                    if hover.motion { let _ = Win.timer(hwnd,5,16,0) }
+                } else {
+                    hover.ink.secret = false
+                }
+                paint(strip,hwnd,width,pins,opts.scale,hover,note)
+                continue
+            }
+            hover.ink.secret = false
+            if !bookmarks { continue }
+            let urls = drop_urls(raw,kind == 1)
+            let title = drop_label(raw,kind == 1)
             drag_target(mut hover,position_from(hwnd,e.lp,opts.scale),pins)
             let folder = if hover.into && hover.slot < pins.len() { pins[hover.slot].id } else { 0 }
             let group_name = if folder != 0 { pins[hover.slot].title.clone() } else { "" }
@@ -1063,7 +1019,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
                     if hide { start_taskbar(mut taskbar) } else { end_taskbar(mut taskbar) }
                 }
                 let fresh = runtime_options(desk_options())
-                if standalone { fresh.launcher = true; if host.isolated { fresh.caps = false } }
+                if standalone { fresh.launcher = enabled(fresh,7); if host.isolated { fresh.caps = false } }
                 if keys && diary && (binding == 0 || preferred.key != fresh.key || preferred.mods != fresh.mods) {
                     if !bind_shortcut(hwnd,mut binding,fresh) {
                         fresh.key = preferred.key
@@ -1072,7 +1028,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
                     }
                 }
                 if !opts.caps && fresh.caps { let _reset = reset_caps() }
-                if !probe { set_launch_keys(mut launcher.keys,hwnd,fresh.launcher,fresh.caps) }
+                if !probe && !host.isolated { set_launch_keys(mut launcher.keys,hwnd,fresh.launcher,fresh.caps) }
                 if !warning.is_empty() { let raw = desk_options(); raw.key = preferred.key; raw.mods = preferred.mods; let _saved = remember(raw) }
                 hover.marks = fresh.marks
                 if q.shell != 0 && (q.day_icon != fresh.marks.days || q.tone.english != hover.english) {
@@ -1228,6 +1184,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
             }
             if act == 59 { let _opened = show_page("--note"); continue }
             if act == 58 { let _opened = show_page("--records"); continue }
+            if act == 63 { if enabled(opts,12) { let _opened = show_page("--vault") }; continue }
             if standalone && (act == 45 || act == 25) { continue }
             if act == 45 {
                 let note = toggle_taskbar(hwnd,mut taskbar)
@@ -1385,7 +1342,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
                 54 => "--search"
                 _ => "--library"
             }
-            if !allowed_mode(opts,mode) { mode = if bookmarks { "--library" } else if diary { "--note" } else if enabled(opts,9) { "--records" } else { "--settings" } }
+            if !allowed_mode(opts,mode) { mode = if bookmarks { "--library" } else if diary { "--note" } else if enabled(opts,9) { "--records" } else if enabled(opts,12) { "--vault" } else { "--settings" } }
             if !show_page(mode) { paint(strip,hwnd,width,pins,opts.scale,hover, "Не удалось открыть окно") }
             continue
         }
@@ -1399,7 +1356,7 @@ priv fn session(hwnd: u64,probe: bool,host: ShellHost,mut reload_session: bool,m
     if prev != 0 { let _ = Win.delete(prev) }
 }
 
-pub fn dock(probe: bool) -> u8 needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn dock(probe: bool) -> u8 needs { Win, Desk, Ole, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, VaultDevice } {
     let pid = Desk.current_pid()
     let standalone = (std.sys.Env.arg(0) ?? "") == "--standalone-shell"
     let isolated = standalone && (std.sys.Env.arg(2) ?? "") == "--isolated"

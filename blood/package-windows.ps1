@@ -34,7 +34,7 @@ if (!$PackageOnly) {
     $originalLocal=$env:LOCALAPPDATA
     try {
         $env:LOCALAPPDATA=(New-Item "$work/TestProfile" -ItemType Directory).FullName
-        foreach($check in '--test-drop','--test-vault','--test-knowledge','--test-camera','--test-rich','--test-guard'){
+        foreach($check in '--test-drop','--test-vault','--test-secret-vault','--test-knowledge','--test-camera','--test-rich','--test-guard'){
             $proc=Start-Process -FilePath "$payload/Leaf.exe" -WindowStyle Hidden -ArgumentList $check -PassThru -RedirectStandardOutput "$work/$check.txt" -RedirectStandardError "$work/$check.err"
             if(!$proc.WaitForExit(30000)){$proc.Kill();$proc.WaitForExit();throw "Timeout $check"}
             if($proc.ExitCode -ne 0){throw "Check failed $check, code $($proc.ExitCode)"}

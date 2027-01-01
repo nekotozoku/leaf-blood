@@ -23,6 +23,7 @@ pub enum Msg {
     AppleKey { text: str }
     AppleBind
     Go { page: Page }
+    VaultDropTick
     Month { forward: bool }
     Today
     FullLibrary
@@ -58,6 +59,7 @@ pub enum Msg {
     RecordSource { path: str }
     Timeline { date: str }
     DiaryTab { feed: bool,search: bool }
+    DiaryMerge { what: DiaryAct }
     MoreDays
     Pane { input: PaneInput }
     WheelPane { dy: f32,precise: bool,limit: f32,ns: u64 }
@@ -93,6 +95,9 @@ pub enum Msg {
     CopyAddress
     DismissOpen
     Edit { index: u64 }
+    RenameTitle { index: u64 }
+    SaveTitle
+    CancelTitle
     Save
     Pin { index: u64 }
     Trash { index: u64 }
@@ -127,12 +132,15 @@ pub enum Msg {
     Look { name: str }
     Motion
     Layout
+    Vault { what: VaultAct }
+    VaultFieldEdit { slot: u32,change: ui.FieldChange }
 }
 
 @derive(Copy, Eq)
-pub enum Page { Pins, Library, Add, Note, Import, Settings, History, GoSettings, Knowledge, Calendar, Backups, Phone, Remote }
+pub enum Page { Pins, Library, Add, Note, Import, Settings, History, GoSettings, Knowledge, Calendar, Backups, Phone, Remote, Vault }
 
 pub struct State {
+    vault: SecretVaultState = SecretVaultState {}
     removing: Removal = Removal {}
     removed: RemovedFile = RemovedFile {}
     count_revision: u64 = std.u64.MAX
@@ -140,6 +148,7 @@ pub struct State {
     read_counts: bool = true
     grid: bool = false
     section: SectionEdit = SectionEdit {}
+    rename: TitleEdit = TitleEdit {}
     moving: LinkMotion = LinkMotion {}
     purge: u64 = std.u64.MAX
     updates: UpdateInfo = UpdateInfo {}
@@ -149,7 +158,7 @@ pub struct State {
     bar_watching: bool = false
     shell_active: bool = false
     shell_busy: bool = false
-    shell_reduced: bool = false
+    shell_paused: u64 = 0
     settings_bar: BarPreferences = BarPreferences {}
     polish: PolishJob = PolishJob {}
     wall_tex: u64 = 0
@@ -183,6 +192,9 @@ pub struct State {
     editing_entry: bool = false
     show_feed: bool = false
     diary_query: str = ""
+    diary_selecting: bool = false
+    diary_sel: Vec<str> = []
+    diary_merge: DiaryMergeJob = DiaryMergeJob {}
     feed: Vec<u64> = []
     feed_epoch: u64 = 0
     flow: Flow = Flow {}
@@ -384,7 +396,9 @@ priv fn save_day(mut s: State,take: bool) needs { std.sys.Fs, std.sys.Env, std.s
 
 priv fn device_settings(s: State) -> bool { s.page is .Settings && s.settings_section == 4 }
 
-priv fn navigate(mut s: State, page: Page) needs { std.sys.Clock } {
+priv fn navigate(mut s: State, page: Page) needs { std.sys.Clock,std.sys.Fs } {
+    diary_reset_choice(mut s)
+    s.rename = TitleEdit {}
     s.section = SectionEdit {}
     s.purge = std.u64.MAX
     s.atlas = Atlas {}
@@ -394,6 +408,19 @@ priv fn navigate(mut s: State, page: Page) needs { std.sys.Clock } {
     s.quick_day = false
     s.quick_base = ""
     s.fallback = ""
+    if !(page is .Settings) { vault_clear_pass_inputs(mut s.vault) }
+    if !(page is .Vault) { s.vault.reveal = false; s.vault.draft.show_secret = false; s.vault.unlock_input = VaultInput {} }
+    if page is .Vault {
+        s.vault.view = .Browse
+        s.vault.draft = VaultDraft {}
+        s.vault.import_preview = VaultImportPreview {}
+        s.vault.confirm_delete = false
+    } else if s.page is .Vault {
+        s.vault.view = .Browse
+        s.vault.draft = VaultDraft {}
+        s.vault.import_preview = VaultImportPreview {}
+        s.vault.confirm_delete = false
+    }
     s.page = page
     s.panes.clear()
     s.flow = Flow {}
@@ -448,11 +475,12 @@ priv fn begin_edit(mut s: State,index: u64) {
     s.page = .Add
 }
 
-priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,Desk,ui.WindowHost,std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,Desk,ui.WindowHost,std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, VaultDevice } {
     let modules = s.settings_bar.values
     if msg is .Go { page } && !allowed_page(modules,page) { return }
-    if !enabled(modules,8) && (msg is .QuickNote || msg is .DayCheck || msg is .DiaryTab { .. } || msg is .Date { .. }) { return }
+    if !enabled(modules,8) && (msg is .QuickNote || msg is .DayCheck || msg is .DiaryTab { .. } || msg is .DiaryMerge { .. } || msg is .Date { .. }) { return }
     if !enabled(modules,9) && (msg is .Book { .. } || msg is .RecordSource { .. }) { return }
+    if !enabled(modules,12) && (msg is .Vault { .. } || msg is .VaultFieldEdit { .. }) { return }
     if !enabled(modules,3) && (msg is .FindElsewhere || msg is .RestartChecks || msg is .Export || msg is .SiteAuto || msg is .SiteCheck || msg is .SiteOptions || msg is .SiteTranslate || msg is .Filter { .. } || msg is .ShowLink { .. } || msg is .Search || msg is .SiteQueue || msg is .SiteTick || msg is .CheckProgress || msg is .ImportFrom { .. } || msg is .FullLibrary || msg is .Capture) { return }
     if msg is .Go { .. } || msg is .DiaryTab { .. } || msg is .Date { .. } || msg is .Text { .. } || msg is .Book { what: .Read,.. } { s.removing = Removal {} }
     if !(msg is .EmptyTrash { .. }) && (msg is .Text { .. } || msg is .ClearSearch || msg is .Select { .. } || msg is .Turn { .. }) { s.purge = std.u64.MAX }
@@ -567,6 +595,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
             if item >= 1000 {
                 change_module(mut s,(item-1000).to_u64())
                 if item == 1009 && enabled(s.settings_bar.values,9) { load_folder_preferences(mut s) }
+                if item == 1012 && enabled(s.settings_bar.values,12) { ensure_vault_loaded(mut s.vault,folder()) }
                 return
             }
             if item == 10 || (item >= 300 && item <= 318) || (item >= 900 && item <= 902) {
@@ -614,7 +643,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
             if section == 3 { disk.marks = IconRules {} }
             else {
                 let pick = match section { 0 => disk.marks.bookmarks,1 => disk.marks.days,_ => disk.marks.records }
-                if option < 3 { pick.shape = option } else if option < 9 { pick.tint = option-3 }
+                if option < 3 { pick.shape = option.to_u8() } else if option < 9 { pick.tint = (option-3).to_u8() }
                 match section { 0 => disk.marks.bookmarks = pick,1 => disk.marks.days = pick,_ => disk.marks.records = pick }
             }
             if remember(disk) {
@@ -688,12 +717,17 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
                 s.list_scope = s.scope.clone()
                 s.list_start = s.start
             }
-            if page is .Settings && (list || from is .Knowledge || from is .Note || from is .History || from is .Calendar) {
+            if page is .Settings && (list || from is .Knowledge || from is .Note || from is .History || from is .Calendar || from is .Vault) {
                 s.return_page = if list { .Library } else { from }
             }
 
             if page is .Note { sync_library(mut s) }
             navigate(mut s,page)
+            if page is .Vault {
+                ensure_vault_loaded(mut s.vault,folder())
+                s.vault.now_sec = std.sys.Clock.wall().ns/1000000000
+            }
+            if page is .Settings && s.settings_section == 12 && enabled(modules,12) { ensure_vault_loaded(mut s.vault,folder()) }
             if page is .Library && (list || from is .Note || from is .Knowledge || from is .Calendar || from is .History || from is .Settings) {
                 s.query = s.list_query.clone()
                 s.filter = s.list_filter
@@ -716,6 +750,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
         }
         .ListOrder => {
             if s.page is .Knowledge { book_action(mut s,.Sort,(s.books.order+1)%3) }
+            else if s.page is .Vault { s.vault.order = (s.vault.order+1)%3; s.vault.start = 0; s.panes = [] }
             else { s.list_order = (s.list_order+1)%3; s.cache.ready = false; s.start = 0; s.flow = Flow {}; s.detail = std.u64.MAX; s.card_only = false }
         }
         .Select { index } => {
@@ -851,20 +886,27 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
             records_origin(mut s,path)
             if s.books.opened < s.books.rows.len() && record_editable(s.books.rows[s.books.opened].path) { edit_source(mut s,mut cmds) }
         }
+        .DiaryMerge { what } => diary_action(mut s,what,mut cmds)
         .DiaryTab { feed,search } => {
             if feed && !s.show_feed && s.dirty { save_day(mut s,false); if s.dirty { return } }
             sync_library(mut s)
             if s.editing_entry && (feed || s.show_feed) && !s.dirty { open_today(mut s,today()) }
+            diary_reset_choice(mut s)
             s.show_feed = feed
             if !feed { cmds.focus(note_id()) }
             else if search { cmds.focus(diary_search_id()) }
         }
         .Timeline { date } => {
             if s.dirty { save_day(mut s,false); if s.dirty { return } }
+            diary_reset_choice(mut s)
             s.show_feed = true
             s.diary_query = ""
             s.time_revision = std.u64.MAX
             note_times(mut s)
+            if !s.diary_slots.contains(date) {
+                s.status = tx(s.english,"За этот день сохранилась только отметка активности","Only activity history remains for this day")
+                return
+            }
             s.note_cursor = s.diary_slots.get(date) ?? 0
             s.feed_limit = 24
             s.flow = Flow {}; s.feed_epoch += 1
@@ -873,6 +915,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
         .DragPane { pos,at } => { s.flow.at = pos; s.flow.target = pos; s.flow.held = true; s.flow.grab = at }
         .DropPane => s.flow.held = false
         .Pane { .. } => {}
+        .VaultDropTick => {}
         .FlowTick => { advance_flow(mut s.flow); advance_panes(mut s.panes) }
         .MoreDays => { s.feed_limit += 24; s.time_revision = std.u64.MAX }
         .Heat { weeks } => s.weeks_back = std.num.clamp(weeks,0,5200)
@@ -893,7 +936,9 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
             if device_settings(s) && section != 4 { s.pairing = ""; release_remote(mut s) }
             if section == 4 { actual_phone(mut s) }
             if section == 6 { ai_action(mut s,.Setup) }
-            if module_section(section) && !s.settings_bar.changed_login && !s.settings_bar.changed_taskbar && s.settings_bar.original == s.settings_bar.values && s.settings_bar.hotkey == shortcut_caption(s.settings_bar.original) { s.settings_bar = bar_preferences() }
+            if section == 12 && enabled(modules,12) { ensure_vault_loaded(mut s.vault,folder()) }
+            if section != 12 { vault_clear_pass_inputs(mut s.vault) }
+            if std.os.target() is .Windows && module_section(section) && !s.settings_bar.changed_login && !s.settings_bar.changed_taskbar && s.settings_bar.original == s.settings_bar.values && s.settings_bar.hotkey == shortcut_caption(s.settings_bar.original) { s.settings_bar = bar_preferences() }
             s.settings_section = section
             s.status = ""
         }
@@ -926,14 +971,25 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
         .Closing => {
             if s.dirty { save_day(mut s,false) }
             if s.dirty { return }
+            clear_vault_clipboard(mut s)
+            if s.floating {
+                if s.vault.mode == "password" && vault_is_unlocked(s.vault) { lock_secret_vault(mut s.vault) }
+                s.vault.reveal = false
+                s.vault.draft.show_secret = false
+                s.vault.pass_setup = false
+                vault_clear_pass_inputs(mut s.vault)
+            }
             if s.capture { cmds.send(.EndCapture) }
             else if s.floating { s.visible = false } else { cmds.quit() }
         }
         .Exit => {
             if s.dirty { save_day(mut s,false) }
-            if !s.dirty { cmds.quit() }
+            if s.dirty { return }
+            clear_vault_clipboard(mut s)
+            cmds.quit()
         }
         .Text { slot, value } => {
+            if slot >= 30 && slot <= 44 && (!enabled(modules,12) || !(s.page is .Vault) || !vault_is_unlocked(s.vault) || !(s.vault.view is .Edit) && slot != 30) { return }
             if s.page is .Add && (slot <= 2 || slot == 6 || slot == 8) { s.card_touched = true }
             match slot {
                 0 => s.url = move value
@@ -942,6 +998,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
                 10 => { if s.books.stem.is_empty() { s.books.path = move value; s.books.confirm = false } }
                 22 => { s.diary_query = move value; s.note_cursor = 0; s.feed_limit = 24; s.flow = Flow {}; s.feed_epoch += 1; s.time_revision = std.u64.MAX }
                 21 => records_search(mut s,move value)
+                23 => s.rename.title = move value
                 18 | 19 | 20 => remote_text(mut s.remote,slot,value)
                 17 => { if s.phone.since == 0 { s.phone.port = clip(value,12); s.phone.confirm = false } }
                 12 => { s.picker.edit = move value; s.picker.warning = "" }
@@ -950,10 +1007,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
                 8 => s.description = move value
                 6 => s.tags = move value
                 3 => { s.flow = Flow {}; s.fallback = ""; s.query = move value; s.start = 0; s.detail = std.u64.MAX; s.search_epoch += 1; s.card_only = false }
+                slot if slot >= 30 && slot <= 44 => secret_vault_text(mut s,slot.to_u32(),move value)
                 _ => { if s.source != value { forget_scan(mut s) }; s.source = move value }
             }
         }
         .SaveNote => {
+            diary_reset_choice(mut s)
             if record_editor(s) { save_source(mut s); return }
             if s.page is .Remote { remote_action(mut s,.Save,0); return }
             if !(s.page is .Note) { return }
@@ -982,6 +1041,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
         .Skip => s.offer = next_offer(mut s.pending,s.note)
         .NextLink => s.offer = rotate_offer(mut s.pending,s.offer,s.note)
         .Date { date } => {
+            diary_reset_choice(mut s)
             s.polish = PolishJob {}
             s.now = today()
             if s.dirty { save_day(mut s,false) }
@@ -998,6 +1058,17 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
             cmds.focus(note_id())
         }
         .Edit { index } => begin_edit(mut s,index)
+        .RenameTitle { index } => {
+            if s.page is .Knowledge && index < s.books.rows.len() {
+                let row = s.books.rows[index]
+                s.rename = TitleEdit { path: row.path.clone(),title: row.card.title.clone() }
+            } else if (s.page is .Library || s.page is .Pins) && index < s.data.links.len() {
+                let link = s.data.links[index]
+                s.rename = TitleEdit { id: link.id,title: site_title(link,s.sites.cards.get(link.url) ?? SiteInfo {}) }
+            }
+        }
+        .SaveTitle => save_title(mut s)
+        .CancelTitle => s.rename = TitleEdit {}
         .Save => {
             let next = s.data.clone()
             let url = capture_site(s.url)
@@ -1124,6 +1195,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
             s.pairing = ""
         }
         .Turn { start } => {
+            if s.page is .Vault { s.vault.start = start; s.panes = []; return }
             s.flow = Flow {}
             s.fallback = ""
             if s.page is .Import { let tab = s.preview; preview_page(mut s,tab,start) }
@@ -1192,6 +1264,17 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win,
             let compact = !s.data.compact
             let motion = s.data.motion
             choose_look(mut s,name,compact,motion)
+        }
+        .Vault { what } => vault_action(mut s,what,mut cmds)
+        .VaultFieldEdit { slot,change } => {
+            let on_vault = s.page is .Vault
+            let in_settings = s.page is .Settings && s.settings_section == 12
+            let unlocked = vault_is_unlocked(s.vault)
+            let ok = if slot == 34 { on_vault && s.vault.view is .Edit && unlocked }
+                else if slot == 40 { on_vault && s.vault.status is .NeedsPassword }
+                else if slot == 41 || slot == 42 { in_settings && s.vault.pass_setup && unlocked }
+                else { false }
+            if ok { vault_field_edit(mut s,slot,move change) }
         }
     }
 }
@@ -1273,29 +1356,46 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("workspace",ui.Box { w: .Fill,h: .Fill,gap: if v.height() < 500.0 { 7.0 } else { 13.0 },pad: ui.Insets.xy(if workspace_width(v.width()) < 540.0 { 10.0 } else { 23.0 },if v.height() < 500.0 { 9.0 } else { 18.0 }) }) { mut v =>
         let list = s.page is .History || s.page is .Library || s.page is .Pins
         let records = s.page is .Knowledge && s.books.ready && s.books.opened >= s.books.rows.len()
-        if s.section.open && (s.page is .Library || s.page is .Pins) {
+        let vault = s.page is .Vault && vault_is_unlocked(s.vault) && s.vault.view is .Browse && s.vault.selected == 0
+        if (!s.rename.path.is_empty() && s.page is .Knowledge) || (s.rename.id != 0 && (s.page is .Library || s.page is .Pins)) {
+            v.row("rename",ui.Box { gap: 8.0,align: .Center }) { mut v =>
+                v.col("name",ui.Box { w: .Fill }) { mut v =>
+                    v.field("title",tx(s.english,"Название","Title"),s.rename.title,field) { move value => .Text { slot: 23,value: move value } }
+                }
+                v.button_styled("save",tx(s.english,"Сохранить","Save"),primary,.SaveTitle)
+                v.button_styled("cancel",tx(s.english,"Отмена","Cancel"),normal,.CancelTitle)
+            }
+            v.key(.Enter,ui.Mods {},.SaveTitle)
+        } else if s.section.open && (s.page is .Library || s.page is .Pins) {
             section_editor(mut v,s,normal,primary,ink)
-        } else if !s.atlas.open && !s.picker.opened && (records || !(s.page is .Add || s.page is .Note || s.page is .Knowledge || s.page is .Settings || s.page is .Import || remote_editor(s))) {
+        } else if !s.atlas.open && !s.picker.opened && (vault || records || !(s.page is .Add || s.page is .Note || s.page is .Knowledge || s.page is .Settings || s.page is .Import || s.page is .Vault || remote_editor(s))) {
             v.row("tools",ui.Box { gap: 10.0,align: .Center }) { mut v =>
-                if list || records {
+                if list || records || vault {
                     v.col("search",ui.Box { w: .Fill }) { mut v =>
-                        if records {
+                        if vault {
+                            v.field("query",tx(s.english,"Название, сайт или логин","Title, site or username"),s.vault.query,field) { move value => .Text { slot: 30,value: move value } }
+                        } else if records {
                             v.field("query",tx(s.english,"Название, папка или текст","Title, folder or text"),s.books.filter,field) { move value => .Text { slot: 21,value: move value } }
                         } else { v.field("query",if s.page is .History { tx(s.english,"Поиск по дате и тексту заметки","Search by date or note text") } else { tx(s.english,"Название, домен, тег или фраза","Title, domain, tag or phrase") },s.query,field) { move value => .Text { slot: 3,value: move value } } }
                         let key = v.last_id()
                         v.key(.Char { ch: 'k' },ui.Mods { ctrl: true },.Focus { key })
                         v.key(.Char { ch: 'k' },ui.Mods { cmd: true },.Focus { key })
                     }
-                    if records && !s.books.filter.is_empty() {
+                    if vault && !s.vault.query.is_empty() {
+                        v.button_box("clear",tx(s.english,"Сбросить","Clear"),.Fixed(89.0),.Fixed(40.0),normal,.Text { slot: 30,value: "" })
+                    } else if records && !s.books.filter.is_empty() {
                         v.button_box("clear",tx(s.english,"Сбросить","Clear"),.Fixed(89.0),.Fixed(40.0),normal,.Text { slot: 21,value: "" })
-                    } else if !records && !s.query.is_empty() {
+                    } else if !records && !vault && !s.query.is_empty() {
                         v.button_box("clear",tx(s.english,"Сбросить","Clear"),.Fixed(89.0),.Fixed(40.0),normal,.ClearSearch)
                     }
                 } else {
                     let name = match s.page { .Calendar => tx(s.english,"Календарь","Calendar"),.Note => tx(s.english,"Заметка дня","Daily note"),.Settings => tx(s.english,"Настройки","Settings"),.Phone => tx(s.english,"Мобильный доступ","Phone access"),.Remote => tx(s.english,"Другой Leaf","Remote Leaf"),.Backups => tx(s.english,"Копии и черновики","Backups and drafts"),.Import => tx(s.english,"Импорт","Import"),.GoSettings => tx(s.english,"Разбор папок","Folder indexing"),.Knowledge => tx(s.english,"Записи","Records"),_ => "Leaf" }
                     v.text_box("section",name,.Fill,.Fixed(36.0),heading)
                 }
-                if records {
+                if vault {
+                    v.button_styled("login",tx(s.english,"Логин","Login"),normal,vault_msg(.StartAdd { kind: .Login }))
+                    v.button_styled("secret",tx(s.english,"Секрет","Secret"),primary,vault_msg(.StartAdd { kind: .Secret }))
+                } else if records {
                     v.button_box("add",tx(s.english,"Добавить","Add"),.Fixed(108.0),.Fixed(40.0),primary,.Browse { target: .Books })
                     v.describe_click_label(tx(s.english,"Добавить папку","Add folder"))
                 } else if s.page is .Library && s.filter == 4 {
@@ -1322,6 +1422,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             calendar(s,mut v,heading,normal,primary,active)
         } else if s.page is .Knowledge {
             knowledge_view(mut v,s,ink,dim,normal,active,primary,card)
+        } else if s.page is .Vault {
+            draw_vault_page(mut v,s,ink,dim,heading,tone,card,primary,normal,active)
         } else if s.page is .GoSettings {
             ai_settings(mut v,s,ink,dim,normal,active,primary)
         } else if s.page is .Add {
@@ -1366,7 +1468,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             shelf_title(mut v,s,title,n,start,heading,normal)
             let current = if start < n { results[start] } else { std.u64.MAX }
             for k in start..end { if results[k] == s.detail { current = s.detail; break } }
-            if !s.section.open && current < s.data.links.len() && !s.data.links[current].trashed { v.key(.Enter,ui.Mods {},.Open { index: current }) }
+            if s.rename.id == 0 && !s.section.open && current < s.data.links.len() && !s.data.links[current].trashed { v.key(.Enter,ui.Mods {},.Open { index: current }) }
             else if current >= s.data.links.len() && current-s.data.links.len() < s.data.notes.len() {
                 let date = s.data.notes[current-s.data.links.len()].date.clone()
                 v.key(.Enter,ui.Mods {},.Date { date })
@@ -1381,7 +1483,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 if s.grid && !(s.page is .History) && s.filter != 4 && n > 0 {
                     icon_grid(mut v,s,start,end,plain,side,view)
                 } else {
-                let width = std.num.max(80.0,workspace_width(v.width())-276.0-(if side { bookmark_width(v.width())+16.0 } else { 0.0 }))
+                let width = std.num.max(80.0,workspace_width(v.width())-318.0-(if side { bookmark_width(v.width())+16.0 } else { 0.0 }))
                 let offsets = list_offsets(mut v,s,start,end,width)
                 let total = offsets[end-start]
                 let limit = std.num.max(0.0,total-view)
@@ -1410,7 +1512,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                 if k-start >= s.sites.lines.len() { return }
                                 let line = s.sites.lines[k-start]
                                 let summary = if s.data.compact { "" } else { brief_text(mut v,line.summary,std.num.min(520.0,width),2) }
-                                shelf_entry(mut v,s,link.url,line.title,summary,line.meta,width,ink,limit,if link.trashed { .Select { index: i } } else { .Open { index: i } })
+                                shelf_entry(mut v,s,link.url,width,ink,line.title,summary,line.meta,limit,if link.trashed { .Select { index: i } } else { .Open { index: i } },std.u64.MAX)
                                 if !front_visible(link) { v.button_styled("restore",tx(s.english,"Вернуть","Restore"),normal,if !link.trashed && (line.code == 404 || line.code == 410) { .RecoverSite { id: link.id } } else { .Trash { index: i } }) }
                                 if !link.trashed && !link.candidate { pin_button(s.english,mut v,i,link,plain,tone) }
                                 if front_visible(link) { direct_controls(mut v,s,i,plain) }
@@ -1439,10 +1541,17 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                     if s.copying.ok { v.button_styled("open",tx(s.english,"К файлам","Files"),normal,.ExportDirectory) }
                 }
             }
-            if !(s.page is .Note) && !remote_editor(s) && !record_editor(s) && !s.status.is_empty() { v.text_box("status",notice(s.english,s.status),.Fill,.Fixed(20.0),dim) }
+            if !(s.page is .Note) && !remote_editor(s) && !record_editor(s) && !s.status.is_empty() {
+                if s.page is .Vault {
+                    let width = workspace_width(v.width())
+                    vault_lines(mut v,"status",notice(s.english,s.status),width-(if width < 540.0 { 20.0 } else { 46.0 }),dim,ui.Font.sized(13.0,16),13.0)
+                } else {
+                    v.text_box("status",notice(s.english,s.status),.Fill,.Fixed(20.0),dim)
+                }
+            }
         }
     }
-    if !(s.page is .History || s.page is .Library || s.page is .Pins) {
+    if !(s.page is .History || s.page is .Library || s.page is .Pins || s.page is .Vault) {
         v.key(.Char { ch: 'k' },ui.Mods { ctrl: true },.Search)
         v.key(.Char { ch: 'k' },ui.Mods { cmd: true },.Search)
     }
@@ -1453,13 +1562,22 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.F { n: 4 },ui.Mods {},.Go { page: .Note })
     v.key(.F { n: 6 },ui.Mods {},.Go { page: .Import })
     v.key(.F { n: 7 },ui.Mods {},.Go { page: .Settings })
+    v.key(.F { n: 8 },ui.Mods {},.Go { page: .Vault })
     v.key(.F { n: 9 },ui.Mods {},.Go { page: .Knowledge })
     v.key(.F { n: 12 },ui.Mods {},.Backups)
     v.key(.F { n: 10 },ui.Mods {},.Go { page: .Note })
     v.key(.Escape,ui.Mods {},if s.picker.opened { pick_command(.Cancel) }
+        else if !s.rename.path.is_empty() || s.rename.id != 0 { .CancelTitle }
         else if !s.removing.file.is_empty() || !s.removing.day.is_empty() { .RemoveEntry { op: .Cancel } }
         else if s.section.open { .Section { what: .Cancel } }
         else if s.atlas.open { map_msg(.Back) }
+        else if s.page is .Vault && s.vault.view is .Edit { vault_msg(.CancelEdit) }
+        else if s.page is .Vault && s.vault.view is .Import { vault_msg(.CloseImport) }
+        else if s.page is .Vault && s.vault.confirm_delete { vault_msg(.CancelDelete) }
+        else if s.page is .Vault && s.vault.selected != 0 { vault_msg(.Select { id: 0 }) }
+        else if s.page is .Vault && !s.vault.query.is_empty() { .Text { slot: 30,value: "" } }
+        else if s.page is .Note && s.show_feed && s.diary_merge.phase == 2 { diary_msg(.Cancel) }
+        else if s.page is .Note && s.show_feed && s.diary_selecting { diary_msg(.CancelSelect) }
         else if s.filter == 4 && s.purge == s.data.revision { .EmptyTrash { confirm: false } }
         else if s.card_only && s.detail != std.u64.MAX && (s.page is .Pins || s.page is .Library) { .ReturnToList }
         else if !s.query.is_empty() && (s.page is .History || s.page is .Pins || s.page is .Library) { .ClearSearch }
@@ -1471,7 +1589,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         else if s.page is .GoSettings { .Go { page: .Settings } }
         else if record_editor(s) { .CancelSource }
         else if s.page is .Knowledge { .Book { what: .Back,index: 0 } }
-        else if s.page is .Settings { .Go { page: s.return_page } }
+        else if s.page is .Settings { if allowed_page(s.settings_bar.values,s.return_page) { .Go { page: s.return_page } } else { .Go { page: landing(s.settings_bar.values) } } }
         else if s.page is .Import && s.ask_import { .ConfirmImport }
         else { .Go { page: .Library } })
 }
@@ -1483,12 +1601,14 @@ priv fn query(lib: Library, page: Page, filter: u64, q: str, scope: str,keys: Ve
         let others: Vec<u64> = []
         let named = matching_folders(lib,q)
         let folder = collection_id(lib,scope)
+        let exact = "$q\n"
+        let site = q.starts_with("site:")
         for i in 0..lib.links.len() {
             if !scope.is_empty() && lib.links[i].group != scope && !member(lib.links[i],folder) { continue }
-            if q.starts_with("site:") { if map_host(lib.links[i].url) != q[5..q.len()] { continue } }
+            if site { if map_host(lib.links[i].url) != q[5..q.len()] { continue } }
             else if !q.is_empty() && (i >= keys.len() || !keys[i].contains(q)) && !matches_folders(lib.links[i],named) { continue }
             if !matches(lib.links[i],filter,"","") { continue }
-            if q.is_empty() || std.text.lower(lib.links[i].title) == q || std.text.lower(lib.links[i].url) == q { rows.push(i) }
+            if q.is_empty() || (i < keys.len() && exact_search_key(keys[i],exact)) { rows.push(i) }
             else if lib.links[i].pinned { pinned.push(i) }
             else { others.push(i) }
         }
@@ -1548,11 +1668,12 @@ pub fn main() -> u8 {
         if mode.starts_with("--inspect-site=") || mode.starts_with("--refresh-site=") {
             provide { std.Unsafe } { provide { Desk,SiteNet } { return site_probe(std.num.parse_u64(mode[15..mode.len()]) ?? 0,mode.starts_with("--refresh-site=")) } }
         }
-        if mode == "--go-credentials" { provide { std.Unsafe } { provide { GoVault,Ole } { return go_credentials() } } }
+        if mode == "--go-credentials" { provide { std.Unsafe } { provide { OsKeyring,Ole } { return go_credentials() } } }
         if mode.starts_with("--reference-job=") { return reference_worker(mode[16..mode.len()]) }
         if mode == "--test-knowledge" || mode == "--bench-knowledge" { return check_references(mode == "--bench-knowledge") }
         if mode == "--sidebar-counts" { return count_worker() }
         if mode == "--test-vault" || mode == "--bench-vault" { return check_vault(mode == "--bench-vault") }
+        if mode == "--test-secret-vault" { provide { std.Unsafe } { provide { OsKeyring,Ole } { return check_secret_vault() } } }
         if mode == "--bench-search" { return search_benchmark() }
         if mode == "--audit" { return audit_file(std.sys.Env.arg(1) ?? "") }
         if std.os.target() is .Windows {
@@ -1564,6 +1685,9 @@ pub fn main() -> u8 {
                     let _ = Win.env(wide("LEAF_STANDALONE"),wide(""))
                     let result = try_shell(.Managed)
                     if result == 71 { shell_notice("Explorer не отвечает. Откройте Диспетчер задач (Ctrl+Shift+Esc) и перезапустите Проводник.") }
+                    else if result == 66 { shell_notice("Панель Windows не отвечает. Дождитесь запуска Explorer и повторите попытку.") }
+                    else if result == 68 { shell_notice("Панель Leaf занята. Завершите редактирование и повторите попытку.") }
+                    else if result == 69 { shell_notice("Windows не завершила работу Explorer. Обычная панель восстановлена.") }
                     else if result == 67 { shell_notice("Не удалось проверить запущенную панель Leaf. Перезапустите её из установленной версии.") }
                     else if result == 80 { shell_notice("Завершите добавление закладки в Leaf и повторите попытку.") }
                     else if result == 81 { shell_notice("Закройте окна папок Проводника и повторите попытку.") }
@@ -1573,7 +1697,7 @@ pub fn main() -> u8 {
                     else if result != 0 && result != 65 && result != 76 { shell_notice("Не удалось переключить оболочку. Код $result") }
                     return result
                 }
-                if mode == "--test-shell-watch" || mode == "--test-tray" { return watch_shell(std.sys.Process.self_path() ?? "",0,true,"") }
+                if mode == "--test-shell-watch" || mode == "--test-tray" { return watch_shell(std.sys.Process.self_path() ?? "",0,true,"",false) }
                 if mode == "--test-shell-session" { return isolated_shell() }
                 if mode == "--test-standalone-shell" { return test_standalone() }
                 if mode == "--standalone-shell" {
@@ -1602,7 +1726,9 @@ pub fn main() -> u8 {
                 if mode == "--test-strip" { return test_strip() }
                 if mode == "--test-shell" { return check_utilities() }
                 if mode == "--test-drop" { return verify_drop() }
-                if mode.is_empty() || mode == "--soak-panel" || mode == "--standalone-shell" { return dock(mode == "--soak-panel") }
+                if mode.is_empty() || mode == "--soak-panel" || mode == "--standalone-shell" {
+                    provide { OsKeyring,VaultDevice.Live } { return dock(mode == "--soak-panel") }
+                }
                 if mode != "--panel" && focus_workspace(mode) { return 0 }
                 let _ = Win.env(wide("BLOOD_UI_CLEARTYPE"), wide("0"))
                 state.bar_watching = leaf_window("Leaf Blood Bar",false) != 0
@@ -1638,8 +1764,9 @@ pub fn main() -> u8 {
             let base = std.sys.Env.var("LOCALAPPDATA") ?? ""
             "$base/BraveSoftware/Brave-Browser/User Data/Default/Bookmarks"
         } else { "" }
-        navigate(mut state, match mode { "--remote" => .Remote, "--phone" => .Phone, "--backups" => .Backups, "--calendar" => .Calendar, "--records" => .Knowledge, "--history" => .Note, "--add" => .Add, "--note" => .Note, "--import" => .Import, "--settings" | "--panel-options" => .Settings, "--library" => .Library, "--pins" => .Pins, _ => landing(state.settings_bar.values) })
+        navigate(mut state, match mode { "--remote" => .Remote, "--phone" => .Phone, "--backups" => .Backups, "--calendar" => .Calendar, "--records" => .Knowledge, "--vault" => .Vault, "--history" => .Note, "--add" => .Add, "--note" => .Note, "--import" => .Import, "--settings" | "--panel-options" => .Settings, "--library" => .Library, "--pins" => .Pins, _ => landing(state.settings_bar.values) })
         if state.page is .Knowledge { refresh_references(mut state) }
+        if state.page is .Vault { provide { std.Unsafe } { provide { OsKeyring,Ole,VaultDevice.Live } { ensure_vault_loaded(mut state.vault,folder()) } }; state.vault.now_sec = std.sys.Clock.wall().ns/1000000000 }
         if mode == "--backups" { state.restore = recoveries(state.data.revision) }
         if mode.starts_with("--edit-stable=") {
             let id = std.num.parse_u64(mode.split("=")[1]) ?? 0
@@ -1694,12 +1821,23 @@ pub fn main() -> u8 {
             state.settings_bar = bar_preferences()
             mode_action(mut state,false)
         } } }
-        else { state.settings_bar.values.marks = desk_options().marks }
+        else { let o = desk_options(); state.settings_bar.values = o; state.settings_bar.original = o }
         let runner = ui.app.Runner.open<Surface, Msg>()
         defer runner.close()
         let registered: u64 = 0
+        let vault_drop = VaultDropHook {}
+        let vault_ole = false
+        defer {
+            if std.os.target() is .Windows {
+                provide { std.Unsafe } { provide { Ole,Desk } {
+                    update_vault_drop_hook(mut vault_drop,0,false)
+                    if vault_ole { Ole.end() }
+                } }
+            }
+        }
         let formatter: Option<std.sys.IoChild> = .None
         let peer: Option<std.sys.IoChild> = .None
+        let merge_child: Option<std.sys.IoChild> = .None
         while runner.next(mut state, shell, render,
             |mut s, move msg, mut cmds| {
                 if msg is .HintReady { seq } { if s.help.seq == seq { s.help.ready = true }; return }
@@ -1709,7 +1847,7 @@ pub fn main() -> u8 {
                     return
                 }
                 if msg is .Pane { .. } || msg is .DragPane { .. } || msg is .DropPane || msg is .WheelPane { .. } {
-                    provide { std.Unsafe } { provide { Desk,Win } { update(mut s,move msg,mut cmds) } }
+                    provide { std.Unsafe } { provide { Desk,Win,OsKeyring,Ole,VaultDevice.Live } { update(mut s,move msg,mut cmds) } }
                     return
                 }
                 let item: u64 = 0
@@ -1724,8 +1862,29 @@ pub fn main() -> u8 {
                         if s.bar_watching { msg = .Refresh }
                     } }
                 }
+                if msg is .VaultDropTick {
+                    if std.os.target() is .Windows && s.page is .Vault && enabled(s.settings_bar.values,12) {
+                        provide { std.Unsafe } { provide { Ole,OsKeyring,VaultDevice.Live } {
+                            vault_deliver_drop(mut s,vault_drop.object)
+                            vault_refresh_device(mut s)
+                        } }
+                    }
+                    return
+                }
                 if std.os.target() is .Windows && msg is .Go { page: .Knowledge } {
                     provide { std.Unsafe } { provide { Win,Desk } { dropped = take_folder_drop() } }
+                }
+                if !dropped.is_empty() && s.page is .Vault {
+                    // A drop onto the Vault page is consumed here: it must never
+                    // propagate into Records, even while the vault is locked.
+                    if !enabled(s.settings_bar.values,12) { return }
+                    let low = std.text.lower(dropped)
+                    if low.ends_with(".csv") || low.ends_with(".json") {
+                        vault_open_import_path(mut s,dropped)
+                    } else {
+                        s.status = tx(s.english,"Vault принимает только файлы экспорта .csv или .json","Vault only accepts .csv or .json export files")
+                    }
+                    return
                 }
                 if std.os.target() is .Windows && msg is .Go { page: .Library } && !s.capture {
                     provide { std.Unsafe } { provide { Win,Desk } {
@@ -1764,6 +1923,7 @@ pub fn main() -> u8 {
                     }
                 }
                 else if msg is .Browse { target } {
+                    if target is .Vault && !enabled(s.settings_bar.values,12) { return }
                     if !(s.job.stage is .Writing) && !scanning(s) && (!(target is .Books) || s.books.stem.is_empty()) {
                         if std.os.target() is .Windows {
                             provide { std.Unsafe } { provide { Desk } { select_local(mut s,target,connected_drives()) } }
@@ -1779,21 +1939,21 @@ pub fn main() -> u8 {
                 else if std.os.target() is .Windows && msg is .UseDefault && valid_external(s.fallback) {
                     provide { Win } {
                         let sent = Win.shell(0,0,wide(s.fallback),0,0,1) > 32
-                        provide { std.Unsafe } { provide { Desk,Win } { update(mut s,.Opened { sent },mut cmds) } }
+                        provide { std.Unsafe } { provide { Desk,Win,OsKeyring,Ole,VaultDevice.Live } { update(mut s,.Opened { sent },mut cmds) } }
                     }
                 }
                 else if std.os.target() is .Windows && msg is .ApplyBar && s.page is .Settings {
                     provide { std.Unsafe } { provide { Win,Desk } { apply_preferences(mut s.settings_bar) } }
                 }
                 else if std.os.target() is .Windows && (msg is .Language { .. } || msg is .IconChoice { .. }) {
-                    provide { std.Unsafe } { provide { Desk,Win } { update(mut s,move msg,mut cmds) } }
+                    provide { std.Unsafe } { provide { Desk,Win,OsKeyring,Ole,VaultDevice.Live } { update(mut s,move msg,mut cmds) } }
                     provide { Win } {
                         let bar = Win.find(0,wide("Leaf Blood Bar"))
                         if bar != 0 { let _ = Win.post(bar,0x8063,0,0) }
                     }
                 }
-                else if item > 0 { provide { std.Unsafe } { provide { Desk,Win } { update(mut s,.ShowLink { id: item },mut cmds) } } }
-                else { provide { std.Unsafe } { provide { Desk,Win } { update(mut s,move msg,mut cmds) } } }
+                else if item > 0 { provide { std.Unsafe } { provide { Desk,Win,OsKeyring,Ole,VaultDevice.Live } { update(mut s,.ShowLink { id: item },mut cmds) } } }
+                else { provide { std.Unsafe } { provide { Desk,Win,OsKeyring,Ole,VaultDevice.Live } { update(mut s,move msg,mut cmds) } } }
                 if !dropped.is_empty() && s.page is .Knowledge && s.books.stem.is_empty() {
                     choose_result(mut s,.Books,ChosenPath { path: move dropped })
                     use_picked(mut s)
@@ -1828,6 +1988,12 @@ pub fn main() -> u8 {
                 })
             }
             peer = pump_remote(mut state.remote,move peer)
+            merge_child = pump_diary_merge(mut state.diary_merge,move merge_child)
+            if state.diary_merge.phase >= 3 {
+                let _ = runner.send(mut state,.Workspace,.DiaryMerge { what: .Tick },|mut s,move _event,mut cmds| {
+                    diary_action(mut s,.Tick,mut cmds)
+                })
+            }
             let attached = runner.window_handle(if state.capture { .Capture } else { .Workspace })
             if attached != 0 && attached != state.host {
                 window_faces(attached)
@@ -1855,6 +2021,13 @@ pub fn main() -> u8 {
             if std.os.target() is .Windows && !state.positioned && state.visible {
                 provide { std.Unsafe } { provide { Win,Desk } { state.positioned = attach_window(state.capture) } }
             }
+            if std.os.target() is .Windows {
+                let want = !state.capture && state.visible && state.page is .Vault && enabled(state.settings_bar.values,12)
+                provide { std.Unsafe } { provide { Ole,Desk } {
+                    if want && !vault_ole { vault_ole = Ole.init(0) >= 0 }
+                    update_vault_drop_hook(mut vault_drop,if want && vault_ole { state.host } else { 0 },true)
+                } }
+            }
             if std.os.target() is .MacOs && state.floating {
                 provide { std.Unsafe } { provide { Cocoa } {
                     if registered != state.bar_host && state.bar_host != 0 {
@@ -1881,6 +2054,8 @@ pub fn main() -> u8 {
         }
         finish_transport(move formatter)
         finish_transport(move peer)
+        finish_transport(move merge_child)
+        diary_merge_clear_file(mut state)
         stop_book(mut state.books)
         if !(state.job.stage is .Writing) { discard_scan(state.job.stem) }
         if state.dirty { save_day(mut state,false) }
@@ -1906,6 +2081,11 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Surface,Msg>) {
         sh.every("refreshRecords",std.time.millis(60000),.Book { what: .Auto,index: 0 })
     }
     if !s.copying.stem.is_empty() { sh.every("export",std.time.millis(230),.ExportTick) }
+    if s.visible && !s.capture && s.page is .Vault && enabled(s.settings_bar.values,12) && vault_needs_tick(s.vault) { sh.every("vaultTotp",std.time.millis(1000),vault_msg(.TotpTick)) }
+    if s.diary_merge.phase == 2 { sh.every("diaryMerge",std.time.millis(120),.DiaryMerge { what: .Tick }) }
+    if std.os.target() is .Windows && s.visible && !s.capture && s.page is .Vault && enabled(s.settings_bar.values,12) {
+        sh.every("vaultDrop",std.time.millis(250),.VaultDropTick)
+    }
     if s.visible {
         let show = !(std.os.target() is .Windows) || s.positioned
         let title = if s.capture { "Bookmark · Leaf" } else { "Leaf Bar · Blood" }

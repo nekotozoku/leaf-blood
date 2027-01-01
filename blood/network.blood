@@ -9,9 +9,6 @@ priv struct Network {
     status: u32 = 0
 }
 
-priv fn dword(base: u64,offset: u64) -> u32 needs { std.Unsafe } {
-    std.ffi.Ptr.from_raw<u32>(base+offset).read()
-}
 
 priv fn is_inside(base: u64,len: u64,p: u64,bytes: u64) -> bool {
     p >= base && bytes <= len && p-base <= len-bytes
